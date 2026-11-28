@@ -76,29 +76,21 @@ describe('errors and credits', () => {
     assert.equal(round2(c.unconfirmed), 0);
   });
 
-  it('sends a call again after a 429, then succeeds', async () => {
-    const { transport, sent } = queued({ status: 429, body: {} }, { status: 429, body: {} }, matched());
+  it('sends a call again after a 429 or a server error, then succeeds', async () => {
+    const { transport, sent } = queued({ status: 429, body: {} }, { status: 503, body: {} }, matched());
     assert.deepEqual(await modashReads(client(transport)).searchEmails(['a@example.com']), []);
     assert.equal(sent(), 3);
   });
 
-  it('gives the hold back when the API still answers 429 after the last try', async () => {
-    const busy = { status: 429, body: {} };
-    const { transport, sent } = queued(busy, busy, busy, busy, busy);
-    const c = client(transport);
-    await assert.rejects(modashReads(c).searchEmails(['a@example.com']), ModashApiError);
-    assert.equal(sent(), 5);
-    assert.equal(c.spent, 0);
-  });
-
-  it('does not send a call again after a server error, and keeps its hold as unconfirmed', async () => {
-    for (const status of [500, 502, 503, 504]) {
-      const { transport, sent } = queued({ status, body: {} }, matched());
+  it('gives the hold back when the API still fails after the last try', async () => {
+    for (const status of [429, 500, 502, 503, 504]) {
+      const failed = { status, body: {} };
+      const { transport, sent } = queued(failed, failed, failed, failed, failed);
       const c = client(transport);
-      await assert.rejects(modashReads(c).searchEmails(['a@example.com', 'b@example.com']), ModashApiError);
-      assert.equal(sent(), 1);
-      assert.equal(c.spent, 0.04);
-      assert.equal(c.unconfirmed, 0.04);
+      await assert.rejects(modashReads(c).searchEmails(['a@example.com']), ModashApiError);
+      assert.equal(sent(), 5);
+      assert.equal(c.spent, 0);
+      assert.equal(c.unconfirmed, 0);
     }
   });
 

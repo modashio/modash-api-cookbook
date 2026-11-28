@@ -20,6 +20,8 @@ export function mockTransport(fixtures: Fixtures): Transport {
     if (path !== 'email-search') {
       throw new MockDataMissingError(path);
     }
+    // A real call waits on the network. This waits one turn, so Ctrl-C is heard during a long mock run.
+    await new Promise((resolve) => setImmediate(resolve));
     const { emails } = emailSearchBodySchema.parse(body);
     const [matched, notMatched] = partition(emails, (email) => Object.hasOwn(fixtures, email));
     return {

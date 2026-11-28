@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 
-import { run, UsageError } from '../src/run.js';
+import { run, untilInterrupted, UsageError } from '../src/run.js';
 
 describe('command line', () => {
   let dir: string;
@@ -46,8 +46,59 @@ describe('command line', () => {
     ]);
   });
 
-  it('a live lookup asks for a token before it reads anything', async () => {
-    await assert.rejects(go('lookup', 'missing.csv'), /Set MODASH_API_TOKEN .* https:\/\/marketer\.modash\.io\/developer/);
+  it('runs in mock mode when no token is set, and says so on the first and the last line', async () => {
+    assert.equal(await go('lookup', file('list.csv', 'email\nbaker@example.com\n')), 0);
+    assert.match(lines[0] ?? '', /^MODASH_API_TOKEN is not set, so this is mock mode: .* https:\/\/marketer\.modash\.io\/developer\.$/);
+    assert.equal(lines.at(-1), 'Results in output/mock-results.jsonl. This was mock mode, because no token is set: nothing was sent and nothing was spent.');
+  });
+
+  it('refuses MODASH_MOCK=false with no token, and MODASH_MOCK=true keeps a run with a token off the network', async () => {
+    const withEnv = (env: NodeJS.ProcessEnv) => run({ argv: ['lookup', 'list.csv'], env, cwd: dir, print });
+    file('list.csv', 'email\nbaker@example.com\n');
+    await assert.rejects(withEnv({ MODASH_MOCK: 'false' }), /MODASH_MOCK=false, but MODASH_API_TOKEN is not set/);
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async () => {
+      throw new Error('mock mode must not use the network');
+    };
+    try {
+      assert.equal(await withEnv({ MODASH_MOCK: ' TRUE ', MODASH_API_TOKEN: 'test-token' }), 0);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    assert.doesNotMatch(lines.join('\n'), /MODASH_API_TOKEN is not set/);
+    assert.match(lines.at(-1) ?? '', /This was mock mode, so nothing was spent/);
+  });
+
+  it('treats an empty token, or one an editor left unexpanded, as no token', async () => {
+    file('list.csv', 'email\nbaker@example.com\n');
+    for (const token of ['', '  ', '${MODASH_API_TOKEN}']) {
+      lines = [];
+      assert.equal(await run({ argv: ['lookup', 'list.csv'], env: { MODASH_API_TOKEN: token }, cwd: dir, print }), 0);
+      assert.match(lines[0] ?? '', /so this is mock mode/);
+    }
+  });
+
+  it('a mock run the budget stops says nothing was spent and that a rerun starts over', async () => {
+    const name = file('list.csv', 'email\nbaker@example.com\ntechreviews@example.com\ntalent@agency.example\n');
+    assert.equal(await go('lookup', '--mock', name, '--max-credits', '0.03', '--batch-size', '1'), 1);
+    assert.equal(lines.at(-1), 'Mock mode: nothing was spent. A mock run starts over each time, so a rerun does not carry on from output/mock-results.jsonl.');
+    assert.doesNotMatch(lines.join('\n'), /Credits this run|Run the same command again/);
+  });
+
+  it('the first Ctrl-C asks the run to stop after the call in progress, and a second signal from the same press is ignored', async () => {
+    const said: string[] = [];
+    const result = await untilInterrupted(
+      async (shouldStop) => {
+        assert.equal(shouldStop(), false);
+        process.emit('SIGINT');
+        process.emit('SIGINT');
+        return shouldStop();
+      },
+      { onFirst: () => said.push('first'), onSecond: () => said.push('second') },
+    );
+    assert.equal(result, true);
+    assert.deepEqual(said, ['first']);
+    assert.equal(process.listenerCount('SIGINT'), 0);
   });
 
   it('names the columns a file has when the email column is missing, and reads the one --column names', async () => {
@@ -88,6 +139,11 @@ describe('command line', () => {
     assert.match(out, /Sample: 4 emails, spread evenly across the file\./);
     assert.match(out, /Checked 4 emails: 1 matched, 3 with no creator account\./);
     assert.match(out, /1 of the 4 sample emails matched\. At that rate the other 996 emails would match about 249 and cost about 4\.98 credits \(19\.92 at most\)\./);
+  });
+
+  it('says so when the sample is not smaller than the file', async () => {
+    assert.equal(await go('estimate', file('list.csv', numbered(3)), '--sample', '10'), 0);
+    assert.match(lines[0] ?? '', /\nSample: 10 is not fewer than the 3 emails in the file, so the whole file is used\.$/);
   });
 
   it('says a sample with no match does not rule the file out', async () => {

@@ -33,7 +33,7 @@ Options:
   --sample <n>        use n emails spread evenly across the file, not the whole file
   --batch-size <n>    emails per API call, 1 to ${MAX_EMAILS_PER_CALL} (default: ${MAX_EMAILS_PER_CALL})
   --max-credits <n>   stop before this run could spend more than n credits (default: MODASH_CREDIT_BUDGET, or 50)
-  --mock              answer from the invented fixtures, with no token and no network (default: off)
+  --mock              answer from the invented fixtures, with no token and no network (default: on when no token is set)
   -h, --help          print this text`;
 
 const COMMANDS = ['lookup-example', 'estimate', 'lookup'] as const;
@@ -43,8 +43,12 @@ const EXAMPLE_FILE = fileURLToPath(new URL('../emails.example.csv', import.meta.
 
 export class UsageError extends Error {}
 
-/** Where the answers come from: nothing for an estimate, the fixtures with lookup-example or --mock, else the API with a token. */
-type Source = { kind: 'none' } | { kind: 'mock'; fixtures: Fixtures } | { kind: 'live'; apiToken: string };
+const NO_TOKEN_NOTE =
+  'MODASH_API_TOKEN is not set, so this is mock mode: the answers come from the invented accounts in fixtures/, and your emails are sent nowhere. ' +
+  'To check them for real, set a token from https://marketer.modash.io/developer.';
+
+/** Where the answers come from: nothing for an estimate, the API with a token, else the fixtures (mock mode). */
+type Source = { kind: 'none' } | { kind: 'mock'; fixtures: Fixtures; byDefault: boolean } | { kind: 'live'; apiToken: string };
 
 interface Input {
   source: Source;
@@ -54,7 +58,8 @@ interface Input {
   list: EmailList;
   /** The emails this run uses: the whole list, or the sample. */
   emails: string[];
-  sampled: boolean;
+  /** --sample as given, or undefined. */
+  sampleSize: number | undefined;
   batchSize: number;
   budget: number;
 }
@@ -65,8 +70,11 @@ export async function run({ argv, env = process.env, cwd = process.cwd(), print 
     print(USAGE);
     return 0;
   }
-  const { source, file, list, emails, sampled, batchSize } = input;
-  print(listSummary(file, list, sampled ? emails.length : undefined));
+  const { source, file, list, emails, sampleSize, batchSize } = input;
+  if (source.kind === 'mock' && source.byDefault) {
+    print(NO_TOKEN_NOTE);
+  }
+  print(listSummary(file, list, sampleSize));
   if (source.kind === 'none') {
     print(estimateSummary(emails.length, batchSize));
     return 0;
@@ -77,7 +85,7 @@ export async function run({ argv, env = process.env, cwd = process.cwd(), print 
 type Print = (line: string) => void;
 
 async function runLookup(input: Input, source: Exclude<Source, { kind: 'none' }>, cwd: string, print: Print): Promise<number> {
-  const { command, list, emails, sampled, batchSize, budget } = input;
+  const { command, list, emails, batchSize, budget } = input;
   const mock = source.kind === 'mock';
   const resultsFile = join(cwd, 'output', mock ? 'mock-results.jsonl' : 'results.jsonl');
   const shown = relative(cwd, resultsFile);
@@ -89,24 +97,38 @@ async function runLookup(input: Input, source: Exclude<Source, { kind: 'none' }>
   const client = mock
     ? new ModashClient(mockTransport(source.fixtures), { pauseMs: 0, budget, onCall })
     : new ModashClient(liveTransport(source.apiToken), { budget });
+  /** How a run that did not finish ends: what it cost, and what a rerun does. */
+  const ending = () =>
+    mock
+      ? `Mock mode: nothing was spent. A mock run starts over each time, so a rerun does not carry on from ${shown}.`
+      : `${creditsLine(client)} Emails already checked are in ${shown}. Run the same command again to carry on.`;
 
   const outcome = await untilInterrupted(
-    () => lookUp({ emails, reads: modashReads(client), batchSize, results, onBatch: (batch) => printMatches(batch, print) }),
-    () => print(`\nStopped by Ctrl-C. ${creditsLine(client)} Emails already checked are in ${shown}.`),
+    (shouldStop) => lookUp({ emails, reads: modashReads(client), batchSize, results, shouldStop, onBatch: (batch) => printMatches(batch, print) }),
+    {
+      onFirst: () => print('\nStopping after the call in progress. Press Ctrl-C again to stop now.'),
+      onSecond: () => print(`\nStopped by Ctrl-C. ${ending()}`),
+    },
   );
 
   print(outcomeSummary(outcome));
+  if (outcome.interrupted) {
+    print(`Stopped by Ctrl-C. ${ending()}`);
+    return 130;
+  }
   if (outcome.stoppedBy) {
-    printStop(outcome.stoppedBy, client, shown, print);
+    print(stopReason(outcome));
+    print(ending());
     return 1;
   }
-  if (sampled) {
+  if (!mock) {
     printProjection(emails, list, results, print);
-  }
-  if (mock) {
-    print(`Results in ${shown}. This was mock mode, so nothing was spent; a live run with these matches costs ${round2(client.spent)} credits.`);
-  } else {
     print(`Results in ${shown}. ${creditsLine(client)}`);
+  } else if (source.byDefault) {
+    print(`Results in ${shown}. This was mock mode, because no token is set: nothing was sent and nothing was spent.`);
+  } else {
+    printProjection(emails, list, results, print);
+    print(`Results in ${shown}. This was mock mode, so nothing was spent; a live run with these matches costs ${round2(client.spent)} credits.`);
   }
   return outcome.notChecked > 0 ? 1 : 0;
 }
@@ -118,17 +140,22 @@ function printMatches(batch: EmailResult[], print: Print): void {
   }
 }
 
-function printStop(error: NonNullable<LookupOutcome['stoppedBy']>, client: ModashClient, shown: string, print: Print): void {
-  print(`Stopped: ${error.message}`);
-  if (error instanceof ModashApiError && error.code === 'not_enough_credits') {
-    print(`A call needs a balance of ${EMAIL_MATCH_COST} credits for every email in it, matched or not. Add credits, or lower --batch-size.`);
+function stopReason({ stoppedBy, failedInARow }: LookupOutcome): string {
+  if (failedInARow !== undefined) {
+    return `Stopped: ${failedInARow} calls in a row failed. Try again later.`;
   }
-  print(creditsLine(client));
-  print(`Emails already checked are in ${shown}. Fix the cause above, then run the same command again to carry on.`);
+  const hint =
+    stoppedBy instanceof ModashApiError && stoppedBy.code === 'not_enough_credits'
+      ? `\nA call needs a balance of ${EMAIL_MATCH_COST} credits for every email in it, matched or not. Add credits, or lower --batch-size.`
+      : '';
+  return `Stopped: ${stoppedBy?.message}${hint}`;
 }
 
 /** Projects the rest of the file from every sample email that has a result, whichever run checked it. */
 function printProjection(sample: string[], list: EmailList, results: ResultsFile, print: Print): void {
+  if (sample.length === list.emails.length) {
+    return;
+  }
   const checked = sample.filter((email) => results.checked.has(email)).length;
   const matched = sample.filter((email) => results.matched.has(email)).length;
   const remaining = list.emails.filter((email) => !results.checked.has(email)).length;
@@ -137,17 +164,34 @@ function printProjection(sample: string[], list: EmailList, results: ResultsFile
   }
 }
 
-/** Runs `work`. Ctrl-C ends the run at once, so `onInterrupt` says what it spent before leaving. */
-async function untilInterrupted<T>(work: () => Promise<T>, onInterrupt: () => void): Promise<T> {
-  const stop = () => {
-    onInterrupt();
-    process.exit(130);
+/** npm passes Ctrl-C on to the tool as well as the terminal does, so two signals this close together are one press. */
+const SAME_PRESS_MS = 1000;
+
+interface InterruptLines {
+  onFirst: () => void;
+  onSecond: () => void;
+}
+
+/**
+ * Runs `work`. The first Ctrl-C asks it to stop after the call in progress, so that call is recorded and not paid for
+ * twice. A second Ctrl-C ends the run at once.
+ */
+export async function untilInterrupted<T>(work: (shouldStop: () => boolean) => Promise<T>, { onFirst, onSecond }: InterruptLines): Promise<T> {
+  let firstAt: number | undefined;
+  const onSignal = () => {
+    if (firstAt === undefined) {
+      firstAt = Date.now();
+      onFirst();
+    } else if (Date.now() - firstAt > SAME_PRESS_MS) {
+      onSecond();
+      process.exit(130);
+    }
   };
-  process.once('SIGINT', stop);
+  process.on('SIGINT', onSignal);
   try {
-    return await work();
+    return await work(() => firstAt !== undefined);
   } finally {
-    process.off('SIGINT', stop);
+    process.off('SIGINT', onSignal);
   }
 }
 
@@ -157,7 +201,7 @@ function creditsLine(client: ModashClient): string {
   const held = round2(client.unconfirmed);
   return held > 0
     ? `Credits this run: ${confirmed}, and up to ${held} more for calls that got no clear answer. Check your balance.`
-    : `Credits this run: ${confirmed}`;
+    : `Credits this run: ${confirmed}.`;
 }
 
 // Read the arguments, check there is a source of answers, then check the values the command was given.
@@ -218,7 +262,7 @@ function readArgs(argv: string[]): Args | 'help' {
 
 const isCommand = (value: string | undefined): value is Command => (COMMANDS as readonly (string | undefined)[]).includes(value);
 
-// An estimate needs no answers; a lookup needs the fixtures (lookup-example or --mock) or a token for the API.
+// An estimate needs no answers. A lookup takes them from the fixtures or from the API with a token.
 function checkSource({ command, mock }: Args, env: NodeJS.ProcessEnv): { source: Source; config: Config } {
   let config: Config;
   try {
@@ -226,18 +270,21 @@ function checkSource({ command, mock }: Args, env: NodeJS.ProcessEnv): { source:
   } catch (error) {
     throw new UsageError((error as Error).message);
   }
-  if (command === 'estimate') return { source: { kind: 'none' }, config };
-  if (mock || command === 'lookup-example') {
+  if (command === 'estimate') {
+    return { source: { kind: 'none' }, config };
+  }
+  const asked = mock || command === 'lookup-example' || config.mock === true;
+  // With no token and no MODASH_MOCK, mock mode is the only run that can work, so it is the default.
+  const byDefault = !asked && config.mock === undefined && !config.apiToken;
+  if (asked || byDefault) {
     try {
-      return { source: { kind: 'mock', fixtures: loadFixtures() }, config };
+      return { source: { kind: 'mock', fixtures: loadFixtures(), byDefault }, config };
     } catch (error) {
       throw new UsageError(`could not read the mock data: ${(error as Error).message}`);
     }
   }
   if (!config.apiToken) {
-    throw new UsageError(
-      'Set MODASH_API_TOKEN (in .env or your shell) to run live. Tokens come from https://marketer.modash.io/developer. To try it without a token, run npm run lookup-example.',
-    );
+    throw new UsageError('MODASH_MOCK=false, but MODASH_API_TOKEN is not set. Tokens come from https://marketer.modash.io/developer. Set one in .env or your shell.');
   }
   return { source: { kind: 'live', apiToken: config.apiToken }, config };
 }
@@ -274,7 +321,7 @@ function checkCommand({ command, values: args, column, sample, batchSize: batchS
     const message = problems.length === 1 ? problems[0]! : `The run did not start:\n${problems.map((p) => `  - ${p}`).join('\n')}`;
     throw new UsageError(showUsage ? `${message}\n\n${USAGE}` : message);
   }
-  return { file, list, emails, sampled: emails.length < list.emails.length, batchSize, budget };
+  return { file, list, emails, sampleSize, batchSize, budget };
 }
 
 const NO_EMAILS: EmailList = { emails: [], rowCount: 0, blankCount: 0, duplicateCount: 0, notEmails: [] };
@@ -332,8 +379,10 @@ function listSummary(file: string, { emails, rowCount, blankCount, duplicateCoun
   if (notEmails.length > NOT_EMAILS_SHOWN) {
     lines.push(`  not sent: and ${number(notEmails.length - NOT_EMAILS_SHOWN)} more`);
   }
-  if (sampleSize !== undefined) {
+  if (sampleSize !== undefined && sampleSize < emails.length) {
     lines.push(`Sample: ${count(sampleSize, 'email')}, spread evenly across the file.`);
+  } else if (sampleSize !== undefined) {
+    lines.push(`Sample: ${number(sampleSize)} is not fewer than the ${count(emails.length, 'email')} in the file, so the whole file is used.`);
   }
   return lines.join('\n');
 }
@@ -347,7 +396,7 @@ function estimateSummary(emailCount: number, batchSize: number): string {
   ].join('\n');
 }
 
-function outcomeSummary({ skipped, checked, matched, toReview, notChecked, notInCall, errors, stoppedBy }: LookupOutcome): string {
+function outcomeSummary({ skipped, checked, matched, toReview, notChecked, notInCall, errors, stoppedBy, interrupted }: LookupOutcome): string {
   const lines: string[] = [];
   if (skipped > 0) {
     lines.push(`${count(skipped, 'email')} already checked, not sent again.`);
@@ -362,7 +411,7 @@ function outcomeSummary({ skipped, checked, matched, toReview, notChecked, notIn
     lines.push(`${count(notInCall, 'matched email')} came back that the call did not send. They may be charged, and no result is written for them.`);
   }
   if (notChecked > 0) {
-    lines.push(`${count(notChecked, 'email')} not checked${stoppedBy ? '' : ', because a call failed'}. Run the same command again to send them.`);
+    lines.push(`${count(notChecked, 'email')} not checked${stoppedBy || interrupted ? '.' : ', because a call failed. Run the same command again to send them.'}`);
     for (const [error, times] of Object.entries(countBy(errors))) {
       lines.push(`  error: ${error}${times > 1 ? ` (${number(times)} calls)` : ''}`);
     }

@@ -5,11 +5,14 @@ export const creditBudgetSchema = z.coerce.number().positive().finite();
 
 const environmentSchema = z.object({
   MODASH_API_TOKEN: z.string().optional(),
+  MODASH_MOCK: z.preprocess((value) => (typeof value === 'string' ? value.trim().toLowerCase() : value), z.enum(['true', 'false']).optional()),
   MODASH_CREDIT_BUDGET: creditBudgetSchema.default(50),
 });
 
 export interface Config {
   apiToken: string | undefined;
+  /** MODASH_MOCK as the user set it, or undefined when they did not. */
+  mock: boolean | undefined;
   creditBudget: number;
 }
 
@@ -26,9 +29,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (!parsed.success) {
     throw new Error(`Invalid environment configuration:\n${z.prettifyError(parsed.error)}`);
   }
-  const { MODASH_API_TOKEN, MODASH_CREDIT_BUDGET } = parsed.data;
+  const { MODASH_API_TOKEN, MODASH_MOCK, MODASH_CREDIT_BUDGET } = parsed.data;
   return {
     apiToken: MODASH_API_TOKEN,
+    mock: MODASH_MOCK === undefined ? undefined : MODASH_MOCK === 'true',
     creditBudget: MODASH_CREDIT_BUDGET,
   };
 }

@@ -55,29 +55,31 @@ npm run lookup -- customers.csv --sample 2000      # check 2,000 emails spread a
 npm run lookup -- customers.csv --max-credits 100  # check the rest
 ```
 
-Setting `MODASH_API_TOKEN` in your shell works too.
+Setting `MODASH_API_TOKEN` in your shell works too. With no token set, `lookup` runs in mock mode and says
+so on its first and last line: your emails are sent nowhere, and the answers come from the invented accounts.
 
 | Option | What it does |
 | --- | --- |
 | `--column <name>` | The column that holds the emails, by its header. `email` by default. Upper and lower case are the same. |
-| `--sample <n>` | Use `n` emails spread evenly across the file, not the whole file. A file with fewer emails is used whole. |
+| `--sample <n>` | Use `n` emails spread evenly across the file, not the whole file. A file with fewer emails is used whole, and the tool says so. |
 | `--batch-size <n>` | Emails per API call, 1 to 1,000. 1,000 by default. |
 | `--max-credits <n>` | Most credits this run may spend. `MODASH_CREDIT_BUDGET` by default, or 50. Must be above 0. |
-| `--mock` | Answer from the invented accounts, with no token and no network. Any other email comes back unmatched. |
+| `--mock` | Answer from the invented accounts, with no token and no network. Any other email comes back unmatched. On by default when no token is set. `MODASH_MOCK=true` in the environment forces it on with a token present; `MODASH_MOCK=false` makes a run with no token stop. |
 
 - **Checks first.** Before anything is sent, the tool reads the whole file and every option. If the file, the column or an option's value is wrong, the run does not start, and it lists the problems it found together.
 - **What is sent.** Each email is trimmed, put in lower case and sent once. A leading `mailto:` is removed. Blank cells are counted and never sent. Values that are not an email address are not sent either; the first five are listed with their line number.
 - **Budget.** A call holds 0.02 credits for every email in it until its answer comes back, then gives back what the misses did not cost. A call of 1,000 emails holds 20 credits, so a budget below 20 needs a smaller `--batch-size`. The run stops before any call that could take it over the budget.
-- **Results** go to `output/results.jsonl`, one line per email checked, matched or not. Every file you check shares that one results file. `lookup-example` and `--mock` write `output/mock-results.jsonl` and start it over each time.
-- **Resume.** Run the same command again on a live run. Emails that already have a line are not sent again, so a full run after a sample only sends the rest. Ctrl-C stops a run at once and prints what it spent. If a call was out at that moment, the tool cannot tell what it cost, so it prints that call's highest cost apart and its emails are sent again on the next run.
+- **Results** go to `output/results.jsonl`, one line per email checked, matched or not. Every file you check shares that one results file, so an email you already checked from another file is not sent or paid for again. Every mock run writes `output/mock-results.jsonl` and starts it over each time.
+- **Resume.** Run the same command again on a live run. Emails that already have a line are not sent again, so a full run after a sample only sends the rest. Ctrl-C lets the call in progress finish, retries included, and records it, then stops and prints what the run spent. Press Ctrl-C again to stop at once; a call cut off that way has its highest cost printed apart, and its emails are sent again on the next run.
 - **Keep the output private.** `output/` holds your customers' emails next to creators' accounts, and a live run prints the same in the terminal. `output/` is gitignored. Do not commit, share or screen-record either.
-- **Errors.** An invalid token (`api_token_invalid`), a refused one (HTTP 401 or 403), a balance that cannot cover the call (`not_enough_credits`) or an answer the tool cannot read stops the run with the API's message. Any other failed call is listed at the end, its emails get no line, and a rerun sends them again.
+- **Errors.** An invalid token (`api_token_invalid`), a refused one (HTTP 401 or 403), a balance that cannot cover the call (`not_enough_credits`) or a JSON answer the tool cannot read stops the run with the API's message. Any other failed call is listed at the end, its emails get no line, and a rerun sends them again. Three calls in a row with no answer, a 429 or a server error stop the run.
 
 `npm test` runs the tests offline, with no token and no network.
 
 ## What you get
 
-One record per email, in lower case, so you can join it back to your file on the email.
+One record per email, in lower case, so you can join it back to your file on the email. Lower-case your
+own column before you join.
 
 ```json
 {
@@ -215,14 +217,14 @@ account before you store it.
 | 100,000 emails, all match | 100 | 2,000 |
 
 An email that matches costs 0.02 credits however many accounts it returns. Calls run one after
-another, and each successful call is followed by a 0.6 second pause to space them out.
+another, and each live call is followed by a 0.6 second pause to space them out.
 
 ## What can go wrong
 
 - **`not_enough_credits` on a list that would cost almost nothing.** The balance has to cover 0.02 credits for every email in the call, matched or not. Add credits, or lower `--batch-size`: a call of 100 emails needs 2 credits.
-- **HTTP 429.** The tool treats it as a call that was refused, waits 3, 6, 9 then 12 seconds and tries again. If the call still fails, its emails get no line and a rerun sends them again.
-- **A server error, a timeout or a dropped connection.** The tool cannot tell whether the call ran, so it does not send it again in that run. Its emails get no line, and its highest possible cost stays counted against the budget.
-- **`up to Y more for calls that got no clear answer`.** The run ends with this when a call above happened. Check your balance, then run again to send those emails.
+- **HTTP 429, 500, 502, 503 or 504.** The tool waits 3, 6, 9 then 12 seconds and tries again. If the call still fails, its emails get no line, the tool counts nothing against the budget for it, and a rerun sends them again.
+- **A timeout or a dropped connection.** The tool cannot tell a request that failed from a call that ran and lost its answer on the way back. So it does not send it again in that run, its emails get no line, and its highest possible cost stays counted against the budget.
+- **`up to Y more for calls that got no clear answer`.** The run ends with this after a timeout or a dropped connection. Check your balance, then run again to send those emails.
 - **A match with no account.** When the API matches an email and returns no Instagram, TikTok or YouTube account for it, the record says so in `review`. A matched email that was not in the call is counted in the summary and gets no record.
 - **A results line the tool cannot read.** A line cut off by a crash, or edited by hand, stays in the file and is ignored. Its email is sent again.
 - **A run stopped partway.** Every answered call is already in `output/results.jsonl`. Run the same command again to carry on. Each run starts with the full budget.
@@ -241,7 +243,7 @@ another, and each successful call is followed by a 0.6 second pause to space the
 | `src/modash/` | The HTTP layer: client with budget and retries, response schema, errors, mock transport |
 | `src/run.ts`, `src/cli.ts` | The command line: arguments, checks, output |
 | `src/results.ts` | The results file: which emails are checked, resume, one line per email |
-| `src/config.ts` | The environment variables: token, credit budget |
+| `src/config.ts` | The environment variables: token, mock mode, credit budget |
 | `src/numbers.ts` | Rounding credits to two decimals |
 | `fixtures/demo-accounts.json` | What `lookup-example` and `--mock` answer from: invented accounts, keyed by the email they list |
 | `emails.example.csv` | The invented list `lookup-example` checks, and the CSV format |

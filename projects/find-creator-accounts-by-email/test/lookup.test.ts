@@ -40,6 +40,11 @@ describe('matches', () => {
     );
   });
 
+  it('keeps two accounts that carry no id, name or link apart, so a shared address still shows', () => {
+    const found = accountsByEmail([{ email: 'team@agency.example', users: [{ platform: 'instagram' }, { platform: 'instagram' }] }]);
+    assert.equal(reviewOf(found['team@agency.example'] ?? []), '2 instagram accounts list this email');
+  });
+
   it('drops a match that has no email', () => {
     assert.deepEqual(accountsByEmail([{ users: [user('instagram', '1')] }, { email: ' ', users: [] }]), {});
   });
@@ -160,6 +165,57 @@ describe('a run over the list', () => {
     const outcome = await lookUp({ emails: ['a@example.com', 'b@example.com'], reads, batchSize: 2, results: openResults(path, 'resume') });
     assert.equal(outcome.notChecked, 2);
     assert.equal(outcome.checked, 0);
+  });
+
+  it('stops after three failed calls in a row, and leaves the rest for a rerun', async () => {
+    const down = new NoAnswerError('email-search', new Error('timed out'));
+    const { reads, calls } = tableReads({}, () => down);
+    const emails = ['a', 'b', 'c', 'd', 'e'].map((name) => `${name}@example.com`);
+    const outcome = await lookUp({ emails, reads, batchSize: 1, results: openResults(path, 'resume') });
+    assert.equal(calls.length, 3);
+    assert.equal(outcome.stoppedBy, down);
+    assert.equal(outcome.failedInARow, 3);
+    assert.equal(outcome.notChecked, 5);
+  });
+
+  it('does not count a refused call as an outage', async () => {
+    const { reads, calls } = tableReads({}, () => new ModashApiError('email-search', 400, 'bad_request', ''));
+    const emails = ['a', 'b', 'c', 'd'].map((name) => `${name}@example.com`);
+    const outcome = await lookUp({ emails, reads, batchSize: 1, results: openResults(path, 'resume') });
+    assert.equal(calls.length, 4);
+    assert.equal(outcome.stoppedBy, undefined);
+    assert.equal(outcome.notChecked, 4);
+  });
+
+  it('counts failed calls in a row only, so one that works starts the count again', async () => {
+    const { reads, calls } = tableReads({}, (emails) => (emails[0] === 'c@example.com' ? undefined : new ModashApiError('email-search', 500, undefined, '')));
+    const emails = ['a', 'b', 'c', 'd', 'e'].map((name) => `${name}@example.com`);
+    const outcome = await lookUp({ emails, reads, batchSize: 1, results: openResults(path, 'resume') });
+    assert.equal(calls.length, 5);
+    assert.equal(outcome.stoppedBy, undefined);
+    assert.equal(outcome.notChecked, 4);
+  });
+
+  it('stops before the next call when asked, with every answered call recorded', async () => {
+    const { reads, calls } = tableReads({});
+    let stop = false;
+    const outcome = await lookUp({
+      emails: ['a@example.com', 'b@example.com', 'c@example.com'],
+      reads,
+      batchSize: 1,
+      results: openResults(path, 'resume'),
+      onBatch: () => {
+        stop = true;
+      },
+      shouldStop: () => stop,
+    });
+    assert.equal(calls.length, 1);
+    assert.equal(outcome.interrupted, true);
+    assert.equal(outcome.notChecked, 2);
+    assert.deepEqual(
+      recorded().map((result) => result.email),
+      ['a@example.com'],
+    );
   });
 
   it('does not hide a bug as a failed call', async () => {

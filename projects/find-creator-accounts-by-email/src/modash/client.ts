@@ -63,9 +63,13 @@ interface CallCost<T> {
 }
 
 const ATTEMPTS = 5;
+const RETRY_STATUSES = new Set([429, 500, 502, 503, 504]);
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Every call this project makes is paid, so the client never sends one twice unless the API refused it with a 429. */
+/**
+ * Every call this project makes is paid. A 429 or a server error is sent again, since the API does not bill a failed
+ * request. A call that got no answer is never sent again, since it may have run.
+ */
 export class ModashClient {
   /** Credits counted against the budget: what answered calls cost, plus `unconfirmed`. */
   spent = 0;
@@ -101,8 +105,8 @@ export class ModashClient {
       this.#onCall?.(request, charged);
       return data;
     } catch (error) {
-      // A 4xx is a refusal, so it releases the hold. Anything else may follow a call that ran, so the hold stays.
-      if (error instanceof ModashApiError && error.status >= 400 && error.status < 500) {
+      // A failed request is not billed, so an error status releases the hold. No answer, or a 200 the tool cannot use, keeps it.
+      if (error instanceof ModashApiError && error.status >= 400) {
         this.spent -= cost.max;
         this.unconfirmed -= cost.max;
       }
@@ -130,11 +134,11 @@ export class ModashClient {
     return parsed.data;
   }
 
-  /** Sends the call. Only a 429 is tried again: this project treats it as a refusal to run the call. */
+  /** Sends the call, and again after a 429 or a server error. A transport that throws got no answer, and that is not retried. */
   async #send(request: ModashRequest): Promise<ModashResponse> {
     for (let attempt = 1; ; attempt += 1) {
       const response = await this.transport(request);
-      if (response.status !== 429 || attempt === ATTEMPTS) {
+      if (!RETRY_STATUSES.has(response.status) || attempt === ATTEMPTS) {
         return response;
       }
       await sleep(this.#retryDelayMs * attempt);
