@@ -56,7 +56,7 @@ npm run lookup -- customers.csv --max-credits 100  # check the rest
 
 Setting `MODASH_API_TOKEN` in your shell works too. With no token set, `sample` and `lookup` run in mock mode
 and say so on their first line: your emails are sent nowhere, and the answers come from the invented accounts.
-Every mock run ends the same way: nothing was spent, and what a live run with those matches costs.
+Every mock run that finishes ends the same way: nothing was spent, and what a live run with those matches costs.
 
 | Option | What it does |
 | --- | --- |
@@ -227,7 +227,7 @@ another, and each live call is followed by a 0.6 second pause to space them out.
 - **HTTP 429, 500, 502, 503 or 504.** The tool waits 3, 6, 9 then 12 seconds and tries again. If the call still fails, its emails get no line, the tool counts nothing against the budget for it, and a rerun sends them again.
 - **A timeout or a dropped connection.** The tool cannot tell a request that failed from a call that ran and lost its answer on the way back. So it does not send it again in that run, its emails get no line, and its highest possible cost stays counted against the budget.
 - **`up to Y more for calls that got no clear answer`.** The run ends with this after a timeout or a dropped connection. Check your balance, then run again to send those emails.
-- **A match with no account.** When the API matches an email and returns no Instagram, TikTok or YouTube account for it, the record says so in `review`. A match that is not an email in the call, such as a match with no email, is counted in the summary and gets no record. It may still be charged.
+- **A match with no account.** When the API matches an email and returns no Instagram, TikTok or YouTube account for it, the record says so in `review`. A match that is not an email in the call, such as a match with no email, is counted in the summary and gets no record. It is still charged.
 - **A results line the tool cannot read.** A line cut off by a crash, or edited by hand, stays in the file and is ignored. Its email is sent again.
 - **A run stopped partway.** Every answered call is already in `output/results.jsonl`. Run the same command again to carry on. Each run starts with the full budget.
 - **Shared addresses.** See step 5. The `review` field catches only the case where two accounts on one platform list the email.

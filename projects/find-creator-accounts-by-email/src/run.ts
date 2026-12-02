@@ -395,7 +395,7 @@ function outcomeSummary({ skipped, checked, matched, toReview, notChecked, notIn
     lines.push('Nothing new to check.');
   }
   if (notInCall > 0) {
-    lines.push(`${count(notInCall, 'match')} came back that ${notInCall === 1 ? 'is' : 'are'} not an email in the call. They may be charged, and no result is written for them.`);
+    lines.push(`${count(notInCall, 'match')} came back that ${notInCall === 1 ? 'is' : 'are'} not an email in the call. They are charged, and no result is written for them.`);
   }
   if (notChecked > 0) {
     lines.push(`${count(notChecked, 'email')} not checked${stoppedBy || interrupted ? '.' : ', because a call failed. Run the same command again to send them.'}`);
