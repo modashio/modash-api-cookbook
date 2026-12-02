@@ -6,7 +6,7 @@ import { compact, countBy } from 'lodash-es';
 import * as z from 'zod';
 
 import { type Config, creditBudgetSchema, loadConfig } from './config.js';
-import { readColumn } from './csv.js';
+import { type Cell, readColumn } from './csv.js';
 import { type EmailList, emailList, sampleOf } from './emails.js';
 import { emailsWithin, estimate, projection } from './estimate.js';
 import { type EmailResult, isMatch, lookUp, type LookupOutcome } from './lookup.js';
@@ -332,7 +332,9 @@ function readList(command: Command, args: string[], column: string, cwd: string,
   }
   try {
     const list = emailList(readColumn(example ? EXAMPLE_FILE : resolve(cwd, file), column, file));
-    if (list.emails.length === 0) {
+    if (list.notEmails.length > 0) {
+      problems.push(notEmailsProblem(file, column, list.notEmails));
+    } else if (list.emails.length === 0) {
       problems.push(`${file} has no email addresses in the column "${column}".`);
     }
     return { file, list, showUsage: false };
@@ -340,6 +342,18 @@ function readList(command: Command, args: string[], column: string, cwd: string,
     problems.push((error as Error).message);
     return { file, list: NO_EMAILS, showUsage: false };
   }
+}
+
+const NOT_EMAILS_SHOWN = 20;
+
+/** A value that is not an email blocks the whole run, so the user fixes the file once, before anything is spent. */
+function notEmailsProblem(file: string, column: string, notEmails: Cell[]): string {
+  const listed = notEmails.slice(0, NOT_EMAILS_SHOWN).map(({ line, value }) => `    line ${line}: ${JSON.stringify(value)}`);
+  if (notEmails.length > NOT_EMAILS_SHOWN) {
+    listed.push(`    and ${number(notEmails.length - NOT_EMAILS_SHOWN)} more`);
+  }
+  const values = notEmails.length === 1 ? '1 value' : `${number(notEmails.length)} values`;
+  return `${file} has ${values} in the column "${column}" that ${notEmails.length === 1 ? 'is' : 'are'} not an email address:\n${listed.join('\n')}\n    Fix or remove these lines, or empty the cell, then run the same command again.`;
 }
 
 /** The client holds a call's highest possible cost until its answer comes back, so the budget has to cover one call. */
@@ -359,21 +373,9 @@ function budgetProblem(budget: number, emailCount: number, batchSize: number): s
 const number = (n: number) => n.toLocaleString('en-US');
 const count = (n: number, noun: string) => `${number(n)} ${noun}${n === 1 ? '' : 's'}`;
 
-const NOT_EMAILS_SHOWN = 5;
-
-function listSummary(file: string, { emails, rowCount, blankCount, duplicateCount, notEmails }: EmailList, sampleSize?: number): string {
-  const left = compact([
-    blankCount > 0 && `${number(blankCount)} blank`,
-    duplicateCount > 0 && count(duplicateCount, 'duplicate'),
-    notEmails.length > 0 && `${number(notEmails.length)} not an email address`,
-  ]);
+function listSummary(file: string, { emails, rowCount, blankCount, duplicateCount }: EmailList, sampleSize?: number): string {
+  const left = compact([blankCount > 0 && `${number(blankCount)} blank`, duplicateCount > 0 && count(duplicateCount, 'duplicate')]);
   const lines = [`${file}: ${count(rowCount, 'row')}, ${count(emails.length, 'email')} to check${left.length > 0 ? ` (${left.join(', ')})` : ''}`];
-  for (const { line, value } of notEmails.slice(0, NOT_EMAILS_SHOWN)) {
-    lines.push(`  not sent: line ${line} ${JSON.stringify(value)}`);
-  }
-  if (notEmails.length > NOT_EMAILS_SHOWN) {
-    lines.push(`  not sent: and ${number(notEmails.length - NOT_EMAILS_SHOWN)} more`);
-  }
   if (sampleSize !== undefined && sampleSize < emails.length) {
     lines.push(`Sample: ${count(sampleSize, 'email')}, spread evenly across the file.`);
   } else if (sampleSize !== undefined) {

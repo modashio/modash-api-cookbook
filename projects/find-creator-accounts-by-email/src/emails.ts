@@ -8,7 +8,7 @@ export interface EmailList {
   rowCount: number;
   blankCount: number;
   duplicateCount: number;
-  /** Cells that hold something other than an email address. They are never sent. */
+  /** Cells that hold something other than an email address. Any one of them stops the run before it starts. */
   notEmails: Cell[];
 }
 

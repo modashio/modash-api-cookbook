@@ -22,8 +22,7 @@ npm run lookup-example
 the API returns, and shows the API call a live run makes and what it costs. It prints:
 
 ```
-emails.example.csv: 8 rows, 5 emails to check (1 blank, 1 duplicate, 1 not an email address)
-  not sent: line 6 "not an email"
+emails.example.csv: 7 rows, 5 emails to check (1 blank, 1 duplicate)
 call  POST /v1/email-search {"emails":["baker@example.com","dana@example.org","talent@agency.example","sam.lee@example.net","techreviews@example.com"]}  (0.06 credits)
 baker@example.com
   instagram  @example_baker                    100000
@@ -66,8 +65,8 @@ so on its first and last line: your emails are sent nowhere, and the answers com
 | `--max-credits <n>` | Most credits this run may spend. `MODASH_CREDIT_BUDGET` by default, or 50. Must be above 0. |
 | `--mock` | Answer from the invented accounts, with no token and no network. Any other email comes back unmatched. On by default when no token is set; pass it to keep a run with a token off the network. |
 
-- **Checks first.** Before anything is sent, the tool reads the whole file and every option. If the file, the column or an option's value is wrong, the run does not start, and it lists the problems it found together.
-- **What is sent.** Each email is trimmed, put in lower case and sent once. A leading `mailto:` is removed. Blank cells are counted and never sent. Values that are not an email address are not sent either; the first five are listed with their line number.
+- **Checks first.** Before anything is sent, the tool reads the whole file and every option. If the file, the column, a value in it or an option's value is wrong, the run does not start, and it lists the problems it found together.
+- **What is sent.** Each email is trimmed, put in lower case and sent once. A leading `mailto:` is removed. Blank cells are counted and never sent. A value that is not an email address stops the run before it starts: the tool lists each one with its line number, so you fix the file once.
 - **Budget.** A call holds 0.02 credits for every email in it until its answer comes back, then gives back what the misses did not cost. A call of 1,000 emails holds 20 credits, so a budget below 20 needs a smaller `--batch-size`. The run stops before any call that could take it over the budget.
 - **Results** go to `output/results.jsonl`, one line per email checked, matched or not. Every file you check shares that one results file, so an email you already checked from another file is not sent or paid for again. Every mock run writes `output/mock-results.jsonl` and starts it over each time.
 - **Resume.** Run the same command again on a live run. Emails that already have a line are not sent again, so a full run after a sample only sends the rest. Ctrl-C lets the call in progress finish, retries included, and records it, then stops and prints what the run spent. Press Ctrl-C again to stop at once; a call cut off that way has its highest cost printed apart, and its emails are sent again on the next run.
@@ -119,7 +118,7 @@ handling.
 
 A customer file has blank cells, repeats and values that are not emails. `emailList()` in
 [`src/emails.ts`](./src/emails.ts) trims each value, puts it in lower case, removes a leading
-`mailto:`, drops the blanks and the values that are not one email address, and keeps each email once. Every email in a call counts toward
+`mailto:`, drops the blanks, refuses the file when a value is not one email address, and keeps each email once. Every email in a call counts toward
 the balance the call needs, so a repeat is never worth sending.
 
 ## Step 2: price the file before you send it

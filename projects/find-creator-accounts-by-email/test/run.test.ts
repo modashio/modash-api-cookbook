@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -115,6 +115,21 @@ describe('command line', () => {
         /--max-credits must be a number above 0, got "lots"/.test(error.message) &&
         /could not read missing\.csv/.test(error.message),
     );
+  });
+
+  it('refuses a file with a value that is not an email, names each line, and writes nothing', async () => {
+    file('list.csv', 'email\nbaker@example.com\nnot an email\n\nno-domain@\n');
+    for (const command of ['estimate', 'lookup']) {
+      await assert.rejects(
+        go(command, 'list.csv'),
+        (error: unknown) =>
+          error instanceof UsageError &&
+          /list\.csv has 2 values in the column "email" that are not an email address/.test(error.message) &&
+          /line 3: "not an email"/.test(error.message) &&
+          /line 5: "no-domain@"/.test(error.message),
+      );
+    }
+    assert.equal(existsSync(join(dir, 'output')), false);
   });
 
   it('refuses a budget that cannot cover one call, and says which batch size fits', async () => {
