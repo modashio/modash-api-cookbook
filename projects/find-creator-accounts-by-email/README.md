@@ -50,26 +50,26 @@ A token comes from [marketer.modash.io/developer](https://marketer.modash.io/dev
 ```bash
 npm run estimate -- customers.csv                  # no token: what checking the file can cost
 cp .env.example .env                               # then uncomment MODASH_API_TOKEN in .env and set it
-npm run lookup -- customers.csv --sample 2000      # check 2,000 emails spread across the file
+npm run sample -- customers.csv 2000               # check 2,000 emails spread across the file
 npm run lookup -- customers.csv --max-credits 100  # check the rest
 ```
 
-Setting `MODASH_API_TOKEN` in your shell works too. With no token set, `lookup` runs in mock mode and says
-so on its first and last line: your emails are sent nowhere, and the answers come from the invented accounts.
+Setting `MODASH_API_TOKEN` in your shell works too. With no token set, `sample` and `lookup` run in mock mode
+and say so on their first line: your emails are sent nowhere, and the answers come from the invented accounts.
+Every mock run ends the same way: nothing was spent, and what a live run with those matches costs.
 
 | Option | What it does |
 | --- | --- |
 | `--column <name>` | The column that holds the emails, by its header. `email` by default. Upper and lower case are the same. |
-| `--sample <n>` | Use `n` emails spread evenly across the file, not the whole file. A file with fewer emails is used whole, and the tool says so. |
-| `--batch-size <n>` | Emails per API call, 1 to 1,000. 1,000 by default. |
-| `--max-credits <n>` | Most credits this run may spend. `MODASH_CREDIT_BUDGET` by default, or 50. Must be above 0. |
+| `--max-credits <n>` | Most credits this run may spend. `MODASH_CREDIT_BUDGET` by default, or 50. Must be 0.02 or more. Below 20, it also makes each call smaller, so the call fits. |
 | `--mock` | Answer from the invented accounts, with no token and no network. Any other email comes back unmatched. On by default when no token is set; pass it to keep a run with a token off the network. |
 
 - **Checks first.** Before anything is sent, the tool reads the whole file and every option. If the file, the column, a value in it or an option's value is wrong, the run does not start, and it lists the problems it found together.
 - **What is sent.** Each email is trimmed, put in lower case and sent once. A leading `mailto:` is removed. Blank cells are counted and never sent. A value that is not an email address stops the run before it starts: the tool lists each one with its line number, so you fix the file once.
-- **Budget.** A call holds 0.02 credits for every email in it until its answer comes back, then gives back what the misses did not cost. A call of 1,000 emails holds 20 credits, so a budget below 20 needs a smaller `--batch-size`. The run stops before any call that could take it over the budget.
+- **Budget.** A call holds 0.02 credits for every email in it until its answer comes back, then gives back what the misses did not cost. A call of 1,000 emails holds 20 credits, so each call holds only as many emails as what is left of the budget covers, up to 1,000. The run stops before any call that could take it over the budget.
 - **Results** go to `output/results.jsonl`, one line per email checked, matched or not. Every file you check shares that one results file, so an email you already checked from another file is not sent or paid for again. Every mock run writes `output/mock-results.jsonl` and starts it over each time.
 - **Resume.** Run the same command again on a live run. Emails that already have a line are not sent again, so a full run after a sample only sends the rest. Ctrl-C lets the call in progress finish, retries included, and records it, then stops and prints what the run spent. Press Ctrl-C again to stop at once; a call cut off that way has its highest cost printed apart, and its emails are sent again on the next run.
+- **Exit code.** 0 when every email is checked. 1 when some are not, after a stop or a failed call: run the same command again to send them. 2 when the run did not start. 130 after Ctrl-C.
 - **Keep the output private.** `output/` holds your customers' emails next to creators' accounts, and a live run prints the same in the terminal. `output/` is gitignored. Do not commit, share or screen-record either.
 - **Errors.** An invalid token (`api_token_invalid`), a refused one (HTTP 401 or 403), a balance that cannot cover the call (`not_enough_credits`) or an answer the tool cannot read, such as one whose `totalMatches` is not the number of `matchedEmails`, stops the run with the API's message. Its emails get no line, so a wrong answer is never stored as "no match". Any other failed call is listed at the end, its emails get no line, and a rerun sends them again. Three calls in a row with no answer, a 429 or a server error stop the run.
 
@@ -137,7 +137,7 @@ balance does not: a call of 1,000 emails needs 20 credits in the account even if
 
 ## Step 3: check a sample first
 
-`--sample 2000` checks 2,000 emails and projects the rest of the file from them:
+`npm run sample -- customers.csv 2000` checks 2,000 emails and projects the rest of the file from them:
 
 ```
 4 of the 2,000 sample emails matched. At that rate the other 98,000 emails would match about 196 and cost about 3.92 credits (1,960 at most).
@@ -145,7 +145,9 @@ balance does not: a call of 1,000 emails needs 20 credits in the account even if
 
 Those numbers are an illustration, not a benchmark. `sampleOf()` takes every n-th email across the
 whole file, not the first rows, because a file is often sorted by sign-up date or by region and its
-first rows are not like the rest. The sample is the same on every run, so a rerun resumes it.
+first rows are not like the rest. The sample is the same on every run, so a rerun resumes it, and a
+later `lookup` does not send it again. A file with fewer emails than the sample is checked whole, and
+the tool says so.
 
 When matches are rare, a small sample can come back with none. The tool says so and does not call
 the file empty: check a larger sample before you decide.
@@ -181,7 +183,8 @@ tool reads `matchedEmails` and `totalMatches`. One email
 can return one or more accounts on Instagram, YouTube or TikTok.
 
 `lookUp()` in
-[`src/lookup.ts`](./src/lookup.ts) sends the list one call after another, and writes each call's
+[`src/lookup.ts`](./src/lookup.ts) sends the list one call after another, each as large as what is left
+of the budget covers, up to 1,000 emails, and writes each call's
 emails to the results file as soon as its answer is back, so a stopped run loses nothing it paid for.
 
 ## Step 5: check each match before you store it
@@ -220,11 +223,11 @@ another, and each live call is followed by a 0.6 second pause to space them out.
 
 ## What can go wrong
 
-- **`not_enough_credits` on a list that would cost almost nothing.** The balance has to cover 0.02 credits for every email in the call, matched or not. Add credits, or lower `--batch-size`: a call of 100 emails needs 2 credits.
+- **`not_enough_credits` on a list that would cost almost nothing.** The balance has to cover 0.02 credits for every email in the call, matched or not. Add credits, or set `--max-credits` to what your balance holds: with `--max-credits 2`, each call holds at most 100 emails, which need 2 credits.
 - **HTTP 429, 500, 502, 503 or 504.** The tool waits 3, 6, 9 then 12 seconds and tries again. If the call still fails, its emails get no line, the tool counts nothing against the budget for it, and a rerun sends them again.
 - **A timeout or a dropped connection.** The tool cannot tell a request that failed from a call that ran and lost its answer on the way back. So it does not send it again in that run, its emails get no line, and its highest possible cost stays counted against the budget.
 - **`up to Y more for calls that got no clear answer`.** The run ends with this after a timeout or a dropped connection. Check your balance, then run again to send those emails.
-- **A match with no account.** When the API matches an email and returns no Instagram, TikTok or YouTube account for it, the record says so in `review`. A matched email that was not in the call is counted in the summary and gets no record.
+- **A match with no account.** When the API matches an email and returns no Instagram, TikTok or YouTube account for it, the record says so in `review`. A match that is not an email in the call, such as a match with no email, is counted in the summary and gets no record. It may still be charged.
 - **A results line the tool cannot read.** A line cut off by a crash, or edited by hand, stays in the file and is ignored. Its email is sent again.
 - **A run stopped partway.** Every answered call is already in `output/results.jsonl`. Run the same command again to carry on. Each run starts with the full budget.
 - **Shared addresses.** See step 5. The `review` field catches only the case where two accounts on one platform list the email.

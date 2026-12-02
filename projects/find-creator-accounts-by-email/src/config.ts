@@ -1,7 +1,9 @@
 import * as z from 'zod';
 
-/** One rule for the budget, from MODASH_CREDIT_BUDGET or from --max-credits. */
-export const creditBudgetSchema = z.coerce.number().positive().finite();
+import { EMAIL_MATCH_COST } from './modash/reads.js';
+
+/** One rule for the budget, from MODASH_CREDIT_BUDGET or from --max-credits: it must cover the hold of one email. */
+export const creditBudgetSchema = z.coerce.number().min(EMAIL_MATCH_COST).finite();
 
 const environmentSchema = z.object({
   MODASH_API_TOKEN: z.string().optional(),

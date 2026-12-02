@@ -60,9 +60,9 @@ describe('a run over the list', () => {
       .split('\n')
       .map((line) => JSON.parse(line) as EmailResult);
 
-  it('sends the list in calls of the batch size and records every email, matched or not', async () => {
+  it('sends the list in calls of the call size and records every email, matched or not', async () => {
     const { reads, calls } = tableReads({ 'b@example.com': [account('instagram', '1')] });
-    const outcome = await lookUp({ emails: ['a@example.com', 'b@example.com', 'c@example.com'], reads, batchSize: 2, results: openResults(path, 'resume') });
+    const outcome = await lookUp({ emails: ['a@example.com', 'b@example.com', 'c@example.com'], reads, callSize: () => 2, results: openResults(path, 'resume') });
     assert.deepEqual(calls, [['a@example.com', 'b@example.com'], ['c@example.com']]);
     assert.deepEqual(outcome, { skipped: 0, checked: 3, matched: 1, toReview: 0, notChecked: 0, notInCall: 0, errors: [] });
     assert.deepEqual(
@@ -78,7 +78,7 @@ describe('a run over the list', () => {
   it('does not send an email that already has a result when a run resumes', async () => {
     writeFileSync(path, `${JSON.stringify({ email: 'a@example.com', accounts: [], review: null })}\n`);
     const { reads, calls } = tableReads({});
-    const outcome = await lookUp({ emails: ['a@example.com', 'b@example.com'], reads, batchSize: 10, results: openResults(path, 'resume') });
+    const outcome = await lookUp({ emails: ['a@example.com', 'b@example.com'], reads, callSize: () => 10, results: openResults(path, 'resume') });
     assert.deepEqual(calls, [['b@example.com']]);
     assert.equal(outcome.skipped, 1);
     assert.equal(outcome.checked, 1);
@@ -99,17 +99,19 @@ describe('a run over the list', () => {
     assert.deepEqual([...openResults(path, 'resume').matched], ['a@example.com']);
   });
 
-  it('marks an email the API matched with no account on the three platforms, and counts a matched email the call did not send', async () => {
+  it('marks an email the API matched with no account on the three platforms, and counts each match that is not an email in the call', async () => {
     const reads: ModashReads = {
       searchEmails: async () => [
         { email: 'a@example.com', accounts: [] },
         { email: 'stray@example.com', accounts: [account('instagram', '1')] },
+        { email: null, accounts: [account('tiktok', '2')] },
       ],
     };
-    const outcome = await lookUp({ emails: ['a@example.com'], reads, batchSize: 5, results: openResults(path, 'resume') });
+    const outcome = await lookUp({ emails: ['a@example.com'], reads, callSize: () => 5, results: openResults(path, 'resume') });
     assert.equal(outcome.matched, 1);
     assert.equal(outcome.toReview, 1);
-    assert.equal(outcome.notInCall, 1);
+    assert.equal(outcome.notInCall, 2);
+    assert.equal(recorded().length, 1);
     assert.match(recorded()[0]?.review ?? '', /returned no Instagram, TikTok or YouTube account/);
   });
 
@@ -124,7 +126,7 @@ describe('a run over the list', () => {
   it('goes on after a call that failed, and leaves its emails for a rerun', async () => {
     const busy = new ModashApiError('email-search', 500, undefined, 'try later');
     const { reads } = tableReads({}, (emails) => (emails.includes('a@example.com') ? busy : undefined));
-    const outcome = await lookUp({ emails: ['a@example.com', 'b@example.com'], reads, batchSize: 1, results: openResults(path, 'resume') });
+    const outcome = await lookUp({ emails: ['a@example.com', 'b@example.com'], reads, callSize: () => 1, results: openResults(path, 'resume') });
     assert.equal(outcome.notChecked, 1);
     assert.equal(outcome.checked, 1);
     assert.deepEqual(outcome.errors, [busy.message]);
@@ -137,7 +139,7 @@ describe('a run over the list', () => {
   it('stops at a spent budget, a bad token or an empty balance, and keeps what it recorded', async () => {
     for (const stop of [new CreditBudgetExceededError(1, 1), new ModashApiError('email-search', 401, 'api_token_invalid', ''), new ModashApiError('email-search', 400, 'not_enough_credits', '')]) {
       const { reads, calls } = tableReads({}, (emails) => (emails.includes('b@example.com') ? stop : undefined));
-      const outcome = await lookUp({ emails: ['a@example.com', 'b@example.com', 'c@example.com'], reads, batchSize: 1, results: openResults(path, 'fresh') });
+      const outcome = await lookUp({ emails: ['a@example.com', 'b@example.com', 'c@example.com'], reads, callSize: () => 1, results: openResults(path, 'fresh') });
       assert.equal(outcome.stoppedBy, stop);
       assert.equal(calls.length, 2);
       assert.deepEqual(
@@ -149,7 +151,7 @@ describe('a run over the list', () => {
 
   it('counts the emails of a call that got no answer as not checked', async () => {
     const { reads } = tableReads({}, () => new NoAnswerError('email-search', new Error('timed out')));
-    const outcome = await lookUp({ emails: ['a@example.com', 'b@example.com'], reads, batchSize: 2, results: openResults(path, 'resume') });
+    const outcome = await lookUp({ emails: ['a@example.com', 'b@example.com'], reads, callSize: () => 2, results: openResults(path, 'resume') });
     assert.equal(outcome.notChecked, 2);
     assert.equal(outcome.checked, 0);
   });
@@ -158,7 +160,7 @@ describe('a run over the list', () => {
     const down = new NoAnswerError('email-search', new Error('timed out'));
     const { reads, calls } = tableReads({}, () => down);
     const emails = ['a', 'b', 'c', 'd', 'e'].map((name) => `${name}@example.com`);
-    const outcome = await lookUp({ emails, reads, batchSize: 1, results: openResults(path, 'resume') });
+    const outcome = await lookUp({ emails, reads, callSize: () => 1, results: openResults(path, 'resume') });
     assert.equal(calls.length, 3);
     assert.equal(outcome.stoppedBy, down);
     assert.equal(outcome.failedInARow, 3);
@@ -168,7 +170,7 @@ describe('a run over the list', () => {
   it('does not count a refused call as an outage', async () => {
     const { reads, calls } = tableReads({}, () => new ModashApiError('email-search', 400, 'bad_request', ''));
     const emails = ['a', 'b', 'c', 'd'].map((name) => `${name}@example.com`);
-    const outcome = await lookUp({ emails, reads, batchSize: 1, results: openResults(path, 'resume') });
+    const outcome = await lookUp({ emails, reads, callSize: () => 1, results: openResults(path, 'resume') });
     assert.equal(calls.length, 4);
     assert.equal(outcome.stoppedBy, undefined);
     assert.equal(outcome.notChecked, 4);
@@ -177,7 +179,7 @@ describe('a run over the list', () => {
   it('counts failed calls in a row only, so one that works starts the count again', async () => {
     const { reads, calls } = tableReads({}, (emails) => (emails[0] === 'c@example.com' ? undefined : new ModashApiError('email-search', 500, undefined, '')));
     const emails = ['a', 'b', 'c', 'd', 'e'].map((name) => `${name}@example.com`);
-    const outcome = await lookUp({ emails, reads, batchSize: 1, results: openResults(path, 'resume') });
+    const outcome = await lookUp({ emails, reads, callSize: () => 1, results: openResults(path, 'resume') });
     assert.equal(calls.length, 5);
     assert.equal(outcome.stoppedBy, undefined);
     assert.equal(outcome.notChecked, 4);
@@ -189,7 +191,7 @@ describe('a run over the list', () => {
     const outcome = await lookUp({
       emails: ['a@example.com', 'b@example.com', 'c@example.com'],
       reads,
-      batchSize: 1,
+      callSize: () => 1,
       results: openResults(path, 'resume'),
       onBatch: () => {
         stop = true;
@@ -207,6 +209,6 @@ describe('a run over the list', () => {
 
   it('does not hide a bug as a failed call', async () => {
     const { reads } = tableReads({}, () => new TypeError('x is not a function'));
-    await assert.rejects(lookUp({ emails: ['a@example.com'], reads, batchSize: 1, results: openResults(path, 'resume') }), /x is not a function/);
+    await assert.rejects(lookUp({ emails: ['a@example.com'], reads, callSize: () => 1, results: openResults(path, 'resume') }), /x is not a function/);
   });
 });

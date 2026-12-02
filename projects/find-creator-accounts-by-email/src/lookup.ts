@@ -1,4 +1,4 @@
-import { chunk, countBy, groupBy, mapValues, partition, uniqBy } from 'lodash-es';
+import { countBy, groupBy, mapValues, partition, uniqBy } from 'lodash-es';
 
 import { type CreditBudgetExceededError, ModashApiError, NoAnswerError, stopsTheRun } from './modash/errors.js';
 import type { Account, MatchedEmail, ModashReads } from './modash/reads.js';
@@ -18,8 +18,8 @@ export interface EmailResult {
 interface LookupOptions {
   emails: string[];
   reads: ModashReads;
-  /** Emails per API call. */
-  batchSize: number;
+  /** How many emails the next call can hold. Asked before each call, so the calls can shrink as the budget runs down. */
+  callSize: () => number;
   results: ResultsFile;
   onBatch?: (results: EmailResult[]) => void;
   /** Asked before each call. True ends the run there, with everything answered so far recorded. */
@@ -34,7 +34,7 @@ export interface LookupOutcome {
   toReview: number;
   /** Emails that were not sent, or whose call failed. A rerun sends them. */
   notChecked: number;
-  /** Matched emails the API returned that were not in the call. They are charged, and no result can be written for them. */
+  /** Matches the API returned that are not an email in the call, a match with no email included. They are charged, and no result can be written for them. */
   notInCall: number;
   errors: string[];
   stoppedBy?: CreditBudgetExceededError | ModashApiError | NoAnswerError;
@@ -51,20 +51,23 @@ const isOutage = (error: ModashApiError | NoAnswerError): boolean =>
   error instanceof NoAnswerError || error.status === 429 || error.status >= 500;
 
 /** Checks the emails in list order, one call per batch, and records each batch as its answer comes back. */
-export async function lookUp({ emails, reads, batchSize, results, onBatch, shouldStop }: LookupOptions): Promise<LookupOutcome> {
+export async function lookUp({ emails, reads, callSize, results, onBatch, shouldStop }: LookupOptions): Promise<LookupOutcome> {
   const todo = emails.filter((email) => !results.checked.has(email));
   const outcome: LookupOutcome = { skipped: emails.length - todo.length, checked: 0, matched: 0, toReview: 0, notChecked: 0, notInCall: 0, errors: [] };
 
   const rest = () => todo.length - outcome.checked;
   let failedInARow = 0;
 
-  for (const batch of chunk(todo, batchSize)) {
+  for (let next = 0; next < todo.length; ) {
     if (shouldStop?.()) {
       return { ...outcome, notChecked: rest(), interrupted: true };
     }
-    let found: Record<string, Account[]>;
+    // At least one email, so a budget that cannot cover it stops the run at the client's budget check.
+    const batch = todo.slice(next, next + Math.max(1, callSize()));
+    next += batch.length;
+    let matches: MatchedEmail[];
     try {
-      found = accountsByEmail(await reads.searchEmails(batch));
+      matches = await reads.searchEmails(batch);
     } catch (error) {
       if (stopsTheRun(error)) {
         return { ...outcome, notChecked: rest(), stoppedBy: error };
@@ -80,13 +83,14 @@ export async function lookUp({ emails, reads, batchSize, results, onBatch, shoul
       continue;
     }
     failedInARow = 0;
+    const found = accountsByEmail(matches);
     const batchResults = batch.map((email) => resultOf(email, found[email]));
     results.record(batchResults);
     onBatch?.(batchResults);
     outcome.checked += batchResults.length;
     outcome.matched += batchResults.filter(isMatch).length;
     outcome.toReview += batchResults.filter((result) => result.review !== null).length;
-    outcome.notInCall += Object.keys(found).filter((email) => !batch.includes(email)).length;
+    outcome.notInCall += matches.filter(({ email }) => email === null || !batch.includes(email)).length;
   }
   return { ...outcome, notChecked: rest() };
 }
@@ -96,7 +100,7 @@ export const isMatch = (result: EmailResult): boolean => result.accounts.length 
 
 /** The accounts email search returned, by email. The schema already put each email in lower case and dropped other platforms. */
 export const accountsByEmail = (matches: MatchedEmail[]): Record<string, Account[]> =>
-  mapValues(groupBy(matches, 'email'), (group) => {
+  mapValues(groupBy(matches.filter(({ email }) => email !== null), 'email'), (group) => {
     // Two accounts with nothing to tell them apart stay two, so a shared address still shows as shared.
     const [known, unknown] = partition(
       group.flatMap((match) => match.accounts),

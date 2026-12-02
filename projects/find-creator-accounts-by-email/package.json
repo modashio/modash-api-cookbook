@@ -11,6 +11,7 @@
     "dev": "npm run lookup-example",
     "lookup-example": "tsx src/cli.ts lookup-example",
     "estimate": "tsx src/cli.ts estimate",
+    "sample": "tsx src/cli.ts sample",
     "lookup": "tsx src/cli.ts lookup",
     "typecheck": "tsgo --noEmit",
     "test": "node --import tsx --test test/*.test.ts",

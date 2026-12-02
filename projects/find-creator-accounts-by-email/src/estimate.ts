@@ -9,10 +9,10 @@ interface Estimate {
   balancePerCall: number;
 }
 
-export const estimate = (emailCount: number, batchSize: number): Estimate => ({
-  calls: Math.ceil(emailCount / batchSize),
+export const estimate = (emailCount: number, callSize: number): Estimate => ({
+  calls: Math.ceil(emailCount / callSize),
   mostCredits: round2(emailCount * EMAIL_MATCH_COST),
-  balancePerCall: round2(Math.min(emailCount, batchSize) * EMAIL_MATCH_COST),
+  balancePerCall: round2(Math.min(emailCount, callSize) * EMAIL_MATCH_COST),
 });
 
 /** The most emails one call can hold under a budget. Works in hundredths of a credit to stay exact. */

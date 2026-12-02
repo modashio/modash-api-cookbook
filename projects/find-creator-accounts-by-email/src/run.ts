@@ -27,17 +27,25 @@ export interface RunOptions {
 const USAGE = `Usage:
   npm run lookup-example        no token, no credits: the invented list, with the API call and what it costs
   npm run estimate -- <file>    no token, no credits: counts the emails in a CSV and what checking them can cost
-  npm run lookup -- <file>      checks the emails in a CSV; run it again to resume
+  npm run sample -- <file> <n>  checks n emails spread evenly across a CSV, and projects the rest of the file from them
+  npm run lookup -- <file>      checks every email in a CSV; run it again to resume
 Options:
   --column <name>     the CSV column that holds the emails (default: email)
-  --sample <n>        use n emails spread evenly across the file, not the whole file
-  --batch-size <n>    emails per API call, 1 to ${MAX_EMAILS_PER_CALL} (default: ${MAX_EMAILS_PER_CALL})
-  --max-credits <n>   stop before this run could spend more than n credits (default: MODASH_CREDIT_BUDGET, or 50)
-  --mock              answer from the invented fixtures, with no token and no network (default: on when no token is set)
-  -h, --help          print this text`;
+  --max-credits <n>   stop before this run could spend more than n credits (default: MODASH_CREDIT_BUDGET, or 50);
+                      a budget under ${MAX_EMAILS_PER_CALL * EMAIL_MATCH_COST} credits also makes each call smaller, so it fits
+  --mock              answer from the invented fixtures, with no network (default: on when no token is set)
+  -h, --help          print this text
+Exit codes: 0 every email checked, 1 some emails not checked (run the same command again), 2 the run did not start, 130 Ctrl-C.`;
 
-const COMMANDS = ['lookup-example', 'estimate', 'lookup'] as const;
-type Command = (typeof COMMANDS)[number];
+/** Each command, with the arguments it takes after its name. */
+const ARGUMENTS = {
+  'lookup-example': { count: 0, takes: 'no file: it uses emails.example.csv' },
+  estimate: { count: 1, takes: 'one file' },
+  sample: { count: 2, takes: 'a file and a number' },
+  lookup: { count: 1, takes: 'one file' },
+} as const;
+type Command = keyof typeof ARGUMENTS;
+const COMMANDS = Object.keys(ARGUMENTS) as Command[];
 
 const EXAMPLE_FILE = fileURLToPath(new URL('../emails.example.csv', import.meta.url));
 
@@ -58,9 +66,8 @@ interface Input {
   list: EmailList;
   /** The emails this run uses: the whole list, or the sample. */
   emails: string[];
-  /** --sample as given, or undefined. */
+  /** The n of `sample`, or undefined. */
   sampleSize: number | undefined;
-  batchSize: number;
   budget: number;
 }
 
@@ -70,13 +77,13 @@ export async function run({ argv, env = process.env, cwd = process.cwd(), print 
     print(USAGE);
     return 0;
   }
-  const { source, file, list, emails, sampleSize, batchSize } = input;
+  const { source, file, list, emails, sampleSize, budget } = input;
   if (source.kind === 'mock' && source.byDefault) {
     print(NO_TOKEN_NOTE);
   }
   print(listSummary(file, list, sampleSize));
   if (source.kind === 'none') {
-    print(estimateSummary(emails.length, batchSize));
+    print(estimateSummary(emails.length, callSizeWithin(budget)));
     return 0;
   }
   return runLookup(input, source, cwd, print);
@@ -85,7 +92,7 @@ export async function run({ argv, env = process.env, cwd = process.cwd(), print 
 type Print = (line: string) => void;
 
 async function runLookup(input: Input, source: Exclude<Source, { kind: 'none' }>, cwd: string, print: Print): Promise<number> {
-  const { command, list, emails, batchSize, budget } = input;
+  const { command, list, emails, budget } = input;
   const mock = source.kind === 'mock';
   const resultsFile = join(cwd, 'output', mock ? 'mock-results.jsonl' : 'results.jsonl');
   const shown = relative(cwd, resultsFile);
@@ -104,7 +111,15 @@ async function runLookup(input: Input, source: Exclude<Source, { kind: 'none' }>
       : `${creditsLine(client)} Emails already checked are in ${shown}. Run the same command again to carry on.`;
 
   const outcome = await untilInterrupted(
-    (shouldStop) => lookUp({ emails, reads: modashReads(client), batchSize, results, shouldStop, onBatch: (batch) => printMatches(batch, print) }),
+    (shouldStop) =>
+      lookUp({
+        emails,
+        reads: modashReads(client),
+        callSize: () => callSizeWithin(budget - client.spent),
+        results,
+        shouldStop,
+        onBatch: (batch) => printMatches(batch, print),
+      }),
     {
       onFirst: () => print('\nStopping after the call in progress. Press Ctrl-C again to stop now.'),
       onSecond: () => print(`\nStopped by Ctrl-C. ${ending()}`),
@@ -119,17 +134,15 @@ async function runLookup(input: Input, source: Exclude<Source, { kind: 'none' }>
   if (outcome.stoppedBy) {
     print(stopReason(outcome));
     print(ending());
-    return 1;
-  }
-  if (!mock) {
-    printProjection(emails, list, results, print);
-    print(`Results in ${shown}. ${creditsLine(client)}`);
-  } else if (source.byDefault) {
-    print(`Results in ${shown}. This was mock mode, because no token is set: nothing was sent and nothing was spent.`);
   } else {
     printProjection(emails, list, results, print);
-    print(`Results in ${shown}. This was mock mode, so nothing was spent; a live run with these matches costs ${round2(client.spent)} credits.`);
+    print(
+      mock
+        ? `Results in ${shown}. This was mock mode, so nothing was spent; a live run with these matches costs ${round2(client.spent)} credits.`
+        : `Results in ${shown}. ${creditsLine(client)}`,
+    );
   }
+  // One meaning for exit 1, a stop or a failed call alike: some emails have no line yet, and a rerun sends them.
   return outcome.notChecked > 0 ? 1 : 0;
 }
 
@@ -146,7 +159,7 @@ function stopReason({ stoppedBy, failedInARow }: LookupOutcome): string {
   }
   const hint =
     stoppedBy instanceof ModashApiError && stoppedBy.code === 'not_enough_credits'
-      ? `\nA call needs a balance of ${EMAIL_MATCH_COST} credits for every email in it, matched or not. Add credits, or lower --batch-size.`
+      ? `\nA call needs a balance of ${EMAIL_MATCH_COST} credits for every email in it, matched or not. Add credits, or lower --max-credits so each call holds less.`
       : '';
   return `Stopped: ${stoppedBy?.message}${hint}`;
 }
@@ -218,8 +231,6 @@ interface Args {
   values: string[];
   mock: boolean;
   column: string;
-  sample: string | undefined;
-  batchSize: string | undefined;
   maxCredits: string | undefined;
 }
 
@@ -233,8 +244,6 @@ function readArgs(argv: string[]): Args | 'help' {
       options: {
         mock: { type: 'boolean', default: false },
         column: { type: 'string', default: 'email' },
-        sample: { type: 'string' },
-        'batch-size': { type: 'string' },
         'max-credits': { type: 'string' },
         help: { type: 'boolean', short: 'h', default: false },
       },
@@ -254,8 +263,6 @@ function readArgs(argv: string[]): Args | 'help' {
     values: rest,
     mock: values.mock,
     column: values.column,
-    sample: values.sample,
-    batchSize: values['batch-size'],
     maxCredits: values['max-credits'],
   };
 }
@@ -278,17 +285,16 @@ function checkSource({ command, mock }: Args, env: NodeJS.ProcessEnv): { source:
   }
   try {
     // With no token, mock mode is the only run that can work, so it is the default.
-    return { source: { kind: 'mock', fixtures: loadFixtures(), byDefault: !mock && command === 'lookup' }, config };
+    return { source: { kind: 'mock', fixtures: loadFixtures(), byDefault: !mock && command !== 'lookup-example' }, config };
   } catch (error) {
     throw new UsageError(`could not read the mock data: ${(error as Error).message}`);
   }
 }
 
-const batchSizeSchema = z.coerce.number().int().min(1).max(MAX_EMAILS_PER_CALL);
 const sampleSchema = z.coerce.number().int().min(1);
 
 // Every problem is collected, so the user fixes the command once.
-function checkCommand({ command, values: args, column, sample, batchSize: batchSizeArg, maxCredits }: Args, config: Config, cwd: string): Omit<Input, 'source' | 'command'> {
+function checkCommand({ command, values: args, column, maxCredits }: Args, config: Config, cwd: string): Omit<Input, 'source' | 'command'> {
   const problems: string[] = [];
   /** The option's value, or `fallback` when it was not given. A value the schema refuses becomes a problem. */
   const option = <T>(raw: string | undefined, schema: z.ZodType<T>, fallback: T, rule: string): T => {
@@ -299,24 +305,17 @@ function checkCommand({ command, values: args, column, sample, batchSize: batchS
     problems.push(`${rule}, got "${raw}".`);
     return fallback;
   };
-  const batchSize = option(batchSizeArg, batchSizeSchema, MAX_EMAILS_PER_CALL, `--batch-size must be a whole number from 1 to ${MAX_EMAILS_PER_CALL}`);
-  const sampleSize = option<number | undefined>(sample, sampleSchema, undefined, '--sample must be a whole number above 0');
-  const budget = option(maxCredits, creditBudgetSchema, config.creditBudget, '--max-credits must be a number above 0');
+  const sampleSize = command === 'sample' ? option<number | undefined>(args[1], sampleSchema, undefined, 'The sample size must be a whole number above 0') : undefined;
+  const budget = option(maxCredits, creditBudgetSchema, config.creditBudget, `--max-credits must be a number of ${EMAIL_MATCH_COST} or more, the hold of one email`);
 
   const { file, list, showUsage } = readList(command, args, column, cwd, problems);
   const emails = sampleSize === undefined ? list.emails : sampleOf(list.emails, sampleSize);
 
-  if (command !== 'estimate' && problems.length === 0) {
-    const problem = budgetProblem(budget, emails.length, batchSize);
-    if (problem) {
-      problems.push(problem);
-    }
-  }
   if (problems.length > 0) {
     const message = problems.length === 1 ? problems[0]! : `The run did not start:\n${problems.map((p) => `  - ${p}`).join('\n')}`;
     throw new UsageError(showUsage ? `${message}\n\n${USAGE}` : message);
   }
-  return { file, list, emails, sampleSize, batchSize, budget };
+  return { file, list, emails, sampleSize, budget };
 }
 
 const NO_EMAILS: EmailList = { emails: [], rowCount: 0, blankCount: 0, duplicateCount: 0, notEmails: [] };
@@ -325,9 +324,10 @@ const NO_EMAILS: EmailList = { emails: [], rowCount: 0, blankCount: 0, duplicate
 function readList(command: Command, args: string[], column: string, cwd: string, problems: string[]): { file: string; list: EmailList; showUsage: boolean } {
   const example = command === 'lookup-example';
   const file = example ? 'emails.example.csv' : (args[0] ?? '');
-  if (args.length !== (example ? 0 : 1)) {
+  const { count: argCount, takes } = ARGUMENTS[command];
+  if (args.length !== argCount) {
     const got = args.length === 0 ? 'nothing' : args.map((a) => `"${a}"`).join(' ');
-    problems.push(`${command} takes ${example ? 'no file: it uses emails.example.csv' : 'one file'}, got ${got}.`);
+    problems.push(`${command} takes ${takes}, got ${got}.`);
     return { file, list: NO_EMAILS, showUsage: true };
   }
   try {
@@ -356,19 +356,9 @@ function notEmailsProblem(file: string, column: string, notEmails: Cell[]): stri
   return `${file} has ${values} in the column "${column}" that ${notEmails.length === 1 ? 'is' : 'are'} not an email address:\n${listed.join('\n')}\n    Fix or remove these lines, or empty the cell, then run the same command again.`;
 }
 
-/** The client holds a call's highest possible cost until its answer comes back, so the budget has to cover one call. */
-function budgetProblem(budget: number, emailCount: number, batchSize: number): string | undefined {
-  const { balancePerCall: hold } = estimate(emailCount, batchSize);
-  if (budget >= hold) {
-    return undefined;
-  }
-  const fits = emailsWithin(budget);
-  const callSize = count(Math.min(batchSize, emailCount), 'email');
-  const start = `A budget of ${budget} credits cannot cover one call of ${callSize}, which holds ${hold} credits until its answer comes back.`;
-  return fits < 1
-    ? `${start} Raise --max-credits to ${EMAIL_MATCH_COST} or more: one email holds ${EMAIL_MATCH_COST} credits.`
-    : `${start} Raise --max-credits to ${hold} or more, or pass --batch-size ${fits}.`;
-}
+/** The most emails one call can hold: 1,000, or fewer when the budget cannot cover the hold of a full call. */
+const callSizeWithin = (budget: number): number => Math.min(MAX_EMAILS_PER_CALL, emailsWithin(budget));
+
 
 const number = (n: number) => n.toLocaleString('en-US');
 const count = (n: number, noun: string) => `${number(n)} ${noun}${n === 1 ? '' : 's'}`;
@@ -384,10 +374,10 @@ function listSummary(file: string, { emails, rowCount, blankCount, duplicateCoun
   return lines.join('\n');
 }
 
-function estimateSummary(emailCount: number, batchSize: number): string {
-  const { calls, mostCredits, balancePerCall } = estimate(emailCount, batchSize);
+function estimateSummary(emailCount: number, callSize: number): string {
+  const { calls, mostCredits, balancePerCall } = estimate(emailCount, callSize);
   return [
-    `Checking ${count(emailCount, 'email')} takes ${count(calls, 'call')} of up to ${count(batchSize, 'email')}.`,
+    `Checking ${count(emailCount, 'email')} takes ${count(calls, 'call')} of up to ${count(callSize, 'email')}.`,
     `It costs ${EMAIL_MATCH_COST} credits per email that matches: 0 if none match, ${number(mostCredits)} if all do.`,
     `Before each call the balance must cover ${EMAIL_MATCH_COST} credits for every email in it: ${number(balancePerCall)} credits for the largest call here.`,
   ].join('\n');
@@ -405,7 +395,7 @@ function outcomeSummary({ skipped, checked, matched, toReview, notChecked, notIn
     lines.push('Nothing new to check.');
   }
   if (notInCall > 0) {
-    lines.push(`${count(notInCall, 'matched email')} came back that the call did not send. They may be charged, and no result is written for them.`);
+    lines.push(`${count(notInCall, 'match')} came back that ${notInCall === 1 ? 'is' : 'are'} not an email in the call. They may be charged, and no result is written for them.`);
   }
   if (notChecked > 0) {
     lines.push(`${count(notChecked, 'email')} not checked${stoppedBy || interrupted ? '.' : ', because a call failed. Run the same command again to send them.'}`);

@@ -46,10 +46,10 @@ describe('command line', () => {
     ]);
   });
 
-  it('runs in mock mode when no token is set, and says so on the first and the last line', async () => {
+  it('runs in mock mode when no token is set, says so on the first line, and ends like every mock run', async () => {
     assert.equal(await go('lookup', file('list.csv', 'email\nbaker@example.com\n')), 0);
     assert.match(lines[0] ?? '', /^MODASH_API_TOKEN is not set, so this is mock mode: .* https:\/\/marketer\.modash\.io\/developer\.$/);
-    assert.equal(lines.at(-1), 'Results in output/mock-results.jsonl. This was mock mode, because no token is set: nothing was sent and nothing was spent.');
+    assert.equal(lines.at(-1), 'Results in output/mock-results.jsonl. This was mock mode, so nothing was spent; a live run with these matches costs 0.02 credits.');
   });
 
   it('--mock keeps a run with a token off the network', async () => {
@@ -78,7 +78,7 @@ describe('command line', () => {
 
   it('a mock run the budget stops says nothing was spent and that a rerun starts over', async () => {
     const name = file('list.csv', 'email\nbaker@example.com\ntechreviews@example.com\ntalent@agency.example\n');
-    assert.equal(await go('lookup', '--mock', name, '--max-credits', '0.03', '--batch-size', '1'), 1);
+    assert.equal(await go('lookup', '--mock', name, '--max-credits', '0.03'), 1);
     assert.equal(lines.at(-1), 'Mock mode: nothing was spent. A mock run starts over each time, so a rerun does not carry on from output/mock-results.jsonl.');
     assert.doesNotMatch(lines.join('\n'), /Credits this run|Run the same command again/);
   });
@@ -107,12 +107,11 @@ describe('command line', () => {
 
   it('lists every problem at once, before anything is sent', async () => {
     await assert.rejects(
-      go('lookup', '--mock', 'missing.csv', '--batch-size', '5000', '--sample', '0', '--max-credits', 'lots'),
+      go('sample', '--mock', 'missing.csv', '0', '--max-credits', 'lots'),
       (error: unknown) =>
         error instanceof UsageError &&
-        /--batch-size must be a whole number from 1 to 1000, got "5000"/.test(error.message) &&
-        /--sample must be a whole number above 0, got "0"/.test(error.message) &&
-        /--max-credits must be a number above 0, got "lots"/.test(error.message) &&
+        /The sample size must be a whole number above 0, got "0"/.test(error.message) &&
+        /--max-credits must be a number of 0\.02 or more, the hold of one email, got "lots"/.test(error.message) &&
         /could not read missing\.csv/.test(error.message),
     );
   });
@@ -132,22 +131,31 @@ describe('command line', () => {
     assert.equal(existsSync(join(dir, 'output')), false);
   });
 
-  it('refuses a budget that cannot cover one call, and says which batch size fits', async () => {
-    await assert.rejects(
-      go('lookup', '--mock', file('list.csv', numbered(1000)), '--max-credits', '5'),
-      /A budget of 5 credits cannot cover one call of 1,000 emails, which holds 20 credits .* pass --batch-size 250/,
-    );
-    assert.equal(await go('lookup', '--mock', 'list.csv', '--max-credits', '5', '--batch-size', '250'), 0);
-    await assert.rejects(go('lookup', '--mock', 'list.csv', '--max-credits', '0.58'), /pass --batch-size 29\./);
-    await assert.rejects(
-      go('lookup', '--mock', 'list.csv', '--max-credits', '0.01'),
-      (error: unknown) => error instanceof UsageError && /Raise --max-credits to 0\.02 or more/.test(error.message) && !/--batch-size/.test(error.message),
-    );
+  it('makes each call fit a budget below one full call, and refuses a budget that cannot cover one email', async () => {
+    const name = file('list.csv', numbered(1000));
+    assert.equal(await go('estimate', name, '--max-credits', '5'), 0);
+    assert.match(lines.join('\n'), /Checking 1,000 emails takes 4 calls of up to 250 emails\./);
+    lines = [];
+    assert.equal(await go('lookup', '--mock', name, '--max-credits', '5'), 0);
+    assert.match(lines.join('\n'), /Checked 1,000 emails/);
+    for (const command of ['estimate', 'lookup']) {
+      await assert.rejects(go(command, '--mock', name, '--max-credits', '0.01'), /--max-credits must be a number of 0\.02 or more/);
+    }
+    lines = [];
+    // 0.035 covers one email, and the rest of the budget must be rounded down, not up, to stay within it.
+    assert.equal(await go('lookup', '--mock', file('three.csv', 'email\nbaker@example.com\ntechreviews@example.com\n'), '--max-credits', '0.035'), 1);
+    assert.match(lines.join('\n'), /Checked 1 email/);
+  });
+
+  it('sample takes a file and a number', async () => {
+    file('list.csv', numbered(10));
+    await assert.rejects(go('sample', 'list.csv'), /sample takes a file and a number, got "list\.csv"\./);
+    await assert.rejects(go('lookup', 'list.csv', '5'), /lookup takes one file, got "list\.csv" "5"\./);
   });
 
   it('checks a sample and projects the rest of the file from it', async () => {
     const text = numbered(1000).replace('user500@example.com', 'baker@example.com');
-    assert.equal(await go('lookup', '--mock', file('list.csv', text), '--sample', '4'), 0);
+    assert.equal(await go('sample', '--mock', file('list.csv', text), '4'), 0);
     const out = lines.join('\n');
     assert.match(out, /Sample: 4 emails, spread evenly across the file\./);
     assert.match(out, /Checked 4 emails: 1 matched, 3 with no creator account\./);
@@ -155,12 +163,12 @@ describe('command line', () => {
   });
 
   it('says so when the sample is not smaller than the file', async () => {
-    assert.equal(await go('estimate', file('list.csv', numbered(3)), '--sample', '10'), 0);
+    assert.equal(await go('sample', '--mock', file('list.csv', numbered(3)), '10'), 0);
     assert.match(lines[0] ?? '', /\nSample: 10 is not fewer than the 3 emails in the file, so the whole file is used\.$/);
   });
 
   it('says a sample with no match does not rule the file out', async () => {
-    assert.equal(await go('lookup', '--mock', file('list.csv', numbered(100)), '--sample', '10'), 0);
+    assert.equal(await go('sample', file('list.csv', numbered(100)), '10'), 0);
     assert.match(lines.join('\n'), /None of the 10 sample emails matched\. A sample can miss the few emails that do match/);
   });
 
@@ -174,6 +182,6 @@ describe('command line', () => {
   it('prints the usage for -h and for an unknown command', async () => {
     assert.equal(await go('-h'), 0);
     assert.match(lines.join('\n'), /npm run lookup-example/);
-    await assert.rejects(go('find'), /Unknown command "find"\. Use lookup-example or estimate or lookup\./);
+    await assert.rejects(go('find'), /Unknown command "find"\. Use lookup-example or estimate or sample or lookup\./);
   });
 });

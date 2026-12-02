@@ -32,7 +32,7 @@ export class CreditBudgetExceededError extends Error {
   constructor(budget: number, spent: number) {
     super(
       `the next call could take this run over its budget of ${budget} credits (spent or held ${round2(spent)}). ` +
-        'Raise --max-credits or MODASH_CREDIT_BUDGET, or lower --batch-size, to go on.',
+        'Raise --max-credits or MODASH_CREDIT_BUDGET to go on.',
     );
     this.name = 'CreditBudgetExceededError';
   }

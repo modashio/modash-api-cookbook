@@ -27,13 +27,18 @@ const matchedUserSchema = z.object({
 });
 
 const matchedEmailSchema = z.object({
-  email: optional(z.string().transform((value) => value.trim().toLowerCase())),
+  email: optional(
+    z
+      .string()
+      .transform((value) => value.trim().toLowerCase())
+      .pipe(z.string().min(1)),
+  ),
   users: optional(z.array(matchedUserSchema)),
 });
 
 /**
- * One entry per matched email: the email in lower case, and its accounts on the three platforms. A match with no
- * email, and an account on another platform, are dropped here, so callers never see them.
+ * One entry per match: the email in lower case, and its accounts on the three platforms. An account on another platform
+ * is dropped here. A match with no email is kept with `email: null`, because it is charged and the run must say so.
  */
 export const emailSearchResponseSchema = z
   .object({
@@ -46,7 +51,8 @@ export const emailSearchResponseSchema = z
   })
   .transform(({ totalMatches, matchedEmails }) => ({
     totalMatches,
-    matchedEmails: matchedEmails.flatMap(({ email, users }) =>
-      email ? [{ email, accounts: (users ?? []).flatMap(({ platform, ...rest }) => (platform ? [{ platform, ...rest }] : [])) }] : [],
-    ),
+    matchedEmails: matchedEmails.map(({ email, users }) => ({
+      email,
+      accounts: (users ?? []).flatMap(({ platform, ...rest }) => (platform ? [{ platform, ...rest }] : [])),
+    })),
   }));

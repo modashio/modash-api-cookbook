@@ -141,7 +141,7 @@ describe('errors and credits', () => {
     assert.deepEqual(parsed.matchedEmails[0]?.accounts[0], { platform: 'instagram', userId: '7', username: null, url: null, followers: null, isVerified: null });
   });
 
-  it('puts each email in lower case, reads the platform in any case, and drops other platforms and matches with no email', () => {
+  it('puts each email in lower case, reads the platform in any case, drops other platforms, and keeps a match with no email as null', () => {
     const parsed = emailSearchResponseSchema.parse({
       totalMatches: 3,
       matchedEmails: [
@@ -152,7 +152,11 @@ describe('errors and credits', () => {
     });
     assert.deepEqual(
       parsed.matchedEmails.map(({ email, accounts }) => [email, accounts.map((a) => a.platform)]),
-      [['amy@example.com', ['tiktok']]],
+      [
+        ['amy@example.com', ['tiktok']],
+        [null, ['instagram']],
+        [null, []],
+      ],
     );
   });
 
