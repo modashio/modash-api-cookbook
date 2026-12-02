@@ -6,7 +6,13 @@ import { EMAIL_MATCH_COST } from './modash/reads.js';
 export const creditBudgetSchema = z.coerce.number().min(EMAIL_MATCH_COST).finite();
 
 const environmentSchema = z.object({
-  MODASH_API_TOKEN: z.string().optional(),
+  // Trimmed, so a pasted line break at the end does no harm. A space or line break inside is refused here,
+  // because fetch would put the whole header, token included, in its error text.
+  MODASH_API_TOKEN: z
+    .string()
+    .trim()
+    .regex(/^[\x21-\x7e]+$/, 'must be one line with no spaces: check for a line break inside the value')
+    .optional(),
   MODASH_CREDIT_BUDGET: creditBudgetSchema.default(50),
 });
 

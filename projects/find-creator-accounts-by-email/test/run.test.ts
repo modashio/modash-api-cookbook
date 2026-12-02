@@ -76,6 +76,18 @@ describe('command line', () => {
     }
   });
 
+  it('refuses a token with a line break inside, without printing it, and trims one at the end', async () => {
+    file('list.csv', 'email\nbaker@example.com\n');
+    const withToken = (token: string) => run({ argv: ['lookup', '--mock', 'list.csv'], env: { MODASH_API_TOKEN: token }, cwd: dir, print });
+    await assert.rejects(withToken('secret-part\nrest'), (error: Error) => {
+      assert.ok(error instanceof UsageError);
+      assert.match(error.message, /MODASH_API_TOKEN/);
+      assert.doesNotMatch(error.message, /secret-part/);
+      return true;
+    });
+    assert.equal(await withToken('test-token\n'), 0);
+  });
+
   it('a mock run the budget stops says nothing was spent and that a rerun starts over', async () => {
     const name = file('list.csv', 'email\nbaker@example.com\ntechreviews@example.com\ntalent@agency.example\n');
     assert.equal(await go('lookup', '--mock', name, '--max-credits', '0.03'), 1);
