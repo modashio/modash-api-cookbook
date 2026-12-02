@@ -1,21 +1,10 @@
 import { chunk, countBy, groupBy, mapValues, partition, uniqBy } from 'lodash-es';
 
 import { type CreditBudgetExceededError, ModashApiError, NoAnswerError, stopsTheRun } from './modash/errors.js';
-import type { MatchedEmail, ModashReads } from './modash/reads.js';
+import type { Account, MatchedEmail, ModashReads } from './modash/reads.js';
 import type { ResultsFile } from './results.js';
 
-const PLATFORMS = ['instagram', 'tiktok', 'youtube'] as const;
-type Platform = (typeof PLATFORMS)[number];
-const isPlatform = (value: string): value is Platform => (PLATFORMS as readonly string[]).includes(value);
-
-export interface Account {
-  platform: Platform;
-  userId: string | null;
-  username: string | null;
-  url: string | null;
-  followers: number | null;
-  isVerified: boolean | null;
-}
+export type { Account };
 
 /** What the lookup knows about one email. */
 export interface EmailResult {
@@ -105,30 +94,18 @@ export async function lookUp({ emails, reads, batchSize, results, onBatch, shoul
 /** The API matched the email. Its accounts can still be empty: see `reviewOf`. */
 export const isMatch = (result: EmailResult): boolean => result.accounts.length > 0 || result.review !== null;
 
-/** The accounts email search returned, by email in lower case. Accounts on another platform are dropped. */
+/** The accounts email search returned, by email. The schema already put each email in lower case and dropped other platforms. */
 export const accountsByEmail = (matches: MatchedEmail[]): Record<string, Account[]> =>
-  mapValues(
-    groupBy(
-      matches.filter((match) => match.email?.trim()),
-      (match) => match.email!.trim().toLowerCase(),
-    ),
-    (group) => {
-      // Two accounts with nothing to tell them apart stay two, so a shared address still shows as shared.
-      const accounts = group.flatMap((match) => (match.users ?? []).flatMap(accountOf));
-      const [known, unknown] = partition(accounts, (account) => identityOf(account) !== null);
-      return [...uniqBy(known, (account) => `${account.platform}:${identityOf(account)}`), ...unknown];
-    },
-  );
+  mapValues(groupBy(matches, 'email'), (group) => {
+    // Two accounts with nothing to tell them apart stay two, so a shared address still shows as shared.
+    const [known, unknown] = partition(
+      group.flatMap((match) => match.accounts),
+      (account) => identityOf(account) !== null,
+    );
+    return [...uniqBy(known, (account) => `${account.platform}:${identityOf(account)}`), ...unknown];
+  });
 
 const identityOf = (account: Account): string | null => account.userId ?? account.username ?? account.url;
-
-function accountOf({ platform, userId, username, url, followers, isVerified }: NonNullable<MatchedEmail['users']>[number]): Account[] {
-  const name = platform?.toLowerCase();
-  if (!name || !isPlatform(name)) {
-    return [];
-  }
-  return [{ platform: name, userId: userId ?? null, username: username ?? null, url: url ?? null, followers: followers ?? null, isVerified: isVerified ?? null }];
-}
 
 /** `accounts` is undefined when the API did not match the email. */
 const resultOf = (email: string, accounts: Account[] | undefined): EmailResult => ({

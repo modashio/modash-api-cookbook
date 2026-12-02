@@ -4,6 +4,7 @@ import type { ModashClient } from './client.js';
 import { emailSearchResponseSchema } from './responses.js';
 
 export type MatchedEmail = z.infer<typeof emailSearchResponseSchema>['matchedEmails'][number];
+export type Account = MatchedEmail['accounts'][number];
 
 export interface ModashReads {
   searchEmails(emails: string[]): Promise<MatchedEmail[]>;
@@ -16,8 +17,7 @@ export const MAX_EMAILS_PER_CALL = 1000;
 const searchEmails = (client: ModashClient, emails: string[]) =>
   client.call({ path: 'email-search', body: { emails } }, emailSearchResponseSchema, {
     max: EMAIL_MATCH_COST * emails.length,
-    // The higher of the two counts, so the run never reports less than it may have been charged.
-    actual: (data) => EMAIL_MATCH_COST * Math.max(data.totalMatches ?? 0, data.matchedEmails.length),
+    actual: (data) => EMAIL_MATCH_COST * data.totalMatches,
   });
 
 export function modashReads(client: ModashClient): ModashReads {

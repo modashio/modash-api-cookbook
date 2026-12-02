@@ -49,11 +49,17 @@ describe('errors and credits', () => {
     assert.equal(round2(c.unconfirmed), 0);
   });
 
-  it('charges the higher of totalMatches and the matches returned', async () => {
-    for (const totalMatches of [0, 2]) {
-      const c = client(queued({ status: 200, body: { matchedEmails: [{ email: 'a@example.com' }], totalMatches } }).transport);
-      await modashReads(c).searchEmails(threeEmails);
-      assert.equal(round2(c.spent), totalMatches === 2 ? 0.04 : 0.02);
+  it('stops the run, keeps the hold and records nothing when the counts in an answer do not agree', async () => {
+    const answers = [
+      { totalMatches: 2, data: [{ email: 'a@example.com' }] },
+      { totalMatches: 2, matchedEmails: [{ email: 'a@example.com' }] },
+      { matchedEmails: [{ email: 'a@example.com' }] },
+    ];
+    for (const body of answers) {
+      const c = client(queued({ status: 200, body }).transport);
+      const error = await modashReads(c).searchEmails(threeEmails).catch((e: unknown) => e);
+      assert.ok(error instanceof ModashApiError && error.code === 'unexpected_response' && stopsTheRun(error));
+      assert.equal(round2(c.unconfirmed), 0.06);
     }
   });
 
@@ -129,9 +135,25 @@ describe('errors and credits', () => {
 
   it('reads a field of an unexpected type as missing, so a paid answer is not thrown away', () => {
     const parsed = emailSearchResponseSchema.parse({
-      matchedEmails: [{ email: 'a@example.com', users: [{ platform: 'instagram', userId: 7, followers: '12k', isVerified: 'yes' }] }],
+      totalMatches: 1,
+      matchedEmails: [{ email: 'a@example.com', users: [{ platform: 'instagram', userId: 7, followers: '12k', isVerified: 'yes', fullname: 'A' }] }],
     });
-    assert.deepEqual(parsed.matchedEmails[0]?.users?.[0], { platform: 'instagram', userId: '7', followers: null, isVerified: null });
+    assert.deepEqual(parsed.matchedEmails[0]?.accounts[0], { platform: 'instagram', userId: '7', username: null, url: null, followers: null, isVerified: null });
+  });
+
+  it('puts each email in lower case, reads the platform in any case, and drops other platforms and matches with no email', () => {
+    const parsed = emailSearchResponseSchema.parse({
+      totalMatches: 3,
+      matchedEmails: [
+        { email: ' Amy@Example.com ', users: [{ platform: 'twitch', userId: '9' }, { platform: 'TikTok', userId: '2' }] },
+        { users: [{ platform: 'instagram', userId: '1' }] },
+        { email: ' ', users: [] },
+      ],
+    });
+    assert.deepEqual(
+      parsed.matchedEmails.map(({ email, accounts }) => [email, accounts.map((a) => a.platform)]),
+      [['amy@example.com', ['tiktok']]],
+    );
   });
 
   it('reports a page that is not JSON as an error, not as an empty answer', async () => {

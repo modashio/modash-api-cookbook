@@ -9,44 +9,31 @@ import { CreditBudgetExceededError, ModashApiError, NoAnswerError } from '../src
 import type { MatchedEmail, ModashReads } from '../src/modash/reads.js';
 import { openResults } from '../src/results.js';
 
-const user = (platform: string, userId: string) => ({ platform, userId, username: `name_${userId}`, followers: 1000 });
-const account = (platform: Account['platform'], userId: string): Account => ({ platform, userId, username: null, url: null, followers: null, isVerified: null });
+const account = (platform: Account['platform'], userId: string | null): Account => ({ platform, userId, username: null, url: null, followers: null, isVerified: null });
 
 /** Reads that answer from a table of email to accounts, and remember each call. */
-function tableReads(table: Record<string, ReturnType<typeof user>[]>, fail?: (emails: string[]) => Error | undefined) {
+function tableReads(table: Record<string, Account[]>, fail?: (emails: string[]) => Error | undefined) {
   const calls: string[][] = [];
   const reads: ModashReads = {
     async searchEmails(emails) {
       calls.push(emails);
       const error = fail?.(emails);
       if (error) throw error;
-      return emails.filter((email) => email in table).map((email): MatchedEmail => ({ email, users: table[email] }));
+      return emails.filter((email) => email in table).map((email): MatchedEmail => ({ email, accounts: table[email] ?? [] }));
     },
   };
   return { reads, calls };
 }
 
 describe('matches', () => {
-  it('joins an answer to the list whatever case the email comes back in', () => {
-    const found = accountsByEmail([{ email: ' Amy@Example.com ', users: [user('instagram', '1')] }]);
+  it('keeps an account once when the API lists it twice', () => {
+    const found = accountsByEmail([{ email: 'amy@example.com', accounts: [account('tiktok', '2'), account('tiktok', '2')] }]);
     assert.equal(found['amy@example.com']?.length, 1);
   });
 
-  it('drops accounts on another platform, reads the platform in any case, and keeps an account once', () => {
-    const found = accountsByEmail([{ email: 'amy@example.com', users: [user('twitch', '9'), user('TikTok', '2'), user('tiktok', '2')] }]);
-    assert.deepEqual(
-      found['amy@example.com']?.map((account) => account.platform),
-      ['tiktok'],
-    );
-  });
-
   it('keeps two accounts that carry no id, name or link apart, so a shared address still shows', () => {
-    const found = accountsByEmail([{ email: 'team@agency.example', users: [{ platform: 'instagram' }, { platform: 'instagram' }] }]);
+    const found = accountsByEmail([{ email: 'team@agency.example', accounts: [account('instagram', null), account('instagram', null)] }]);
     assert.equal(reviewOf(found['team@agency.example'] ?? []), '2 instagram accounts list this email');
-  });
-
-  it('drops a match that has no email', () => {
-    assert.deepEqual(accountsByEmail([{ users: [user('instagram', '1')] }, { email: ' ', users: [] }]), {});
   });
 
   it('accepts one account per platform without a review', () => {
@@ -74,7 +61,7 @@ describe('a run over the list', () => {
       .map((line) => JSON.parse(line) as EmailResult);
 
   it('sends the list in calls of the batch size and records every email, matched or not', async () => {
-    const { reads, calls } = tableReads({ 'b@example.com': [user('instagram', '1')] });
+    const { reads, calls } = tableReads({ 'b@example.com': [account('instagram', '1')] });
     const outcome = await lookUp({ emails: ['a@example.com', 'b@example.com', 'c@example.com'], reads, batchSize: 2, results: openResults(path, 'resume') });
     assert.deepEqual(calls, [['a@example.com', 'b@example.com'], ['c@example.com']]);
     assert.deepEqual(outcome, { skipped: 0, checked: 3, matched: 1, toReview: 0, notChecked: 0, notInCall: 0, errors: [] });
@@ -115,8 +102,8 @@ describe('a run over the list', () => {
   it('marks an email the API matched with no account on the three platforms, and counts a matched email the call did not send', async () => {
     const reads: ModashReads = {
       searchEmails: async () => [
-        { email: 'a@example.com', users: [user('twitch', '9')] },
-        { email: 'stray@example.com', users: [user('instagram', '1')] },
+        { email: 'a@example.com', accounts: [] },
+        { email: 'stray@example.com', accounts: [account('instagram', '1')] },
       ],
     };
     const outcome = await lookUp({ emails: ['a@example.com'], reads, batchSize: 5, results: openResults(path, 'resume') });
