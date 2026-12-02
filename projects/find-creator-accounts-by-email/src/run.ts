@@ -262,7 +262,7 @@ function readArgs(argv: string[]): Args | 'help' {
 
 const isCommand = (value: string | undefined): value is Command => (COMMANDS as readonly (string | undefined)[]).includes(value);
 
-// An estimate needs no answers. A lookup takes them from the fixtures or from the API with a token.
+// An estimate needs no answers. A lookup takes them from the fixtures with --mock, lookup-example or no token, else from the API.
 function checkSource({ command, mock }: Args, env: NodeJS.ProcessEnv): { source: Source; config: Config } {
   let config: Config;
   try {
@@ -273,20 +273,15 @@ function checkSource({ command, mock }: Args, env: NodeJS.ProcessEnv): { source:
   if (command === 'estimate') {
     return { source: { kind: 'none' }, config };
   }
-  const asked = mock || command === 'lookup-example' || config.mock === true;
-  // With no token and no MODASH_MOCK, mock mode is the only run that can work, so it is the default.
-  const byDefault = !asked && config.mock === undefined && !config.apiToken;
-  if (asked || byDefault) {
-    try {
-      return { source: { kind: 'mock', fixtures: loadFixtures(), byDefault }, config };
-    } catch (error) {
-      throw new UsageError(`could not read the mock data: ${(error as Error).message}`);
-    }
+  if (config.apiToken && !mock && command !== 'lookup-example') {
+    return { source: { kind: 'live', apiToken: config.apiToken }, config };
   }
-  if (!config.apiToken) {
-    throw new UsageError('MODASH_MOCK=false, but MODASH_API_TOKEN is not set. Tokens come from https://marketer.modash.io/developer. Set one in .env or your shell.');
+  try {
+    // With no token, mock mode is the only run that can work, so it is the default.
+    return { source: { kind: 'mock', fixtures: loadFixtures(), byDefault: !mock && command === 'lookup' }, config };
+  } catch (error) {
+    throw new UsageError(`could not read the mock data: ${(error as Error).message}`);
   }
-  return { source: { kind: 'live', apiToken: config.apiToken }, config };
 }
 
 const batchSizeSchema = z.coerce.number().int().min(1).max(MAX_EMAILS_PER_CALL);

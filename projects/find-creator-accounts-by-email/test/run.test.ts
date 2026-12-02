@@ -52,16 +52,14 @@ describe('command line', () => {
     assert.equal(lines.at(-1), 'Results in output/mock-results.jsonl. This was mock mode, because no token is set: nothing was sent and nothing was spent.');
   });
 
-  it('refuses MODASH_MOCK=false with no token, and MODASH_MOCK=true keeps a run with a token off the network', async () => {
-    const withEnv = (env: NodeJS.ProcessEnv) => run({ argv: ['lookup', 'list.csv'], env, cwd: dir, print });
+  it('--mock keeps a run with a token off the network', async () => {
     file('list.csv', 'email\nbaker@example.com\n');
-    await assert.rejects(withEnv({ MODASH_MOCK: 'false' }), /MODASH_MOCK=false, but MODASH_API_TOKEN is not set/);
     const realFetch = globalThis.fetch;
     globalThis.fetch = async () => {
       throw new Error('mock mode must not use the network');
     };
     try {
-      assert.equal(await withEnv({ MODASH_MOCK: ' TRUE ', MODASH_API_TOKEN: 'test-token' }), 0);
+      assert.equal(await run({ argv: ['lookup', '--mock', 'list.csv'], env: { MODASH_API_TOKEN: 'test-token' }, cwd: dir, print }), 0);
     } finally {
       globalThis.fetch = realFetch;
     }

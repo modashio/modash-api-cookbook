@@ -64,7 +64,7 @@ so on its first and last line: your emails are sent nowhere, and the answers com
 | `--sample <n>` | Use `n` emails spread evenly across the file, not the whole file. A file with fewer emails is used whole, and the tool says so. |
 | `--batch-size <n>` | Emails per API call, 1 to 1,000. 1,000 by default. |
 | `--max-credits <n>` | Most credits this run may spend. `MODASH_CREDIT_BUDGET` by default, or 50. Must be above 0. |
-| `--mock` | Answer from the invented accounts, with no token and no network. Any other email comes back unmatched. On by default when no token is set. `MODASH_MOCK=true` in the environment forces it on with a token present; `MODASH_MOCK=false` makes a run with no token stop. |
+| `--mock` | Answer from the invented accounts, with no token and no network. Any other email comes back unmatched. On by default when no token is set; pass it to keep a run with a token off the network. |
 
 - **Checks first.** Before anything is sent, the tool reads the whole file and every option. If the file, the column or an option's value is wrong, the run does not start, and it lists the problems it found together.
 - **What is sent.** Each email is trimmed, put in lower case and sent once. A leading `mailto:` is removed. Blank cells are counted and never sent. Values that are not an email address are not sent either; the first five are listed with their line number.
@@ -243,7 +243,7 @@ another, and each live call is followed by a 0.6 second pause to space them out.
 | `src/modash/` | The HTTP layer: client with budget and retries, response schema, errors, mock transport |
 | `src/run.ts`, `src/cli.ts` | The command line: arguments, checks, output |
 | `src/results.ts` | The results file: which emails are checked, resume, one line per email |
-| `src/config.ts` | The environment variables: token, mock mode, credit budget |
+| `src/config.ts` | The environment variables: token and credit budget |
 | `src/numbers.ts` | Rounding credits to two decimals |
 | `fixtures/demo-accounts.json` | What `lookup-example` and `--mock` answer from: invented accounts, keyed by the email they list |
 | `emails.example.csv` | The invented list `lookup-example` checks, and the CSV format |
