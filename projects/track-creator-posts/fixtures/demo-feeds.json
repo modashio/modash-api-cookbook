@@ -1,0 +1,51 @@
+{
+  "_note": "Invented creators and posts for track-example and mock mode. Nothing here is a real account, post or API response. Mock pages hold 3 posts so the example shows paging; the API's own page sizes are in the README. A post's numbers grow for its first 7 days, then stay.",
+  "pageSize": 3,
+  "example": {
+    "historyPulledAt": "2026-01-10T09:00:00.000Z",
+    "checkedAt": "2026-01-12T09:00:00.000Z"
+  },
+  "creators": [
+    {
+      "platform": "instagram",
+      "handle": "example_baker",
+      "userId": "1000000001",
+      "posts": [
+        { "id": "3000000000000000008", "postedAt": "2026-01-11T18:00:00.000Z", "caption": "New sourdough tin from @examplebrand. #examplebrand #ad", "likes": 7000, "comments": 70, "views": null },
+        { "id": "3000000000000000007", "postedAt": "2026-01-09T12:00:00.000Z", "caption": "Weekend bake: seeded rye.", "likes": 7000, "comments": 70, "views": null },
+        { "id": "3000000000000000006", "postedAt": "2026-01-06T12:00:00.000Z", "caption": "Croissant test, round two. #examplebrand", "likes": 14000, "comments": 140, "views": 70000 },
+        { "id": "3000000000000000005", "postedAt": "2026-01-02T12:00:00.000Z", "caption": "First loaf of the year.", "likes": 5000, "comments": 50, "views": null },
+        { "id": "3000000000000000004", "postedAt": "2025-12-20T12:00:00.000Z", "caption": "Holiday cookie box.", "likes": 9000, "comments": 90, "views": null, "tagged": ["examplebrand"] },
+        { "id": "3000000000000000003", "postedAt": "2025-12-05T12:00:00.000Z", "caption": "Cinnamon knots.", "likes": 6000, "comments": 60, "views": 30000 },
+        { "id": "3000000000000000002", "postedAt": "2025-11-10T12:00:00.000Z", "caption": "Pumpkin loaf.", "likes": 4000, "comments": 40, "views": null },
+        { "id": "3000000000000000001", "postedAt": "2025-10-01T12:00:00.000Z", "caption": "Hello from the new kitchen.", "likes": 3000, "comments": 30, "views": null }
+      ]
+    },
+    {
+      "platform": "tiktok",
+      "handle": "example_runner",
+      "userId": "7000000000000000001",
+      "posts": [
+        { "id": "7300000000000000004", "postedAt": "2026-01-11T07:00:00.000Z", "caption": "5k before breakfast #running", "likes": 21000, "comments": 210, "views": 280000 },
+        { "id": "7300000000000000003", "postedAt": "2026-01-08T07:00:00.000Z", "caption": "Trail shoes from @examplebrand, first run", "likes": 14000, "comments": 140, "views": 210000 },
+        { "id": "7300000000000000002", "postedAt": "2025-12-30T07:00:00.000Z", "caption": "Year in miles", "likes": 10000, "comments": 100, "views": 150000 },
+        { "id": "7300000000000000001", "postedAt": "2025-12-15T07:00:00.000Z", "caption": "Hill repeats", "likes": 8000, "comments": 80, "views": 100000 }
+      ]
+    },
+    {
+      "platform": "youtube",
+      "handle": "example_techreviews",
+      "userId": null,
+      "posts": [
+        { "id": "EXAMPLEvid2", "postedAt": "2026-01-05T15:00:00.000Z", "caption": "Example Phone 2 review", "likes": null, "comments": null, "views": 500000 },
+        { "id": "EXAMPLEvid1", "postedAt": "2025-12-01T15:00:00.000Z", "caption": "Example Laptop long-term review", "likes": null, "comments": null, "views": 900000 }
+      ]
+    },
+    {
+      "platform": "instagram",
+      "handle": "example_newcomer",
+      "userId": "1000000002",
+      "posts": []
+    }
+  ]
+}
