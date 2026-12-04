@@ -62,6 +62,7 @@ jobs:
           - find-creator-accounts-by-email
           - match-creator-across-platforms
           - mcp-server
+          - track-creator-posts
     defaults:
       run:
         working-directory: projects/${{ matrix.project }}

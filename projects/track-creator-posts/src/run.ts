@@ -1,0 +1,578 @@
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+
+import { compact, countBy, sumBy } from 'lodash-es';
+import * as z from 'zod';
+
+import { type CampaignPost, campaignPosts, type Term, termOf } from './campaign.js';
+import { type Config, loadConfig, requestBudgetSchema } from './config.js';
+import { type Creator, creatorKey, type CreatorList, creatorList, RATE_COLUMN, REQUIRED_COLUMNS } from './creators.js';
+import { readRows } from './csv.js';
+import { estimate } from './estimate.js';
+import { liveTransport, ModashClient, type ModashRequest, requestUrl } from './modash/client.js';
+import { modashFeeds, REQUESTS_PER_PAGE } from './modash/feeds.js';
+import { type Fixtures, loadFixtures, mockTransport } from './modash/mock.js';
+import { openStore, type Store } from './store.js';
+import {
+  checkCreators,
+  type CheckOptions,
+  type CreatorReport,
+  type CreatorState,
+  dueCreators,
+  mostRequestsPerCheck,
+  type HistoryOptions,
+  type Post,
+  postIn,
+  postKey,
+  pullHistory,
+  stateIn,
+  type Tracker,
+  type TrackOutcome,
+  withHistoryLeft,
+} from './track.js';
+
+export interface RunOptions {
+  argv: string[];
+  env?: NodeJS.ProcessEnv;
+  cwd?: string;
+  print?: (line: string) => void;
+  /** The moment the run starts. Tests set it. */
+  now?: Date;
+}
+
+const HISTORY_MAX_PAGES = 10;
+const CHECK_MAX_PAGES = 3;
+const EVERY_HOURS = 24;
+const UPDATE_DAYS = 7;
+
+const USAGE = `Usage:
+  npm run track-example               no token, nothing sent: the invented list, with each API request a real run makes
+  npm run estimate -- <file>          no token, nothing sent: the requests the history pull and a month of checks take
+  npm run pull-history -- <file>      stores each creator's older posts, once; run it again to carry on
+  npm run check -- <file>             stores new posts and reads recent posts' numbers again, for each creator who is due
+  npm run find -- <term> [<term>...]  lists the stored posts with a "#hashtag", an @mention or a keyword; sends nothing
+Options:
+  --max-pages <n>        pull-history: the most pages per creator (default: ${HISTORY_MAX_PAGES}). check: the most pages per creator per check (default: ${CHECK_MAX_PAGES})
+  --since <yyyy-mm-dd>   pull-history: stop once a page holds nothing newer than this date
+  --every <hours>        check, estimate: hours between checks for a creator whose row has no ${RATE_COLUMN} (default: ${EVERY_HOURS})
+  --update-days <n>      check: read a post's numbers again until it is this many days old (default: ${UPDATE_DAYS})
+  --all                  check: check every creator now, due or not
+  --pages-per-check <n>  estimate: pages one check reads (default: 1)
+  --max-requests <n>     stop before this run sends more than n requests (default: MODASH_REQUEST_BUDGET, or 100)
+  --mock                 answer from the invented fixtures, with no token and no network (default: on when no token is set)
+  -h, --help             print this text`;
+
+const COMMANDS = ['track-example', 'estimate', 'pull-history', 'check', 'find'] as const;
+type Command = (typeof COMMANDS)[number];
+
+/** The options each command reads. One given to another command is a mistake, and the run says so. */
+const OPTIONS_OF: Record<Command, readonly string[]> = {
+  'track-example': [],
+  estimate: ['max-pages', 'every', 'pages-per-check'],
+  'pull-history': ['max-pages', 'since', 'max-requests', 'mock'],
+  check: ['max-pages', 'every', 'update-days', 'all', 'max-requests', 'mock'],
+  find: ['mock'],
+};
+
+const EXAMPLE_FILE = fileURLToPath(new URL('../creators.example.csv', import.meta.url));
+const EXAMPLE_NAME = 'creators.example.csv';
+const EXAMPLE_TERMS = ['#examplebrand', '@examplebrand'];
+const EXAMPLE_HISTORY_PAGES = 2;
+
+export class UsageError extends Error {}
+
+const MOCK_NOTE = 'the answers come from the invented creators in fixtures/, and nothing is sent.';
+const NO_TOKEN_NOTE = `MODASH_API_TOKEN is not set, so this is mock mode: ${MOCK_NOTE} To read real feeds, set a token from https://marketer.modash.io/developer.`;
+
+/** Where the answers come from: nothing for an estimate or a search of stored posts, the API with a token, else the fixtures (mock mode). */
+type Source = { kind: 'none'; mockFiles: boolean; byDefault: boolean } | { kind: 'mock'; fixtures: Fixtures; byDefault: boolean } | { kind: 'live'; apiToken: string };
+
+interface Settings {
+  /** --max-pages as given, or undefined: its default depends on the command. */
+  maxPages: number | undefined;
+  since: Date | undefined;
+  everyHours: number;
+  updateDays: number;
+  pagesPerCheck: number;
+  all: boolean;
+  budget: number;
+}
+
+interface Input {
+  source: Source;
+  command: Command;
+  /** The list file as the user named it. Empty for find. */
+  file: string;
+  list: CreatorList;
+  terms: Term[];
+  settings: Settings;
+}
+
+type Print = (line: string) => void;
+
+export async function run({ argv, env = process.env, cwd = process.cwd(), print = console.log, now = new Date() }: RunOptions): Promise<number> {
+  const input = parseInput(argv, env, cwd);
+  if (input === 'help') {
+    print(USAGE);
+    return 0;
+  }
+  const { source, command, file, list, settings } = input;
+  if (source.kind === 'none') {
+    if (command === 'find') {
+      return runFind(input.terms, source, cwd, print);
+    }
+    print(listSummary(file, list));
+    print(estimateSummary(list.creators, settings));
+    return 0;
+  }
+  if (source.kind === 'mock' && command === 'track-example') {
+    return runExample(input, source.fixtures, cwd, print);
+  }
+  if (source.kind === 'mock') {
+    print(source.byDefault ? NO_TOKEN_NOTE : `Mock mode: ${MOCK_NOTE}`);
+  }
+  print(listSummary(file, list));
+  return runTracking(input, source, cwd, print, now);
+}
+
+interface Files {
+  posts: string;
+  states: string;
+  campaign: string;
+}
+
+const filesIn = (cwd: string, mock: boolean): Files => ({
+  posts: join(cwd, 'output', mock ? 'mock-posts.jsonl' : 'posts.jsonl'),
+  states: join(cwd, 'output', mock ? 'mock-creators.jsonl' : 'creators.jsonl'),
+  campaign: join(cwd, 'output', mock ? 'mock-campaign-posts.jsonl' : 'campaign-posts.jsonl'),
+});
+
+/** Mock mode starts its files over, the last search's results included. A run with a token carries on from them. */
+function openStores(files: Files, mode: 'fresh' | 'resume'): Pick<Tracker, 'posts' | 'states'> {
+  if (mode === 'fresh') {
+    rmSync(files.campaign, { force: true });
+  }
+  return {
+    posts: openStore<Post>(files.posts, { keyOf: postKey, rowIn: postIn, mode }),
+    states: openStore<CreatorState>(files.states, { keyOf: creatorKey, rowIn: stateIn, mode }),
+  };
+}
+
+async function runTracking(input: Input, source: Exclude<Source, { kind: 'none' }>, cwd: string, print: Print, now: Date): Promise<number> {
+  const { command, list, settings } = input;
+  const mock = source.kind === 'mock';
+  const files = filesIn(cwd, mock);
+  const stores = openStores(files, mock ? 'fresh' : 'resume');
+  const client = mock
+    ? new ModashClient(mockTransport(source.fixtures, () => now), { pauseMs: 0, budget: settings.budget })
+    : new ModashClient(liveTransport(source.apiToken), { budget: settings.budget });
+  const shown = relative(cwd, files.posts);
+  const rerun =
+    command === 'pull-history'
+      ? 'Run the same command again to carry on from the page where each creator stopped.'
+      : 'Run the same command again to check the creators this run did not finish.';
+  const ending = () =>
+    mock
+      ? `Mock mode: nothing was sent. A mock run starts over each time, so a rerun does not carry on from ${shown}.`
+      : `${requestsLine(client)} Every page answered so far is in ${shown}. ${rerun}`;
+
+  const step = command === 'pull-history' ? historyStep(settings) : checkStep(settings);
+  const waitsFor = command === 'pull-history' ? 'the request in progress' : 'the creator in progress';
+  const outcome = await untilInterrupted(
+    (shouldStop) =>
+      step({ ...stores, feeds: modashFeeds(client), now, requests: client, shouldStop, onCreator: (report) => print(reportLines(report)) }, list.creators, print),
+    {
+      onFirst: () => print(`\nStopping after ${waitsFor}. Press Ctrl-C again to stop now.`),
+      onSecond: () => print(`\nStopped by Ctrl-C. ${ending()}`),
+    },
+  );
+
+  if (outcome.interrupted) {
+    print(`Stopped by Ctrl-C. ${ending()}`);
+    return 130;
+  }
+  if (outcome.stoppedBy) {
+    print(stopReason(outcome));
+    print(ending());
+    return 1;
+  }
+  const stored = `${count(stores.posts.all().length, 'post')} in ${shown}.`;
+  if (!mock) {
+    print(`${stored} ${requestsLine(client)}`);
+  } else {
+    const why = source.byDefault ? ', because no token is set' : '';
+    print(`${stored} This was mock mode${why}: nothing was sent. A run with a token sends ${count(client.sent, 'request')} for this.`);
+  }
+  return outcome.errors.length > 0 ? 1 : 0;
+}
+
+type Step = (tracker: Tracker, creators: Creator[], print: Print) => Promise<TrackOutcome>;
+
+const RETRIES_NOTE = 'A request sent again after a 429 or a server error counts on top.';
+
+function historyStep({ maxPages = HISTORY_MAX_PAGES, since }: Pick<Settings, 'maxPages' | 'since'>): Step {
+  const options: HistoryOptions = { maxPages, since };
+  return async (tracker, creators, print) => {
+    const todo = withHistoryLeft(tracker, creators, options).length;
+    print(`History for ${count(todo, 'creator')}, up to ${count(maxPages, 'page')} each: at most ${count(todo * maxPages * REQUESTS_PER_PAGE, 'request')}. ${RETRIES_NOTE}${budgetNote(tracker)}`);
+    const outcome = await pullHistory(tracker, creators, options);
+    print(outcomeSummary(outcome, 'Pulled history for', 'already pulled, not asked again'));
+    return outcome;
+  };
+}
+
+function checkStep({ maxPages = CHECK_MAX_PAGES, everyHours, updateDays, all }: Pick<Settings, 'maxPages' | 'everyHours' | 'updateDays' | 'all'>): Step {
+  const options: CheckOptions = { maxPages, everyHours, updateDays, all };
+  return async (tracker, creators, print) => {
+    const todo = dueCreators(tracker, creators, options).length;
+    const most = count(todo * maxPages * REQUESTS_PER_PAGE, 'request');
+    const range = maxPages === 1 ? `1 page each: ${most}` : `1 to ${number(maxPages)} pages each: ${number(todo * REQUESTS_PER_PAGE)} to ${most}`;
+    print(`${count(todo, 'creator')} due, ${range}. ${RETRIES_NOTE}${budgetNote(tracker)}`);
+    const outcome = await checkCreators(tracker, creators, options);
+    print(outcomeSummary(outcome, 'Checked', 'not due yet'));
+    return outcome;
+  };
+}
+
+const budgetNote = ({ requests }: Tracker): string => (requests === undefined ? '' : ` This run may send ${number(requests.budget)}.`);
+
+/** The whole method on the invented list at two fixed moments: a history pull, a check two days later, then a search of what was stored. */
+async function runExample({ list, settings }: Input, fixtures: Fixtures, cwd: string, print: Print): Promise<number> {
+  const files = filesIn(cwd, true);
+  const stores = openStores(files, 'fresh');
+  const clock = { now: new Date(fixtures.example.historyPulledAt) };
+  const client = new ModashClient(mockTransport(fixtures, () => clock.now), {
+    pauseMs: 0,
+    budget: settings.budget,
+    onRequest: (request) => print(requestLine(request)),
+  });
+  const tracker = (): Tracker => ({ ...stores, feeds: modashFeeds(client), now: clock.now, requests: client, onCreator: (report) => print(reportLines(report)) });
+
+  print('track-example: mock mode. The creators and posts are invented, no token is read and nothing is sent.');
+  print(listSummary(EXAMPLE_NAME, list));
+
+  print(`\n$ npm run pull-history -- ${EXAMPLE_NAME} --max-pages ${EXAMPLE_HISTORY_PAGES}        (as if run on ${minute(clock.now)})`);
+  await historyStep({ maxPages: EXAMPLE_HISTORY_PAGES, since: undefined })(tracker(), list.creators, print);
+
+  clock.now = new Date(fixtures.example.checkedAt);
+  print(`\n$ npm run check -- ${EXAMPLE_NAME}        (as if run on ${minute(clock.now)})`);
+  await checkStep(settings)(tracker(), list.creators, print);
+
+  print(`\n$ npm run find -- ${EXAMPLE_TERMS.map((term) => (term.startsWith('#') ? `"${term}"` : term)).join(' ')}`);
+  printCampaignPosts(stores.posts, compact(EXAMPLE_TERMS.map(termOf)), files.campaign, cwd, print);
+
+  print(`\nThis was mock mode: nothing was sent. A run with a token sends ${count(client.sent, 'request')} for this, one per "call" line.`);
+  return 0;
+}
+
+function runFind(terms: Term[], source: Extract<Source, { kind: 'none' }>, cwd: string, print: Print): number {
+  const files = filesIn(cwd, source.mockFiles);
+  const shown = relative(cwd, files.posts);
+  if (source.byDefault) {
+    print(`MODASH_API_TOKEN is not set, so this reads ${shown}, the posts a mock run stored.`);
+  }
+  const posts = openStore<Post>(files.posts, { keyOf: postKey, rowIn: postIn, mode: 'resume' });
+  if (posts.all().length === 0) {
+    print(`${shown} holds no posts yet. Run pull-history or check first.`);
+    return 1;
+  }
+  printCampaignPosts(posts, terms, files.campaign, cwd, print);
+  return 0;
+}
+
+function printCampaignPosts(posts: Store<Post>, terms: Term[], file: string, cwd: string, print: Print): void {
+  const stored = posts.all();
+  const found = campaignPosts(stored, terms);
+  for (const post of found) {
+    print(campaignLines(post));
+  }
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, found.map((post) => `${JSON.stringify(post)}\n`).join(''));
+  print(`${number(found.length)} of ${count(stored.length, 'stored post')} ${found.length === 1 ? 'matches' : 'match'} ${terms.map((term) => term.text).join(' or ')}. Written to ${relative(cwd, file)}.`);
+}
+
+function stopReason({ stoppedBy, failedInARow }: TrackOutcome): string {
+  return failedInARow === undefined ? `Stopped: ${stoppedBy?.message}` : `Stopped: ${failedInARow} creators in a row failed. Try again later.`;
+}
+
+/** npm passes Ctrl-C on to the tool as well as the terminal does, so two signals this close together are one press. */
+const SAME_PRESS_MS = 1000;
+
+interface InterruptLines {
+  onFirst: () => void;
+  onSecond: () => void;
+}
+
+/**
+ * Runs `work`. The first Ctrl-C asks it to stop after the request in progress, so that page is stored and not asked
+ * for twice. A second Ctrl-C ends the run at once.
+ */
+export async function untilInterrupted<T>(work: (shouldStop: () => boolean) => Promise<T>, { onFirst, onSecond }: InterruptLines): Promise<T> {
+  let firstAt: number | undefined;
+  const onSignal = () => {
+    if (firstAt === undefined) {
+      firstAt = Date.now();
+      onFirst();
+    } else if (Date.now() - firstAt > SAME_PRESS_MS) {
+      onSecond();
+      process.exit(130);
+    }
+  };
+  process.on('SIGINT', onSignal);
+  try {
+    return await work(() => firstAt !== undefined);
+  } finally {
+    process.off('SIGINT', onSignal);
+  }
+}
+
+/** What the run sent. The tool cannot tell whether a request with no answer was counted by the API, so those are shown apart. */
+function requestsLine(client: ModashClient): string {
+  return client.unanswered > 0
+    ? `Requests sent this run: ${number(client.sent)}, of which ${number(client.unanswered)} got no answer. Check your request balance.`
+    : `Requests sent this run: ${number(client.sent)}.`;
+}
+
+/** Nothing is written and no request is made before the arguments, the environment and the list all pass. Their problems are listed together. */
+function parseInput(argv: string[], env: NodeJS.ProcessEnv, cwd: string): Input | 'help' {
+  const args = readArgs(argv);
+  if (args === 'help') {
+    return 'help';
+  }
+  const problems: string[] = [];
+  const config = readConfig(env, problems);
+  const source = sourceFor(args, config, problems);
+  const checked = checkCommand(args, config, cwd, problems);
+  if (problems.length > 0 || source === undefined) {
+    const message = problems.length === 1 ? problems[0]! : `The run did not start:\n${problems.map((p) => `  - ${p}`).join('\n')}`;
+    throw new UsageError(checked.showUsage ? `${message}\n\n${USAGE}` : message);
+  }
+  return { source, command: args.command, file: checked.file, list: checked.list, terms: checked.terms, settings: checked.settings };
+}
+
+const DEFAULT_CONFIG: Config = { apiToken: undefined, mock: undefined, requestBudget: 100 };
+
+function readConfig(env: NodeJS.ProcessEnv, problems: string[]): Config {
+  try {
+    return loadConfig(env);
+  } catch (error) {
+    problems.push((error as Error).message);
+    return DEFAULT_CONFIG;
+  }
+}
+
+interface Args {
+  command: Command;
+  values: string[];
+  /** The options as typed. One the user did not give is absent. */
+  options: Record<string, string | boolean | undefined>;
+}
+
+function readArgs(argv: string[]): Args | 'help' {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: argv,
+      allowPositionals: true,
+      options: {
+        'max-pages': { type: 'string' },
+        since: { type: 'string' },
+        every: { type: 'string' },
+        'update-days': { type: 'string' },
+        'pages-per-check': { type: 'string' },
+        'max-requests': { type: 'string' },
+        all: { type: 'boolean' },
+        mock: { type: 'boolean' },
+        help: { type: 'boolean', short: 'h' },
+      },
+    });
+  } catch (error) {
+    throw new UsageError(`${(error as Error).message}\n\n${USAGE}`);
+  }
+  const { values, positionals } = parsed;
+  if (values.help) {
+    return 'help';
+  }
+  const [command, ...rest] = positionals;
+  if (!isCommand(command)) {
+    const problem = command === undefined ? 'Give a command.' : `Unknown command "${command}".`;
+    throw new UsageError(`${problem} Use ${COMMANDS.join(', ')}.\n\n${USAGE}`);
+  }
+  return { command, values: rest, options: values };
+}
+
+const isCommand = (value: string | undefined): value is Command => (COMMANDS as readonly (string | undefined)[]).includes(value);
+
+/** An estimate and a search of stored posts need no answers. The other commands take them from the fixtures, or from the API with a token. */
+function sourceFor({ command, options }: Args, config: Config, problems: string[]): Source | undefined {
+  const asked = options.mock === true || command === 'track-example' || config.mock === true;
+  // With no token and no MODASH_MOCK, mock mode is the only run that can work, so it is the default.
+  const byDefault = !asked && config.mock === undefined && !config.apiToken;
+  if (command === 'estimate' || command === 'find') {
+    return { kind: 'none', mockFiles: asked || byDefault, byDefault };
+  }
+  if (asked || byDefault) {
+    try {
+      return { kind: 'mock', fixtures: loadFixtures(), byDefault };
+    } catch (error) {
+      problems.push(`could not read the mock data: ${(error as Error).message}`);
+      return undefined;
+    }
+  }
+  if (!config.apiToken) {
+    problems.push('MODASH_MOCK=false, but MODASH_API_TOKEN is not set. Tokens come from https://marketer.modash.io/developer. Set one in .env or your shell.');
+    return undefined;
+  }
+  return { kind: 'live', apiToken: config.apiToken };
+}
+
+const pagesSchema = z.coerce.number().int().min(1);
+const hoursSchema = z.coerce.number().positive().finite();
+const daysSchema = z.coerce.number().min(0).finite();
+const sinceSchema = z.iso.date().transform((day) => new Date(`${day}T00:00:00.000Z`));
+
+function checkCommand({ command, values: args, options }: Args, config: Config, cwd: string, problems: string[]): Positionals & { settings: Settings } {
+  for (const name of Object.keys(options).filter((name) => options[name] !== undefined && !OPTIONS_OF[command].includes(name))) {
+    problems.push(`${command} does not take --${name}.`);
+  }
+  const option = <T>(name: string, schema: z.ZodType<T>, fallback: T, rule: string): T => {
+    const raw = options[name];
+    if (typeof raw !== 'string') {
+      return fallback;
+    }
+    const parsed = schema.safeParse(raw);
+    if (parsed.success) {
+      return parsed.data;
+    }
+    problems.push(`--${name} must be ${rule}, got "${raw}".`);
+    return fallback;
+  };
+  const settings: Settings = {
+    maxPages: option<number | undefined>('max-pages', pagesSchema, undefined, 'a whole number above 0'),
+    since: option<Date | undefined>('since', sinceSchema, undefined, 'a date like 2026-01-31'),
+    everyHours: option('every', hoursSchema, EVERY_HOURS, 'a number of hours above 0'),
+    updateDays: option('update-days', daysSchema, UPDATE_DAYS, 'a number of days, 0 or more'),
+    pagesPerCheck: option('pages-per-check', pagesSchema, 1, 'a whole number above 0'),
+    all: options.all === true,
+    budget: option('max-requests', requestBudgetSchema, config.requestBudget, 'a whole number above 0'),
+  };
+
+  const needs = mostRequestsPerCheck(settings.maxPages ?? CHECK_MAX_PAGES);
+  if (command === 'check' && settings.budget < needs) {
+    problems.push(`check needs --max-requests of ${needs} or more: one creator can take ${settings.maxPages ?? CHECK_MAX_PAGES} pages (--max-pages), each sent up to ${needs / (settings.maxPages ?? CHECK_MAX_PAGES)} times. Got ${settings.budget}.`);
+  }
+  return { ...(command === 'find' ? readTerms(args, problems) : readList(command, args, cwd, problems)), settings };
+}
+
+const NO_CREATORS: CreatorList = { creators: [], rowCount: 0, duplicateCount: 0, unusable: [] };
+
+type Positionals = Pick<Input, 'file' | 'list' | 'terms'> & { showUsage: boolean };
+
+/** find takes its terms as arguments. One that is empty, or a bare # or @, becomes a problem. */
+function readTerms(args: string[], problems: string[]): Positionals {
+  if (args.length === 0) {
+    problems.push('find takes at least one term: a "#hashtag" in quotes, an @mention or a keyword.');
+    return { file: '', list: NO_CREATORS, terms: [], showUsage: true };
+  }
+  const terms = args.flatMap((arg) => {
+    const term = termOf(arg);
+    if (term === undefined) {
+      problems.push(`"${arg}" is not a term: give a "#hashtag", an @mention or a keyword.`);
+    }
+    return term ?? [];
+  });
+  return { file: '', list: NO_CREATORS, terms, showUsage: false };
+}
+
+function readList(command: Command, args: string[], cwd: string, problems: string[]): Positionals {
+  const example = command === 'track-example';
+  const file = example ? EXAMPLE_NAME : (args[0] ?? '');
+  if (args.length !== (example ? 0 : 1)) {
+    const got = args.length === 0 ? 'nothing' : args.map((a) => `"${a}"`).join(' ');
+    problems.push(`${command} takes ${example ? `no file: it uses ${EXAMPLE_NAME}` : 'one file'}, got ${got}.`);
+    return { file, list: NO_CREATORS, terms: [], showUsage: true };
+  }
+  try {
+    const list = creatorList(readRows(example ? EXAMPLE_FILE : resolve(cwd, file), REQUIRED_COLUMNS, file));
+    if (list.creators.length === 0) {
+      problems.push(`${file} has no row the tool can use.\n${unusableLines(list).join('\n')}`);
+    }
+    return { file, list, terms: [], showUsage: false };
+  } catch (error) {
+    problems.push((error as Error).message);
+    return { file, list: NO_CREATORS, terms: [], showUsage: false };
+  }
+}
+
+const number = (n: number) => n.toLocaleString('en-US');
+const count = (n: number, noun: string) => `${number(n)} ${noun}${n === 1 ? '' : 's'}`;
+const minute = (date: Date) => `${date.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+
+const UNUSABLE_SHOWN = 5;
+
+function unusableLines({ unusable }: CreatorList): string[] {
+  const lines = unusable.slice(0, UNUSABLE_SHOWN).map(({ line, value, reason }) => `  not used: line ${line} ${JSON.stringify(value)}: ${reason}`);
+  return unusable.length > UNUSABLE_SHOWN ? [...lines, `  not used: and ${number(unusable.length - UNUSABLE_SHOWN)} more`] : lines;
+}
+
+function listSummary(file: string, list: CreatorList): string {
+  const { creators, rowCount, duplicateCount, unusable } = list;
+  const left = compact([duplicateCount > 0 && count(duplicateCount, 'duplicate'), unusable.length > 0 && `${number(unusable.length)} not usable`]);
+  const perPlatform = Object.entries(countBy(creators, 'platform'))
+    .map(([platform, n]) => `${number(n)} ${platform}`)
+    .join(', ');
+  return [`${file}: ${count(rowCount, 'row')}, ${count(creators.length, 'creator')} to track: ${perPlatform}${left.length > 0 ? ` (${left.join(', ')})` : ''}`, ...unusableLines(list)].join('\n');
+}
+
+function estimateSummary(creators: Creator[], { maxPages = HISTORY_MAX_PAGES, everyHours, pagesPerCheck }: Settings): string {
+  const { historyRequests, checksPerDay, requestsPerDay, requestsPerMonth } = estimate(creators, { everyHours, pagesPerCheck, historyPages: maxPages });
+  const ownRate = creators.filter((creator) => creator.everyHours !== undefined).length;
+  const rates = ownRate === 0 ? `every ${number(everyHours)} hours` : `at the rate in ${RATE_COLUMN}, or every ${number(everyHours)} hours where a row has none`;
+  return [
+    'Every page of a feed is 1 request.',
+    `History pull, once: up to ${count(maxPages, 'page')} per creator, so at most ${count(historyRequests, 'request')}.`,
+    `Checks, ${rates}: ${count(checksPerDay, 'check')} a day.`,
+    `At ${count(pagesPerCheck, 'page')} per check that is ${count(requestsPerDay, 'request')} a day, about ${number(requestsPerMonth)} in a 30-day month.`,
+    'A check reads at least 1 page, also when nothing new was posted. It reads more when a creator posted more than a page since the last check, or has posts inside the update window past the first page.',
+  ].join('\n');
+}
+
+function outcomeSummary({ reports, skipped, errors, notReached }: TrackOutcome, did: string, skippedBecause: string): string {
+  const lines: string[] = [];
+  if (skipped > 0) {
+    lines.push(`${count(skipped, 'creator')} ${skippedBecause}.`);
+  }
+  if (reports.length > 0) {
+    lines.push(`${did} ${count(reports.length, 'creator')}: ${count(sumBy(reports, 'newPosts'), 'new post')}, ${number(sumBy(reports, 'refreshed'))} read again.`);
+  } else if (errors.length === 0 && notReached === 0) {
+    lines.push('Nothing to do.');
+  }
+  if (errors.length > 0) {
+    lines.push(`${count(errors.length, 'creator')} failed. Run the same command again to ask for them.`);
+    lines.push(...errors.map((error) => `  error: ${error}`));
+  }
+  if (notReached > 0) {
+    lines.push(`${count(notReached, 'creator')} not finished.`);
+  }
+  return lines.join('\n');
+}
+
+function reportLines({ creator, pages, newPosts, refreshed, notes }: CreatorReport): string {
+  const head = `${creator.platform.padEnd(10)} ${`@${creator.handle}`.padEnd(24)} ${count(pages, 'page').padStart(8)}   ${number(newPosts)} new, ${number(refreshed)} read again`;
+  return [head, ...notes.map((note) => `    ${note}`)].join('\n');
+}
+
+const shown = (n: number | null) => (n === null ? '-' : number(n));
+
+function campaignLines({ platform, handle, postedAt, likes, comments, views, url, matched }: CampaignPost): string {
+  const head = `${postedAt?.slice(0, 10) ?? 'no date   '}  ${platform.padEnd(10)} ${`@${handle}`.padEnd(24)} likes ${shown(likes)}, comments ${shown(comments)}, views ${shown(views)}   ${matched.join(' ')}`;
+  return url === null ? head : `${head}\n    ${url}`;
+}
+
+/** One API request as track-example prints it: what a run with a token sends, and what it costs. */
+function requestLine(request: ModashRequest): string {
+  const url = requestUrl(request);
+  return `call  GET ${url.pathname}${decodeURIComponent(url.search)}  (${count(REQUESTS_PER_PAGE, 'request')})`;
+}

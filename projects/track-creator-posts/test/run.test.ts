@@ -1,0 +1,230 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import { run, untilInterrupted, UsageError } from '../src/run.js';
+
+const SAMPLE = (name: string) => readFileSync(fileURLToPath(new URL(`../sample-output/${name}`, import.meta.url)), 'utf8');
+const LIST = 'platform,handle,check_every_hours\ninstagram,example_baker,6\ntiktok,example_runner,\n';
+
+async function runIn(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, now?: Date): Promise<{ code: number; out: string }> {
+  const lines: string[] = [];
+  const code = await run({ argv, env, cwd, print: (line) => lines.push(line), now });
+  return { code, out: lines.join('\n') };
+}
+
+function folder(list = LIST): string {
+  const cwd = mkdtempSync(join(tmpdir(), 'track-run-'));
+  writeFileSync(join(cwd, 'creators.csv'), list);
+  return cwd;
+}
+
+const usage = (cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}) => assert.rejects(runIn(cwd, argv, env), UsageError) as Promise<void>;
+const usageMessage = async (cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}): Promise<string> => {
+  try {
+    await runIn(cwd, argv, env);
+  } catch (error) {
+    if (error instanceof UsageError) {
+      return error.message;
+    }
+    throw error;
+  }
+  throw new Error('the run started');
+};
+
+describe('track-example', () => {
+  it('prints what sample-output/track-example.txt holds, and writes the same files', async () => {
+    const cwd = folder();
+    const { code, out } = await runIn(cwd, ['track-example']);
+    assert.equal(code, 0);
+    assert.equal(`${out}\n`, SAMPLE('track-example.txt'));
+    assert.equal(readFileSync(join(cwd, 'output', 'mock-campaign-posts.jsonl'), 'utf8'), SAMPLE('campaign-posts.jsonl'));
+    // Opening the posts file again leaves one line per post, which is what the saved copy holds.
+    await runIn(cwd, ['find', 'rye', '--mock']);
+    assert.equal(readFileSync(join(cwd, 'output', 'mock-posts.jsonl'), 'utf8'), SAMPLE('posts.jsonl'));
+  });
+
+  it('is the same with a token set, and reads no token', async () => {
+    const { out } = await runIn(folder(), ['track-example'], { MODASH_API_TOKEN: 'not-a-real-token' });
+    assert.equal(`${out}\n`, SAMPLE('track-example.txt'));
+  });
+
+  it('shows one call line per request', async () => {
+    const { out } = await runIn(folder(), ['track-example']);
+    assert.equal(out.split('\n').filter((line) => line.startsWith('call  GET /v1/raw/')).length, 10);
+    assert.match(out, /sends 10 requests for this/);
+  });
+});
+
+describe('with no token', () => {
+  it('runs check in mock mode and says so on the first and last line', async () => {
+    const { code, out } = await runIn(folder(), ['check', 'creators.csv']);
+    const lines = out.split('\n');
+    assert.equal(code, 0);
+    assert.match(lines[0]!, /MODASH_API_TOKEN is not set, so this is mock mode.*https:\/\/marketer\.modash\.io\/developer/);
+    assert.match(lines.at(-1)!, /This was mock mode, because no token is set: nothing was sent\. A run with a token sends 5 requests for this\./);
+  });
+
+  it('says so on the first and last line with --mock too', async () => {
+    const lines = (await runIn(folder(), ['pull-history', 'creators.csv', '--mock'], { MODASH_API_TOKEN: 'not-a-real-token' })).out.split('\n');
+    assert.match(lines[0]!, /^Mock mode: the answers come from the invented creators/);
+    assert.match(lines.at(-1)!, /This was mock mode: nothing was sent\./);
+  });
+
+  it('starts the last search\'s results over with each mock run', async () => {
+    const cwd = folder();
+    await runIn(cwd, ['check', 'creators.csv']);
+    await runIn(cwd, ['find', '@examplebrand']);
+    await runIn(cwd, ['check', 'creators.csv']);
+    assert.throws(() => readFileSync(join(cwd, 'output', 'mock-campaign-posts.jsonl')));
+  });
+
+  it('stops when MODASH_MOCK=false, and points to where tokens come from', async () => {
+    const message = await usageMessage(folder(), ['pull-history', 'creators.csv'], { MODASH_MOCK: 'false' });
+    assert.ok(message.includes('MODASH_API_TOKEN is not set'));
+    assert.ok(message.includes('https://marketer.modash.io/developer'));
+  });
+
+  it('lists an unknown handle as failed in mock mode, with exit code 1', async () => {
+    const { code, out } = await runIn(folder('platform,handle\ninstagram,someone_else\n'), ['check', 'creators.csv']);
+    assert.equal(code, 1);
+    assert.match(out, /1 creator failed\. Run the same command again/);
+    assert.match(out, /error: instagram @someone_else: .*mock mode only knows the invented creators/);
+  });
+});
+
+describe('checks before a run', () => {
+  it('lists every problem at once and writes nothing', async () => {
+    const cwd = folder();
+    const message = await usageMessage(cwd, ['check', 'missing.csv', '--max-pages', '0', '--every', 'daily', '--max-requests', '1.5', '--since', '2026-01-01']);
+    for (const part of ['check does not take --since', '--max-pages must be a whole number above 0, got "0"', '--every must be a number of hours above 0, got "daily"', '--max-requests must be a whole number above 0, got "1.5"', 'could not read missing.csv']) {
+      assert.ok(message.includes(part), part);
+    }
+    assert.throws(() => readFileSync(join(cwd, 'output', 'mock-posts.jsonl')));
+  });
+
+  it('lists a problem in the environment together with a problem in the command', async () => {
+    const message = await usageMessage(folder(), ['check', 'creators.csv', '--max-pages', '0'], { MODASH_REQUEST_BUDGET: 'lots', MODASH_MOCK: 'false' });
+    assert.ok(message.includes('MODASH_REQUEST_BUDGET a whole number above 0'));
+    assert.ok(message.includes('--max-pages must be a whole number above 0'));
+  });
+
+  it('refuses a date that is not one', () => usage(folder(), ['pull-history', 'creators.csv', '--since', '2026-02-30']));
+  it('refuses an unknown command', () => usage(folder(), ['track', 'creators.csv']));
+  it('refuses an unknown option', () => usage(folder(), ['check', 'creators.csv', '--fast']));
+  it('refuses two files', () => usage(folder(), ['check', 'creators.csv', 'more.csv']));
+  it('refuses a file to track-example', () => usage(folder(), ['track-example', 'creators.csv']));
+  it('refuses a budget in the environment that is not a number', () => usage(folder(), ['check', 'creators.csv'], { MODASH_REQUEST_BUDGET: 'lots' }));
+
+  it('refuses a list with no usable row, and says why each row failed', async () => {
+    const message = await usageMessage(folder('platform,handle\nfacebook,example_page\n'), ['estimate', 'creators.csv']);
+    assert.match(message, /has no row the tool can use/);
+    assert.match(message, /line 2 .*platform must be instagram, tiktok or youtube/);
+  });
+
+  it('prints the usage for -h', async () => {
+    const { code, out } = await runIn(folder(), ['-h']);
+    assert.equal(code, 0);
+    assert.match(out, /npm run pull-history -- <file>/);
+  });
+});
+
+describe('estimate', () => {
+  it('needs no token and counts requests from the list and the rates', async () => {
+    const { code, out } = await runIn(folder(), ['estimate', 'creators.csv', '--every', '12', '--max-pages', '5']);
+    assert.equal(code, 0);
+    assert.match(out, /up to 5 pages per creator, so at most 10 requests/);
+    assert.match(out, /6 checks a day/);
+    assert.match(out, /6 requests a day, about 180 in a 30-day month/);
+  });
+});
+
+describe('the budget', () => {
+  it('stops before the request that would go over, keeps what was stored and exits 1', async () => {
+    const cwd = folder();
+    const { code, out } = await runIn(cwd, ['pull-history', 'creators.csv', '--mock', '--max-requests', '2'], {}, new Date('2026-01-10T09:00:00.000Z'));
+    assert.equal(code, 1);
+    assert.match(out, /instagram  @example_baker +2 pages   6 new, 0 read again/);
+    assert.match(out, /Stopped: this run's budget of 2 requests does not cover the next request/);
+    assert.equal(readFileSync(join(cwd, 'output', 'mock-posts.jsonl'), 'utf8').trim().split('\n').length, 6);
+  });
+
+  it('refuses a check budget that cannot cover one creator, before anything is sent', async () => {
+    const message = await usageMessage(folder(), ['check', 'creators.csv', '--mock', '--max-requests', '11']);
+    assert.match(message, /check needs --max-requests of 12 or more: one creator can take 3 pages \(--max-pages\), each sent up to 4 times\. Got 11\./);
+  });
+
+  it('does not start a creator\'s check the budget left may not finish', async () => {
+    const { code, out } = await runIn(folder(), ['check', 'creators.csv', '--mock', '--max-requests', '12']);
+    assert.equal(code, 1);
+    assert.match(out, /instagram  @example_baker/);
+    assert.match(out, /1 creator not finished\./);
+    assert.match(out, /does not cover the next creator, who can take up to 12 requests/);
+  });
+});
+
+describe('find', () => {
+  it('says so when nothing is stored yet', async () => {
+    const { code, out } = await runIn(folder(), ['find', '#examplebrand']);
+    assert.equal(code, 1);
+    assert.match(out, /holds no posts yet\. Run pull-history or check first\./);
+  });
+
+  it('reads what a mock run stored and sends nothing', async () => {
+    const cwd = folder();
+    await runIn(cwd, ['check', 'creators.csv']);
+    const { code, out } = await runIn(cwd, ['find', '@examplebrand', 'rye']);
+    assert.equal(code, 0);
+    assert.match(out, /4 of 12 stored posts match @examplebrand or rye/);
+  });
+
+  it('refuses no terms, and a bare #', async () => {
+    await usage(folder(), ['find']);
+    await usage(folder(), ['find', '#']);
+  });
+});
+
+describe('the README', () => {
+  const readme = readFileSync(fileURLToPath(new URL('../README.md', import.meta.url)), 'utf8');
+
+  it('shows the example output as sample-output/track-example.txt holds it', () => {
+    assert.ok(readme.includes(SAMPLE('track-example.txt')));
+  });
+
+  it('shows the estimate the example list gives', async () => {
+    const example = readFileSync(fileURLToPath(new URL('../creators.example.csv', import.meta.url)), 'utf8');
+    const cwd = folder(example);
+    const { out } = await runIn(cwd, ['estimate', 'creators.csv']);
+    assert.ok(readme.includes(out.replaceAll('creators.csv', 'creators.example.csv')));
+  });
+});
+
+describe('Ctrl-C', () => {
+  const press = () => process.emit('SIGINT');
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+  it('asks the work to stop on the first press, and takes a second signal within a second as the same press', async () => {
+    const said: string[] = [];
+    const result = await untilInterrupted(
+      async (shouldStop) => {
+        assert.equal(shouldStop(), false);
+        press();
+        press();
+        await tick();
+        return shouldStop();
+      },
+      { onFirst: () => said.push('first'), onSecond: () => said.push('second') },
+    );
+    assert.equal(result, true);
+    assert.deepEqual(said, ['first']);
+  });
+
+  it('stops listening once the work is done', async () => {
+    const before = process.listenerCount('SIGINT');
+    await untilInterrupted(async () => undefined, { onFirst: () => undefined, onSecond: () => undefined });
+    assert.equal(process.listenerCount('SIGINT'), before);
+  });
+});

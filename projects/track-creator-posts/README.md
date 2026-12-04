@@ -1,0 +1,367 @@
+# Track every post from a creator list
+
+Start with a CSV of creators you already work with: a platform and a handle per row. Get one record
+per post, with its likes, comments and views kept up to date, using the feed endpoints of the
+[Modash RAW API](https://www.modash.io/influencer-marketing-api/raw).
+
+A small command-line tool. It pulls each creator's older posts once, checks each creator for new
+posts at the rate you set, reads recent posts' numbers again for a week, and picks out the posts
+that carry your campaign's hashtag, mention or keyword. Every page of a feed is 1 request.
+
+## Try it with no token
+
+Node.js 22 or later.
+
+```bash
+cd projects/track-creator-posts
+npm install
+npm run track-example
+```
+
+`track-example` needs no token and sends nothing. It runs the whole method on the invented list in
+`creators.example.csv`, answered from invented creators (`fixtures/demo-feeds.json`) in the shape
+the API returns. It pulls history, checks again as if two days had passed, then searches what it
+stored. Each `call` line is a request a run with a token makes. It prints:
+
+```
+track-example: mock mode. The creators and posts are invented, no token is read and nothing is sent.
+creators.example.csv: 6 rows, 4 creators to track: 2 instagram, 1 tiktok, 1 youtube (1 duplicate, 1 not usable)
+  not used: line 7 "facebook, example_page, 24": platform must be instagram, tiktok or youtube
+
+$ npm run pull-history -- creators.example.csv --max-pages 2        (as if run on 2026-01-10 09:00 UTC)
+History for 4 creators, up to 2 pages each: at most 8 requests. A request sent again after a 429 or a server error counts on top. This run may send 100.
+call  GET /v1/raw/ig/user-feed?url=@example_baker  (1 request)
+call  GET /v1/raw/ig/user-feed?url=@example_baker&after=3  (1 request)
+instagram  @example_baker            2 pages   6 new, 0 read again
+    stopped at 2 pages, with older posts left to read. Raise --max-pages to carry on from there.
+call  GET /v1/raw/tiktok/user-feed?url=@example_runner  (1 request)
+tiktok     @example_runner            1 page   3 new, 0 read again
+call  GET /v1/raw/youtube/uploaded-videos?url=https://www.youtube.com/@example_techreviews  (1 request)
+youtube    @example_techreviews       1 page   2 new, 0 read again
+call  GET /v1/raw/ig/user-feed?url=@example_newcomer  (1 request)
+instagram  @example_newcomer          1 page   0 new, 0 read again
+    the feed came back with no posts. The next pull-history asks again.
+Pulled history for 4 creators: 11 new posts, 0 read again.
+
+$ npm run check -- creators.example.csv        (as if run on 2026-01-12 09:00 UTC)
+4 creators due, 1 to 3 pages each: 4 to 12 requests. A request sent again after a 429 or a server error counts on top. This run may send 100.
+call  GET /v1/raw/ig/user-feed?url=1000000001  (1 request)
+call  GET /v1/raw/ig/user-feed?url=1000000001&after=3  (1 request)
+instagram  @example_baker            2 pages   1 new, 5 read again
+call  GET /v1/raw/tiktok/user-feed?url=7000000000000000001  (1 request)
+tiktok     @example_runner            1 page   1 new, 2 read again
+call  GET /v1/raw/youtube/uploaded-videos?url=https://www.youtube.com/@example_techreviews  (1 request)
+youtube    @example_techreviews       1 page   0 new, 2 read again
+call  GET /v1/raw/ig/user-feed?url=@example_newcomer  (1 request)
+instagram  @example_newcomer          1 page   0 new, 0 read again
+    the feed came back with no posts.
+Checked 4 creators: 2 new posts, 9 read again.
+
+$ npm run find -- "#examplebrand" @examplebrand
+2026-01-11  instagram  @example_baker           likes 1,000, comments 10, views -   #examplebrand @examplebrand
+    https://www.instagram.com/p/EXAMPLE008/
+2026-01-08  tiktok     @example_runner          likes 10,000, comments 100, views 150,000   @examplebrand
+    https://www.tiktok.com/@example_runner/video/7300000000000000003
+2026-01-06  instagram  @example_baker           likes 12,000, comments 120, views 60,000   #examplebrand
+    https://www.instagram.com/p/EXAMPLE006/
+2025-12-20  instagram  @example_baker           likes 9,000, comments 90, views -   @examplebrand
+    https://www.instagram.com/p/EXAMPLE004/
+4 of 13 stored posts match #examplebrand or @examplebrand. Written to output/mock-campaign-posts.jsonl.
+
+This was mock mode: nothing was sent. A run with a token sends 10 requests for this, one per "call" line.
+```
+
+The mock pages hold 3 posts so the example shows paging. The API's page sizes are in
+[the endpoints table](#the-endpoints). The same output is saved in `sample-output/track-example.txt`,
+with the posts and the campaign posts it stored beside it, so you can read it without installing anything.
+
+No API access yet? [Request an intro to the Modash API](https://www.modash.io/influencer-marketing-api?utm_source=github&utm_campaign=api_cookbook).
+
+## Run it on your list
+
+Your file is a comma-separated CSV with a header row and the columns `platform` and `handle`. A third
+column, `check_every_hours`, is optional. Other columns are ignored. `platform` is `instagram`,
+`tiktok` or `youtube`. `creators.example.csv` shows the format: copy it to `creators.csv` and put
+your own creators in.
+
+A token comes from [marketer.modash.io/developer](https://marketer.modash.io/developer),
+and the feed endpoints need the RAW API on your plan.
+
+```bash
+npm run estimate -- creators.csv                       # no token: the requests your list takes
+cp .env.example .env                                   # then uncomment MODASH_API_TOKEN in .env and set it
+npm run pull-history -- creators.csv --max-pages 5     # once: each creator's older posts
+npm run check -- creators.csv                          # on a schedule: new posts, and recent numbers again
+npm run find -- "#yourcampaign" @yourbrand             # any time: the campaign posts in what is stored
+```
+
+Setting `MODASH_API_TOKEN` in your shell works too. With no token set, `pull-history` and `check` run in
+mock mode and say so on their first and last line: nothing is sent, and the answers come from the
+invented creators. A mock run starts over each time and prints no `call` lines. Resume, the check
+schedule and numbers read again show only in `track-example`, or with a token.
+
+| Option | Command | What it does |
+| --- | --- | --- |
+| `--max-pages <n>` | `pull-history` | The most pages to read per creator, over every run. 10 by default. |
+| `--max-pages <n>` | `check` | The most pages to read per creator in one check. 3 by default. |
+| `--max-pages <n>` | `estimate` | The pages per creator the history line counts. 10 by default. |
+| `--since <yyyy-mm-dd>` | `pull-history` | Stop once a page holds nothing newer than this date. |
+| `--every <hours>` | `check`, `estimate` | Hours between checks for a creator whose row has no `check_every_hours`. 24 by default. |
+| `--update-days <n>` | `check` | Read a post's numbers again until it is this many days old. 7 by default. |
+| `--all` | `check` | Check every creator now, due or not. |
+| `--pages-per-check <n>` | `estimate` | Pages one check reads. 1 by default. |
+| `--max-requests <n>` | `pull-history`, `check` | Most requests this run may send. `MODASH_REQUEST_BUDGET` by default, or 100. For `check`, at least 4 times `--max-pages`. |
+| `--mock` | `pull-history`, `check`, `find` | Answer from the invented creators, with no token and no network. For `find`, read the mock run's posts file. On by default when no token is set. `MODASH_MOCK=true` forces it on with a token present; `MODASH_MOCK=false` makes a run with no token stop. |
+
+- **Validation first.** Before anything is sent, the tool reads the whole file, every option and the environment variables. If one is wrong, the run does not start, and it lists the problems it found together.
+- **What is sent.** Each handle is trimmed and put in lower case; a leading `@` in the file is optional. Blank rows are skipped. A creator listed twice is tracked once, at the first row's `check_every_hours`. A row the tool cannot use is not sent; the first five are listed with their line number and the reason.
+- **Budget.** Every request the tool sends counts against `--max-requests`, a retry included. Before it starts, the run prints the most requests it can send. It stops before the request that would go over. `check` starts a creator only when the budget left covers `--max-pages` pages sent four times each, so the budget never cuts a check off partway, which would mean paying for its pages again. For the default 3 pages, `--max-requests` must be 12 or more.
+- **Results** go to `output/posts.jsonl`, one record per post, and `output/creators.jsonl`, one record per creator with what the tool remembers about it. During a run the tool adds a line each time it reads a post or a creator; the next run starts by rewriting both files to the latest line each.
+- **Mock files.** Every mock run writes `output/mock-posts.jsonl` and `output/mock-creators.jsonl` and starts them over each time.
+- **Resume.** Run the same command again. `pull-history` carries on from the page where it stopped, and `check` skips the creators it already checked in this interval.
+- **Ctrl-C.** `pull-history` lets the request in progress finish, retries included, and stores its page. `check` finishes the creator in progress, so no page is read twice. Then the run stops and prints what it sent. Press Ctrl-C again, a second or more later, to stop at once.
+- **Keep the output private.** `output/` holds creators' posts, captions and numbers next to your list, and a run prints handles in the terminal. `output/` is gitignored. Do not commit, share or screen-record either.
+- **Errors.** An invalid token (`api_token_invalid`), a refused one (HTTP 401 or 403), a balance that cannot cover the call (`not_enough_credits`) or a plan without the endpoint (`feature_not_available`) stops the run with the API's message. Any other failed request is listed at the end with its creator, and a rerun asks for that creator again.
+- **Outages.** Three creators in a row with no answer, a 429 or a server error stop the run.
+- **Exit codes.** 0 when every creator finished, 1 when one failed or the run stopped early, 2 when the run did not start, 130 after Ctrl-C. `find` exits 1 when no posts are stored yet.
+
+`npm test` runs the tests offline, with no token and no network.
+
+## What you get
+
+One record per post in `output/posts.jsonl`. `platform`, `handle` and `postId` together are its key,
+so a post that two creators on your list share has a record under each.
+
+```json
+{
+  "platform": "instagram",
+  "handle": "example_baker",
+  "postId": "3000000000000000008",
+  "url": "https://www.instagram.com/p/EXAMPLE008/",
+  "postedAt": "2026-01-11T18:00:00.000Z",
+  "caption": "New sourdough tin from @examplebrand. #examplebrand #ad",
+  "tagged": [],
+  "likes": 1000,
+  "comments": 10,
+  "views": null,
+  "firstSeenAt": "2026-01-12T09:00:00.000Z",
+  "updatedAt": "2026-01-12T09:00:00.000Z"
+}
+```
+
+| Field | What it means | Suggested rule |
+| --- | --- | --- |
+| `handle` | The creator's handle as your list has it, in lower case | Join posts back to your list on `platform` and `handle` |
+| `likes`, `comments`, `views` | The number the feed last returned. `null` when it has never returned one | Treat `null` as unknown, not as 0 |
+| `postedAt` | When the post went up. `null` on YouTube, where the tool reads no post time | For YouTube, use `firstSeenAt` as the earliest time you knew of the video |
+| `firstSeenAt`, `updatedAt` | When the tool first stored the post, and when it last read its numbers | A post with `updatedAt` far behind your last check has left the pages the check reads |
+| `tagged` | Accounts tagged on an Instagram post | `find` matches an `@mention` against these as well as the caption |
+
+A text file keeps the example small. In your own product this is a table with a unique key on
+`platform`, `handle` and `postId`, written with an insert-or-update.
+
+## The endpoints
+
+| Call | What it returns | Cost |
+| --- | --- | --- |
+| `GET /v1/raw/ig/user-feed?url=<handle or user id>` | An Instagram account's posts. 12 posts on the page. Next page: `after=<end_cursor>` while `more_available` is true | 1 request per page |
+| `GET /v1/raw/tiktok/user-feed?url=<handle or user id>` | A TikTok account's posts. The number per page is not fixed and may vary per user. Next page: `after=<maxCursor>` while `hasMore` is true | 1 request per page |
+| `GET /v1/raw/youtube/uploaded-videos?url=<channel page URL>` | A list of 30 uploaded videos with a limited list of details, by date in descending order by default. Next page: `after=<cursor>` | 1 request per page |
+
+Each call takes the header `Authorization: Bearer <your token>`. The RAW API is billed per request,
+not per credit: your allowance is tracked as RAW API requests, separate from Discovery credits
+([pricing](https://www.modash.io/influencer-marketing-api/pricing)). `GET /v1/user/info` returns
+your RAW API request count as `billing.rawRequests`.
+
+The three calls are in [`src/modash/feeds.ts`](./src/modash/feeds.ts), which also turns the three
+response shapes into one post shape. Every request goes through
+[`src/modash/client.ts`](./src/modash/client.ts), which holds the budget, retries and error handling.
+
+## Step 1: read a creator's posts by handle
+
+A feed request needs your API token and the creator's handle, nothing else.
+
+```bash
+curl -G "https://api.modash.io/v1/raw/ig/user-feed" \
+  -H "Authorization: Bearer $MODASH_API_TOKEN" \
+  --data-urlencode "url=@example_baker"
+```
+
+```json
+{
+  "items": [
+    {
+      "pk": "3000000000000000008",
+      "code": "EXAMPLE008",
+      "taken_at": 1768154400,
+      "caption": { "text": "New sourdough tin from @examplebrand. #examplebrand #ad" },
+      "like_count": 1000,
+      "comment_count": 10,
+      "user": { "pk": "1000000001", "username": "example_baker" },
+      "usertags": { "in": [] }
+    }
+  ],
+  "more_available": true,
+  "end_cursor": "3"
+}
+```
+
+The response above is one invented post, with fewer fields than a real one. TikTok's feed returns
+`user_feed.items` with `id`, `desc`, `createTime`, `author` and `stats`. YouTube's returns
+`videos_list.videos` with `video_id`, `title` and `views`.
+
+`url` takes a handle or a user id on Instagram and TikTok. The first read of a creator goes by
+handle. Once a post under that handle has shown the account's id (`user.pk`, or `author.id` on
+TikTok), `accountOf()` in [`src/track.ts`](./src/track.ts) sends the id, so a creator who changes
+handle stays tracked.
+
+The tool then tells you the new handle, and keeps the posts under the handle in your list.
+
+## Step 2: pull each creator's older posts once
+
+`npm run pull-history -- creators.csv` reads each feed from the top, page after page, and stores
+every post. It stops for a creator when the feed ends, when `--max-pages` are read, or when a page
+holds nothing newer than `--since`. A feed counts as ended when it gives no cursor for a next page,
+gives back the cursor it was sent, or returns only posts the run has already read.
+
+```bash
+curl -G "https://api.modash.io/v1/raw/ig/user-feed" \
+  -H "Authorization: Bearer $MODASH_API_TOKEN" \
+  --data-urlencode "url=@example_baker" \
+  --data-urlencode "after=3"
+```
+
+History is the part of the job whose size you choose. Each page is 1 request, so 10 pages for each
+of 1,000 creators is 10,000 requests at most. `pullHistory()` saves the cursor after every page. A
+run stopped by the budget or by Ctrl-C carries on from that page, and a rerun with a higher
+`--max-pages` reads further back without reading the first pages again.
+
+## Step 3: set how often to check each creator
+
+`npm run check -- creators.csv` reads the feeds of the creators who are due. Put the hours between
+checks in `check_every_hours`, per row, or leave it blank to use `--every`:
+
+```csv
+platform,handle,check_every_hours
+instagram,example_baker,6
+tiktok,example_runner,24
+youtube,example_techreviews,
+```
+
+Run `check` from a scheduler as often as your fastest row, such as once an hour from cron:
+
+```
+0 * * * * cd /path/to/track-creator-posts && npm run --silent check -- creators.csv >> output/check.log 2>&1
+```
+
+Each run skips the creators whose interval is not up yet, so it sends requests only for the rest. A
+creator counts as due 5 minutes before the interval is up, because a scheduler does not start two
+runs exactly an interval apart. A check costs at least 1 request per creator, also when nothing new
+was posted.
+
+A run stops at `--max-requests`, 100 by default, and the next run carries on with the creators left.
+Set it to at least the number of creators due in one run, times the pages a check reads, plus 12.
+The log goes in `output/` because it lists handles, and `output/` is gitignored.
+
+## Step 4: store each post once and update its numbers for a week
+
+A check reads a feed from the top. `storePage()` gives a post it has not seen a new record, and
+writes the numbers of a post it has seen over the stored ones. A number, a caption or tags the feed
+no longer returns keep their stored value; an empty caption or tag list counts as not returned.
+
+The check stops at the first page that ends on a post already stored and older than `--update-days`.
+
+So a post's likes, comments and views are read again on every check for its first 7 days, and after
+that only while it is still on a page the check reads. Set `--update-days 0` to read numbers only
+on the pages that hold new posts.
+
+`sample-output/posts.jsonl` is the example's posts file after the rewrite a run starts with (see
+Results above): 13 posts, one line each.
+
+## Step 5: find campaign posts in each creator's own feed
+
+`npm run find -- "#examplebrand" @examplebrand "sourdough tin"` sends nothing. It reads
+`output/posts.jsonl` and lists the posts that match at least one term, newest first, and writes them
+to `output/campaign-posts.jsonl` with a `matched` field. Put a hashtag in quotes: a shell reads a
+bare `#` as the start of a comment.
+
+| Term | Matches |
+| --- | --- |
+| `"#examplebrand"` | The hashtag in the caption, as a whole tag: not `#examplebrandsale` |
+| `@examplebrand` | The mention in the caption, as a whole handle, or the account tagged on an Instagram post |
+| `"sourdough tin"` | The words anywhere in the caption |
+
+Upper and lower case are the same. On YouTube the caption is the video's title, the one text field
+the tool reads from the list. A post that two listed creators share is listed once under each. `termOf()` in [`src/campaign.ts`](./src/campaign.ts) holds the three rules.
+
+## Step 6: work out the monthly cost from list size and check rate
+
+`npm run estimate -- creators.csv` makes no API call. For the example list it prints:
+
+```
+creators.example.csv: 6 rows, 4 creators to track: 2 instagram, 1 tiktok, 1 youtube (1 duplicate, 1 not usable)
+  not used: line 7 "facebook, example_page, 24": platform must be instagram, tiktok or youtube
+Every page of a feed is 1 request.
+History pull, once: up to 10 pages per creator, so at most 40 requests.
+Checks, at the rate in check_every_hours, or every 24 hours where a row has none: 7 checks a day.
+At 1 page per check that is 7 requests a day, about 210 in a 30-day month.
+A check reads at least 1 page, also when nothing new was posted. It reads more when a creator posted more than a page since the last check, or has posts inside the update window past the first page.
+```
+
+The monthly number is creators, times checks a day, times pages per check, times 30. List size and
+check rate set it; how much the creators post only matters when one check needs a second page.
+
+## What it costs
+
+| Job | Requests |
+| --- | --- |
+| The example: history for 4 creators, then one check | 10 |
+| History for 1,000 creators, 10 pages each at most | 10,000 at most, once |
+| 1,000 creators checked every 24 hours, 1 page per check | 1,000 a day, about 30,000 a month |
+| 1,000 creators checked every 6 hours, 1 page per check | 4,000 a day, about 120,000 a month |
+
+Requests run one after another, and each is followed by a 0.6 second pause to space them out. What
+a request costs in money depends on your plan: see the
+[pricing page](https://www.modash.io/influencer-marketing-api/pricing).
+
+## What can go wrong
+
+- **A row the tool does not use.** A platform other than the three, a profile link or a name with spaces in `handle`, a YouTube channel id in place of the handle, or a `check_every_hours` that is not a number above 0. The row is listed and not sent.
+- **A handle the API does not find.** The creator is listed as failed on every run that asks for it, and each try is a request. Fix the handle or remove the row.
+- **A creator who changes handle.** On Instagram and TikTok the tool tracks by account id once it knows it, and tells you the new handle. Leave the row as it is: a row with a new handle is a new creator to the tool, with its history pulled again. This tool asks YouTube by the channel's handle, so a renamed channel fails until you update the row.
+- **An account id the API refuses.** The creator is listed as failed on every run. The tool does not go back to the handle by itself, because a handle can pass to another account. To start that creator again from its handle, delete its line in `output/creators.jsonl`.
+- **A handle that passes to another account during a history pull.** `pull-history` does not store the page, says so, and reads that creator again by its id on the next run.
+- **Feed order.** The tool assumes each feed is ordered newest first. The reference states that order for YouTube and does not state one for Instagram or TikTok.
+- **YouTube dates.** The tool does not use the list's `time` and `published_ago` strings as a post time, so `postedAt` is `null` and `--since` does not stop a YouTube pull. A stored video is read again only while it is on a page the check reads.
+- **YouTube numbers.** `likes` and `comments` are `null`. Shorts and live streams have their own endpoints, which this project does not call.
+- **The note `read 3 pages and the last one still held new or recent posts`.** The check reached `--max-pages` before it reached a stored post. Raise `--max-pages`, check that creator more often, or run `pull-history`. A creator checked for the first time with no history pulled reads up to `--max-pages` pages.
+- **HTTP 429, 500, 502, 503 or 504.** The tool waits 3, 6, then 9 seconds and tries again, four attempts in all. Each attempt counts against `--max-requests`, on top of the pages the run said it would read. If the last one fails, the creator is listed as failed.
+- **A timeout or a dropped connection.** A request waits up to 90 seconds. The tool cannot tell a request that failed from one that ran and lost its answer on the way back, so it does not send it again in that run. The creator is listed as failed, and the next run asks again.
+- **The last line says `of which N got no answer`.** The run ends with this after a timeout or a dropped connection. Check `billing.rawRequests` before you run again.
+- **The note `the feed came back with no posts`.** The API answered with an empty feed. `check` counts the creator as checked and asks again when next due. When the empty page is the whole feed, `pull-history` saves nothing for the creator and asks again on its next run.
+- **An entry the tool cannot read.** A feed entry that has no post id is skipped, and the creator's line says how many were. A number of an unexpected type, or a post time that is 0 or not in seconds, reads as missing: a stored post keeps its last value, and a new post gets `null`.
+- **A deleted post.** Its record stays in the file with its last numbers. The tool does not look for posts that have gone.
+- **A post from another account in a creator's feed.** Every post a feed returns is stored under the creator whose feed returned it. A post in two listed creators' feeds is stored twice, once under each.
+- **A campaign post `find` misses.** `find` reads captions, Instagram tags and YouTube titles. A post with no hashtag, mention or keyword in them is not found.
+- **A stored cursor the API refuses.** `pull-history` drops it, lists the creator as failed, and starts that creator from the newest post on the next run.
+- **A line the tool cannot read.** A line cut off by a crash, or edited by hand, stays in the file and is ignored. A post on it is stored again when a feed next returns it. A creator on it goes back to its last whole line, so the page read since then is read again. With no whole line, the creator starts over: history from the newest page, and checked as new.
+- **A run stopped partway.** Every answered page is already stored. Run the same command again. Each run starts with the full budget.
+- **A handle mock mode does not know.** Mock mode answers only for the invented creators, and lists any other handle as failed.
+
+## Files
+
+| Path | What it is |
+| --- | --- |
+| `src/track.ts` | The method: pull history, check who is due, store each page, learn each account's id |
+| `src/campaign.ts` | Matching a hashtag, a mention or a keyword against stored posts |
+| `src/estimate.ts` | The arithmetic: requests for the history pull and for a month of checks |
+| `src/creators.ts`, `src/csv.ts` | Reading the creator list from a CSV |
+| `src/store.ts` | The two output files: one line per key, safe to append to after a crash |
+| `src/modash/feeds.ts` | The three Modash calls the method makes, and their one post shape |
+| `src/modash/` | The HTTP layer: client with budget and retries, response schemas, errors, mock transport |
+| `src/run.ts`, `src/cli.ts` | The command line: arguments, checks, output |
+| `src/config.ts` | The environment variables: token, mock mode, request budget |
+| `fixtures/demo-feeds.json` | What `track-example` and mock mode answer from: invented creators and posts |
+| `creators.example.csv` | The invented list `track-example` uses, and the CSV format |
+| `sample-output/` | What `track-example` prints, and the files it writes |
+| `test/` | Offline tests: `npm test` |

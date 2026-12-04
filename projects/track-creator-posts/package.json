@@ -1,0 +1,32 @@
+{
+  "name": "modash-track-creator-posts",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Track every post from a creator list: pull each creator's older posts once, check for new posts on a schedule, keep one record per post with its numbers updated, and pick out campaign posts, with the Modash RAW API.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "npm run track-example",
+    "track-example": "tsx src/cli.ts track-example",
+    "estimate": "tsx src/cli.ts estimate",
+    "pull-history": "tsx src/cli.ts pull-history",
+    "check": "tsx src/cli.ts check",
+    "find": "tsx src/cli.ts find",
+    "typecheck": "tsgo --noEmit",
+    "test": "node --import tsx --test test/*.test.ts",
+    "build": "npm run typecheck"
+  },
+  "dependencies": {
+    "dotenv": "^17.2.3",
+    "lodash-es": "^4.18.1",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@types/lodash-es": "^4.17.12",
+    "@types/node": "^22.19.1",
+    "@typescript/native-preview": "^7.0.0-dev.20260707.2",
+    "tsx": "^4.20.6"
+  }
+}

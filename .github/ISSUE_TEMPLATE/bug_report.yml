@@ -26,6 +26,7 @@ body:
         - find-creator-accounts-by-email
         - match-creator-across-platforms
         - mcp-server
+        - track-creator-posts
         - Repo-wide (README, CI, conventions)
     validations:
       required: true

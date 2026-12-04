@@ -1,0 +1,144 @@
+import type * as z from 'zod';
+
+import { MockDataMissingError, ModashApiError, NoAnswerError, RequestBudgetExceededError } from './errors.js';
+
+export interface ModashRequest {
+  path: string;
+  query: Record<string, string>;
+}
+
+export interface ModashResponse {
+  status: number;
+  body: unknown;
+}
+
+export type Transport = (request: ModashRequest) => Promise<ModashResponse>;
+
+const BASE_URL = 'https://api.modash.io/v1';
+
+/** The URL a run with a token sends the request to. */
+export function requestUrl({ path, query }: ModashRequest): URL {
+  const url = new URL(`${BASE_URL}/${path}`);
+  url.search = new URLSearchParams(query).toString();
+  return url;
+}
+
+export function liveTransport(token: string): Transport {
+  return async (request) => {
+    let status: number;
+    let text: string;
+    try {
+      const response = await fetch(requestUrl(request), {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(90_000),
+      });
+      status = response.status;
+      text = await response.text();
+    } catch (error) {
+      throw new NoAnswerError(request.path, error);
+    }
+    try {
+      return { status, body: JSON.parse(text) };
+    } catch {
+      // A gateway or proxy page. It is not an answer, so `call` reports it as an error.
+      return { status, body: { error: true, code: 'not_json', message: text.slice(0, 300) } };
+    }
+  };
+}
+
+interface ClientOptions {
+  /** The most requests this client may send. */
+  budget: number;
+  /** Pause after each call, to space calls out. */
+  pauseMs?: number;
+  /** First retry wait; later retries wait 2x, 3x this. */
+  retryDelayMs?: number;
+  /** Told about each request as it is sent. */
+  onRequest?: (request: ModashRequest) => void;
+}
+
+/** The most times one request is sent: once, then again after each 429 or server error. */
+export const ATTEMPTS = 4;
+const RETRY_STATUSES = new Set([429, 500, 502, 503, 504]);
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * The RAW API is metered in requests, so the budget counts every request this client sends: a retry is one more
+ * request, and so is a request that fails. A 429 or a server error is sent again. A request that got no answer is
+ * never sent again in the same run, since it may have run.
+ */
+export class ModashClient {
+  /** Requests sent, each one counted against the budget. */
+  sent = 0;
+  /** The requests in `sent` that got no answer. They may or may not count against the account's allowance. */
+  unanswered = 0;
+  /** The most requests this client may send. */
+  readonly budget: number;
+  readonly #pauseMs: number;
+  readonly #retryDelayMs: number;
+  readonly #onRequest: ClientOptions['onRequest'];
+
+  constructor(
+    private readonly transport: Transport,
+    options: ClientOptions,
+  ) {
+    this.budget = options.budget;
+    this.#pauseMs = options.pauseMs ?? 600;
+    this.#retryDelayMs = options.retryDelayMs ?? 3_000;
+    this.#onRequest = options.onRequest;
+  }
+
+  /** Requests this client may still send. */
+  get left(): number {
+    return this.budget - this.sent;
+  }
+
+  async call<T>(request: ModashRequest, schema: z.ZodType<T>): Promise<T> {
+    const response = await this.#send(request);
+    const body = response.body as { error?: unknown; code?: unknown; message?: unknown } | null;
+    if (response.status >= 400 || typeof body !== 'object' || body === null || body.error === true) {
+      const code = typeof body?.code === 'string' ? body.code : undefined;
+      const message = Array.isArray(body?.message) ? body.message.join('; ') : String(body?.message ?? '');
+      throw new ModashApiError(request.path, response.status, code, message);
+    }
+    const parsed = schema.safeParse(body);
+    if (!parsed.success) {
+      const issues = parsed.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ');
+      throw new ModashApiError(request.path, response.status, 'unexpected_response', issues);
+    }
+    return parsed.data;
+  }
+
+  /** Sends the request, and again after a 429 or a server error. A transport that throws got no answer, and that is not retried. */
+  async #send(request: ModashRequest): Promise<ModashResponse> {
+    for (let attempt = 1; ; attempt += 1) {
+      const response = await this.#sendOnce(request);
+      if (!RETRY_STATUSES.has(response.status) || attempt === ATTEMPTS) {
+        return response;
+      }
+      await sleep(this.#retryDelayMs * attempt);
+    }
+  }
+
+  async #sendOnce(request: ModashRequest): Promise<ModashResponse> {
+    if (this.left < 1) {
+      throw new RequestBudgetExceededError(this.budget);
+    }
+    this.sent += 1;
+    this.#onRequest?.(request);
+    try {
+      return await this.transport(request);
+    } catch (error) {
+      if (error instanceof MockDataMissingError) {
+        throw error;
+      }
+      // Whatever a transport throws, the request went out and no answer came back.
+      this.unanswered += 1;
+      throw error instanceof NoAnswerError ? error : new NoAnswerError(request.path, error);
+    } finally {
+      if (this.#pauseMs > 0) {
+        await sleep(this.#pauseMs);
+      }
+    }
+  }
+}
