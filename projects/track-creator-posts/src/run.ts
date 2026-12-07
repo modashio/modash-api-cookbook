@@ -279,7 +279,7 @@ function checkStep({ maxPages, everyHours, updateDays, all }: Pick<Settings, 'ma
     const todo = dueCreators(tracker, creators, options).length;
     const most = count(todo * maxPages * REQUESTS_PER_PAGE, 'request');
     const range = maxPages === 1 ? `1 page each: ${most}` : `1 to ${number(maxPages)} pages each: ${number(todo * REQUESTS_PER_PAGE)} to ${most}`;
-    print(`${count(todo, 'creator')} due, ${range}. ${RETRIES_NOTE}${budgetNote(tracker)}`);
+    print(todo === 0 ? '0 creators due: no requests to send.' : `${count(todo, 'creator')} due, ${range}. ${RETRIES_NOTE}${budgetNote(tracker)}`);
     const outcome = await checkCreators(tracker, creators, options);
     print(outcomeSummary(outcome, 'Checked', 'not due yet'));
     return outcome;
