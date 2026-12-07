@@ -29,7 +29,7 @@ function scripted(answers: (ModashResponse | Error)[]): { transport: Transport; 
   };
 }
 
-const client = (transport: Transport, budget = 10) => new ModashClient(transport, { budget, pauseMs: 0, retryDelayMs: 0 });
+const client = (transport: Transport, budget = 10) => new ModashClient(transport, { budget, spacingMs: 0, retryDelayMs: 0 });
 const ok: ModashResponse = { status: 200, body: { items: [] } };
 const status = (code: number): ModashResponse => ({ status: code, body: { error: true, code: 'example_code', message: 'example message' } });
 
@@ -118,9 +118,23 @@ describe('retries', () => {
   it('waits as long as Retry-After asks, and 3, 6, 9 seconds without it', async () => {
     const waits: number[] = [];
     const script = scripted([{ ...status(429), retryAfterMs: 1_000 }, status(503), status(429), ok]);
-    const c = new ModashClient(script.transport, { budget: 10, pauseMs: 0, sleep: async (ms) => void waits.push(ms) });
+    const c = new ModashClient(script.transport, { budget: 10, spacingMs: 0, sleep: async (ms) => void waits.push(ms) });
     await c.call(REQUEST, anything);
     assert.deepEqual(waits, [1_000, 6_000, 9_000]);
+  });
+
+  it('starts each request at least the spacing after the one before', async () => {
+    const waits: number[] = [];
+    const took = [300, 1_500];
+    let clock = 0;
+    const transport: Transport = async () => {
+      clock += took.shift()!;
+      return ok;
+    };
+    const c = new ModashClient(transport, { budget: 10, spacingMs: 1_100, now: () => clock, sleep: async (ms) => void waits.push(ms) });
+    await c.call(REQUEST, anything);
+    await c.call(REQUEST, anything);
+    assert.deepEqual(waits, [800]);
   });
 
   it('does not send a refused request again', async () => {
@@ -209,7 +223,7 @@ describe('reading a feed page', () => {
 });
 
 describe('requestCount', () => {
-  const clientAnswering = (answer: Transport) => new ModashClient(answer, { budget: 1, pauseMs: 0 });
+  const clientAnswering = (answer: Transport) => new ModashClient(answer, { budget: 1, spacingMs: 0 });
 
   it('reads billing.rawRequests from GET /user/info, outside the request budget', async () => {
     const paths: string[] = [];

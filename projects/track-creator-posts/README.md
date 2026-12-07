@@ -320,8 +320,9 @@ check rate set it; how much the creators post only matters when one check needs 
 | 1,000 creators checked every 24 hours, 1 page per check | 1,000 a day, about 30,000 a month |
 | 1,000 creators checked every 6 hours, 1 page per check | 4,000 a day, about 120,000 a month |
 
-Requests run one after another, and each is followed by a 0.6 second pause to space them out. What
-a request costs in money depends on your plan: see the
+Requests run one after another, and each starts at least 1.1 seconds after the one before, to stay
+under a limit of 1 request a second. `GET /v1/user/info` returns your rate limits. What a request
+costs in money depends on your plan: see the
 [pricing page](https://www.modash.io/influencer-marketing-api/pricing).
 
 ## What can go wrong

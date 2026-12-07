@@ -67,12 +67,14 @@ export function liveTransport(token: string): Transport {
 interface ClientOptions {
   /** The most requests this client may send. */
   budget: number;
-  /** Pause after each call, to space calls out. */
-  pauseMs?: number;
+  /** The least time from the start of one request to the start of the next, to stay under a 1 request a second limit. */
+  spacingMs?: number;
   /** First retry wait when the answer gives no `Retry-After`; later retries wait 2x, 3x this. */
   retryDelayMs?: number;
   /** Waits this long. Tests pass their own to see the waits. */
   sleep?: (ms: number) => Promise<void>;
+  /** The time in milliseconds. Tests pass their own to set how long a request took. */
+  now?: () => number;
   /** Told about each request as it is sent. */
   onRequest?: (request: ModashRequest) => void;
 }
@@ -94,9 +96,10 @@ export class ModashClient {
   unanswered = 0;
   /** The most requests this client may send. */
   readonly budget: number;
-  readonly #pauseMs: number;
+  readonly #spacingMs: number;
   readonly #retryDelayMs: number;
   readonly #sleep: (ms: number) => Promise<void>;
+  readonly #now: () => number;
   readonly #onRequest: ClientOptions['onRequest'];
 
   constructor(
@@ -104,9 +107,10 @@ export class ModashClient {
     options: ClientOptions,
   ) {
     this.budget = options.budget;
-    this.#pauseMs = options.pauseMs ?? 600;
+    this.#spacingMs = options.spacingMs ?? 1_100;
     this.#retryDelayMs = options.retryDelayMs ?? 3_000;
     this.#sleep = options.sleep ?? sleep;
+    this.#now = options.now ?? Date.now;
     this.#onRequest = options.onRequest;
   }
 
@@ -165,6 +169,7 @@ export class ModashClient {
     }
     this.sent += 1;
     this.#onRequest?.(request);
+    const startedAt = this.#now();
     try {
       return await this.transport(request);
     } catch (error) {
@@ -175,8 +180,9 @@ export class ModashClient {
       this.unanswered += 1;
       throw error instanceof NoAnswerError ? error : new NoAnswerError(request.path, error);
     } finally {
-      if (this.#pauseMs > 0) {
-        await this.#sleep(this.#pauseMs);
+      const wait = this.#spacingMs - (this.#now() - startedAt);
+      if (wait > 0) {
+        await this.#sleep(wait);
       }
     }
   }

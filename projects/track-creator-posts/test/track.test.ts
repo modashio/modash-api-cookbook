@@ -476,7 +476,7 @@ describe('failures during a run', () => {
   });
 
   it('does not mark a creator checked when the answer is not a feed page', async () => {
-    const client = new ModashClient(async () => ({ status: 200, body: {} }), { budget: 10, pauseMs: 0 });
+    const client = new ModashClient(async () => ({ status: 200, body: {} }), { budget: 10, spacingMs: 0 });
     const tracker = trackerFor(modashFeeds(client));
     const outcome = await checkCreators(tracker, [BAKER], CHECK);
     assert.match(outcome.errors[0]?.message ?? '', /unexpected_response/);

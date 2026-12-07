@@ -205,7 +205,7 @@ async function runTracking(input: Input, source: Exclude<Source, { kind: 'none' 
   const files = filesIn(cwd, mock);
   const stores = openStores(files, mock ? 'fresh' : 'resume');
   const client = mock
-    ? new ModashClient(mockTransport(source.fixtures, () => now), { pauseMs: 0, budget: settings.budget })
+    ? new ModashClient(mockTransport(source.fixtures, () => now), { spacingMs: 0, budget: settings.budget })
     : new ModashClient(liveTransport(source.apiToken), { budget: settings.budget });
   const shown = relative(cwd, files.posts);
   const rerun =
@@ -294,7 +294,7 @@ async function runExample({ list, settings }: Input, fixtures: Fixtures, cwd: st
   const stores = openStores(files, 'fresh');
   const clock = { now: new Date(fixtures.example.historyPulledAt) };
   const client = new ModashClient(mockTransport(fixtures, () => clock.now), {
-    pauseMs: 0,
+    spacingMs: 0,
     budget: EXAMPLE_BUDGET,
     onRequest: (request) => print(requestLine(request)),
   });
