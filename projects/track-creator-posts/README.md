@@ -21,7 +21,8 @@ npm run track-example
 `track-example` needs no token and sends nothing. It runs the whole method on the invented list in
 `creators.example.csv`, answered from invented creators (`fixtures/demo-feeds.json`) in the shape
 the API returns. It pulls history, checks again as if two days had passed, then searches what it
-stored. Each `call` line is a request a run with a token makes. It prints:
+stored. Each `call` line is a request a run with a token makes. It reads no environment variable,
+and runs on a fixed budget of 100 requests. It prints:
 
 ```
 track-example: mock mode. The creators and posts are invented, no token is read and nothing is sent.
@@ -116,7 +117,7 @@ schedule and numbers read again show only in `track-example`, or with a token.
 - **What is sent.** Each handle is trimmed and put in lower case; a leading `@` in the file is optional. Blank rows are skipped. A creator listed twice is tracked once, at the first row's `check_every_hours`. A row the tool cannot use stops the whole run before anything is sent: up to 20 such rows are listed with their line number and what to fix. Fix or remove them, then run the command again.
 - **Budget.** Every request the tool sends counts against `--max-requests`, a retry included. Before it starts, the run prints the most requests it can send. It stops before the request that would go over. `check` starts a creator only when the budget left covers `--max-pages` pages sent four times each, so the budget never cuts a check off partway, which would mean paying for its pages again. For the default 3 pages, `--max-requests` must be 12 or more.
 - **Results** go to `output/posts.jsonl`, one record per post, and `output/creators.jsonl`, one record per creator with what the tool remembers about it. During a run the tool adds a line each time it reads a post or a creator; the next `pull-history` or `check` starts by rewriting both files to the latest line each. `find` only reads them.
-- **Mock files.** Every mock run writes `output/mock-posts.jsonl` and `output/mock-creators.jsonl` and starts them over each time.
+- **Mock files.** Every mock run writes `output/mock-posts.jsonl` and `output/mock-creators.jsonl` and starts them over each time. Its last line says how many requests a run with a token sends for the same work, also when it stops early.
 - **Resume.** Run the same command again. `pull-history` carries on from the page where it stopped, and `check` skips the creators it already checked in this interval.
 - **Ctrl-C.** `pull-history` lets the request in progress finish, retries included, and stores its page. `check` finishes the creator in progress, so no page is read twice. Then the run stops and prints what it sent. Press Ctrl-C again, a second or more later, to stop at once.
 - **One run at a time.** `pull-history`, `check` and `track-example` hold `output/run.lock` for the whole run, or `output/mock-run.lock` in mock mode, so two runs never write the same files. The file holds the run's process id and start time, and is removed when the run ends, also after an error or Ctrl-C. A second run while the first is going stops with exit 2 and names the file. If the run named in the file is no longer alive, the next run takes the lock over and says so.

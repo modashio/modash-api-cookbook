@@ -81,6 +81,8 @@ const EXAMPLE_FILE = fileURLToPath(new URL('../creators.example.csv', import.met
 const EXAMPLE_NAME = 'creators.example.csv';
 const EXAMPLE_TERMS = ['#examplebrand', '@examplebrand'];
 const EXAMPLE_HISTORY_PAGES = 2;
+/** Fixed, so the example runs the same whatever MODASH_REQUEST_BUDGET says. */
+const EXAMPLE_BUDGET = 100;
 
 export class UsageError extends Error {}
 
@@ -203,7 +205,7 @@ async function runTracking(input: Input, source: Exclude<Source, { kind: 'none' 
       : 'Run the same command again to check the creators this run did not finish.';
   const ending = () =>
     mock
-      ? `Mock mode: nothing was sent. A mock run starts over each time, so a rerun does not carry on from ${shown}.`
+      ? `Mock mode: nothing was sent. A run with a token sends ${count(client.sent, 'request')} up to this point. A mock run starts over each time, so a rerun does not carry on from ${shown}.`
       : `${requestsLine(client)} Every page answered so far is in ${shown}. ${rerun}`;
 
   const step = command === 'pull-history' ? historyStep(settings) : checkStep(settings);
@@ -273,7 +275,7 @@ async function runExample({ list, settings }: Input, fixtures: Fixtures, cwd: st
   const clock = { now: new Date(fixtures.example.historyPulledAt) };
   const client = new ModashClient(mockTransport(fixtures, () => clock.now), {
     pauseMs: 0,
-    budget: settings.budget,
+    budget: EXAMPLE_BUDGET,
     onRequest: (request) => print(requestLine(request)),
   });
   const tracker = (): Tracker => ({ ...stores, feeds: modashFeeds(client), now: clock.now, requests: client, onCreator: (report) => print(reportLines(report)) });
@@ -281,18 +283,30 @@ async function runExample({ list, settings }: Input, fixtures: Fixtures, cwd: st
   print('track-example: mock mode. The creators and posts are invented, no token is read and nothing is sent.');
   print(listSummary(EXAMPLE_NAME, list));
 
+  const ending = () => `This was mock mode: nothing was sent. A run with a token sends ${count(client.sent, 'request')} for this, one per "call" line.`;
+
   print(`\n$ npm run pull-history -- ${EXAMPLE_NAME} --max-pages ${EXAMPLE_HISTORY_PAGES}        (as if run on ${minute(clock.now)})`);
-  await historyStep({ maxPages: EXAMPLE_HISTORY_PAGES, since: undefined })(tracker(), list.creators, print);
+  const history = await historyStep({ maxPages: EXAMPLE_HISTORY_PAGES, since: undefined })(tracker(), list.creators, print);
+  if (history.stoppedBy) {
+    print(stopReason(history));
+    print(ending());
+    return 1;
+  }
 
   clock.now = new Date(fixtures.example.checkedAt);
   print(`\n$ npm run check -- ${EXAMPLE_NAME}        (as if run on ${minute(clock.now)})`);
-  await checkStep(settings)(tracker(), list.creators, print);
+  const check = await checkStep(settings)(tracker(), list.creators, print);
+  if (check.stoppedBy) {
+    print(stopReason(check));
+    print(ending());
+    return 1;
+  }
 
   print(`\n$ npm run find -- ${EXAMPLE_TERMS.map((term) => (term.startsWith('#') ? `"${term}"` : term)).join(' ')}`);
   printCampaignPosts(stores.posts.all(), compact(EXAMPLE_TERMS.map(termOf)), files.campaign, cwd, print);
 
-  print(`\nThis was mock mode: nothing was sent. A run with a token sends ${count(client.sent, 'request')} for this, one per "call" line.`);
-  return 0;
+  print(`\n${ending()}`);
+  return history.errors.length + check.errors.length > 0 ? 1 : 0;
 }
 
 function runFind(terms: Term[], { mockFiles }: Extract<Source, { kind: 'none' }>, cwd: string, print: Print): number {
@@ -367,7 +381,8 @@ function parseInput(argv: string[], env: NodeJS.ProcessEnv, cwd: string): Input 
     return 'help';
   }
   const problems: string[] = [];
-  const config = readConfig(env, problems);
+  // track-example reads no token and runs on its own budget, so the environment does not change it.
+  const config = args.command === 'track-example' ? DEFAULT_CONFIG : readConfig(env, problems);
   const source = sourceFor(args, config, problems);
   const checked = checkCommand(args, config, source, cwd, problems);
   if (problems.length > 0 || source === undefined) {

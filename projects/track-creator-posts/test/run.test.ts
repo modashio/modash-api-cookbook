@@ -51,9 +51,12 @@ describe('track-example', () => {
     assert.equal(readFileSync(join(cwd, 'output', 'mock-posts.jsonl'), 'utf8'), SAMPLE('posts.jsonl'));
   });
 
-  it('is the same with a token set, and reads no token', async () => {
-    const { out } = await runIn(folder(), ['track-example'], { MODASH_API_TOKEN: 'not-a-real-token' });
-    assert.equal(`${out}\n`, SAMPLE('track-example.txt'));
+  it('is the same with a token or a request budget set, since it reads neither', async () => {
+    for (const env of [{ MODASH_API_TOKEN: 'not-a-real-token' }, { MODASH_REQUEST_BUDGET: '1' }, { MODASH_REQUEST_BUDGET: 'lots', MODASH_API_TOKEN: 'a b' }]) {
+      const { code, out } = await runIn(folder(), ['track-example'], env);
+      assert.equal(code, 0);
+      assert.equal(`${out}\n`, SAMPLE('track-example.txt'));
+    }
   });
 
   it('shows one call line per request', async () => {
@@ -176,6 +179,7 @@ describe('the budget', () => {
     assert.equal(code, 1);
     assert.match(out, /instagram  @example_baker +2 pages   6 new, 0 read again/);
     assert.match(out, /Stopped: this run's budget of 2 requests does not cover the next request/);
+    assert.match(out.split('\n').at(-1)!, /^Mock mode: nothing was sent\. A run with a token sends 2 requests up to this point\./);
     assert.equal(readFileSync(join(cwd, 'output', 'mock-posts.jsonl'), 'utf8').trim().split('\n').length, 6);
   });
 
