@@ -8,7 +8,7 @@ import * as z from 'zod';
 
 import { type CampaignPost, campaignPosts, type Term, termOf } from './campaign.js';
 import { type Config, loadConfig, requestBudgetSchema } from './config.js';
-import { type Creator, creatorKey, type CreatorList, creatorList, RATE_COLUMN, REQUIRED_COLUMNS } from './creators.js';
+import { type BadRow, type Creator, creatorKey, type CreatorList, creatorList, RATE_COLUMN, REQUIRED_COLUMNS } from './creators.js';
 import { readRows } from './csv.js';
 import { estimate } from './estimate.js';
 import { liveTransport, ModashClient, type ModashRequest, requestUrl } from './modash/client.js';
@@ -461,7 +461,7 @@ function checkCommand({ command, values: args, options }: Args, config: Config, 
   return { ...(command === 'find' ? readTerms(args, problems) : readList(command, args, cwd, problems)), settings };
 }
 
-const NO_CREATORS: CreatorList = { creators: [], rowCount: 0, duplicateCount: 0, unusable: [] };
+const NO_CREATORS: CreatorList = { creators: [], rowCount: 0, duplicateCount: 0 };
 
 type Positionals = Pick<Input, 'file' | 'list' | 'terms'> & { showUsage: boolean };
 
@@ -491,8 +491,9 @@ function readList(command: Command, args: string[], cwd: string, problems: strin
   }
   try {
     const list = creatorList(readRows(example ? EXAMPLE_FILE : resolve(cwd, file), REQUIRED_COLUMNS, file));
-    if (list.creators.length === 0) {
-      problems.push(`${file} has no row the tool can use.\n${unusableLines(list).join('\n')}`);
+    if ('badRows' in list) {
+      problems.push(badRowsProblem(file, list.badRows));
+      return { file, list: NO_CREATORS, terms: [], showUsage: false };
     }
     return { file, list, terms: [], showUsage: false };
   } catch (error) {
@@ -505,20 +506,24 @@ const number = (n: number) => n.toLocaleString('en-US');
 const count = (n: number, noun: string) => `${number(n)} ${noun}${n === 1 ? '' : 's'}`;
 const minute = (date: Date) => `${date.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 
-const UNUSABLE_SHOWN = 5;
+const BAD_ROWS_SHOWN = 20;
 
-function unusableLines({ unusable }: CreatorList): string[] {
-  const lines = unusable.slice(0, UNUSABLE_SHOWN).map(({ line, value, reason }) => `  not used: line ${line} ${JSON.stringify(value)}: ${reason}`);
-  return unusable.length > UNUSABLE_SHOWN ? [...lines, `  not used: and ${number(unusable.length - UNUSABLE_SHOWN)} more`] : lines;
+/** A row the tool cannot use blocks the whole run, so the user fixes the file once, before anything is sent. */
+function badRowsProblem(file: string, badRows: BadRow[]): string {
+  const listed = badRows.slice(0, BAD_ROWS_SHOWN).map(({ line, value, reason }) => `    line ${line} ${JSON.stringify(value)}: ${reason}`);
+  if (badRows.length > BAD_ROWS_SHOWN) {
+    listed.push(`    and ${number(badRows.length - BAD_ROWS_SHOWN)} more`);
+  }
+  const rows = badRows.length === 1 ? '1 row' : `${number(badRows.length)} rows`;
+  return `${file} has ${rows} the tool cannot use:\n${listed.join('\n')}\n    Fix or remove these lines, then run the same command again.`;
 }
 
-function listSummary(file: string, list: CreatorList): string {
-  const { creators, rowCount, duplicateCount, unusable } = list;
-  const left = compact([duplicateCount > 0 && count(duplicateCount, 'duplicate'), unusable.length > 0 && `${number(unusable.length)} not usable`]);
+function listSummary(file: string, { creators, rowCount, duplicateCount }: CreatorList): string {
   const perPlatform = Object.entries(countBy(creators, 'platform'))
     .map(([platform, n]) => `${number(n)} ${platform}`)
     .join(', ');
-  return [`${file}: ${count(rowCount, 'row')}, ${count(creators.length, 'creator')} to track: ${perPlatform}${left.length > 0 ? ` (${left.join(', ')})` : ''}`, ...unusableLines(list)].join('\n');
+  const duplicates = duplicateCount > 0 ? ` (${count(duplicateCount, 'duplicate')})` : '';
+  return `${file}: ${count(rowCount, 'row')}, ${count(creators.length, 'creator')} to track: ${perPlatform}${duplicates}`;
 }
 
 function estimateSummary(creators: Creator[], { maxPages = HISTORY_MAX_PAGES, everyHours, pagesPerCheck }: Settings): string {

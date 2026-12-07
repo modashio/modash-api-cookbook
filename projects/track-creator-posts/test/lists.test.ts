@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
 import { campaignPosts, termOf } from '../src/campaign.js';
-import { creatorList, REQUIRED_COLUMNS } from '../src/creators.js';
+import { type BadRow, type CreatorList, creatorList, REQUIRED_COLUMNS } from '../src/creators.js';
 import { parseCsv, readRows } from '../src/csv.js';
 import { estimate } from '../src/estimate.js';
 import { openStore } from '../src/store.js';
@@ -13,10 +13,22 @@ import type { Post } from '../src/track.js';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'track-creator-posts-'));
 
-function listFrom(text: string) {
+function read(text: string) {
   const file = join(tmp(), 'creators.csv');
   writeFileSync(file, text);
   return creatorList(readRows(file, REQUIRED_COLUMNS, 'creators.csv'));
+}
+
+function listFrom(text: string): CreatorList {
+  const list = read(text);
+  assert.ok(!('badRows' in list), JSON.stringify(list));
+  return list;
+}
+
+function badRowsIn(text: string): BadRow[] {
+  const list = read(text);
+  assert.ok('badRows' in list, 'the list was read');
+  return list.badRows;
 }
 
 describe('reading the creator list', () => {
@@ -29,19 +41,18 @@ describe('reading the creator list', () => {
     assert.equal(list.duplicateCount, 1);
   });
 
-  it('lists a row it cannot use with its line and reason', () => {
-    const list = listFrom('platform,handle,check_every_hours\nfacebook,example_page,\ninstagram,https://www.instagram.com/example_baker/,\ninstagram,,\ntiktok,example_runner,often\ntiktok,example_runner,0\n');
-    assert.equal(list.creators.length, 0);
-    assert.deepEqual(list.unusable.map((row) => row.line), [2, 3, 4, 5, 6]);
-    assert.match(list.unusable[0]!.reason, /platform must be instagram, tiktok or youtube/);
-    assert.match(list.unusable[1]!.reason, /not a link/);
-    assert.match(list.unusable[3]!.reason, /check_every_hours must be a number above 0/);
+  it('returns every row it cannot use with its line and reason, and no creators', () => {
+    const bad = badRowsIn('platform,handle,check_every_hours\nfacebook,example_page,\ninstagram,https://www.instagram.com/example_baker/,\ninstagram,,\ntiktok,example_runner,often\ntiktok,example_runner,0\ninstagram,example_baker,\n');
+    assert.deepEqual(bad.map((row) => row.line), [2, 3, 4, 5, 6]);
+    assert.match(bad[0]!.reason, /platform must be instagram, tiktok or youtube/);
+    assert.match(bad[1]!.reason, /not a link/);
+    assert.match(bad[3]!.reason, /check_every_hours must be a number above 0/);
   });
 
   it('refuses a YouTube channel id in place of a handle', () => {
-    const list = listFrom('platform,handle\nyoutube,UC1234567890123456789012\nyoutube,example_techreviews\n');
-    assert.deepEqual(list.creators.map((c) => c.handle), ['example_techreviews']);
-    assert.match(list.unusable[0]!.reason, /not its channel id/);
+    const bad = badRowsIn('platform,handle\nyoutube,UC1234567890123456789012\nyoutube,example_techreviews\n');
+    assert.deepEqual(bad.map((row) => row.line), [2]);
+    assert.match(bad[0]!.reason, /not its channel id/);
   });
 
   it('uses the first row\'s rate for a creator listed twice', () => {

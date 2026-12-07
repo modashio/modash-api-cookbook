@@ -25,8 +25,7 @@ stored. Each `call` line is a request a run with a token makes. It prints:
 
 ```
 track-example: mock mode. The creators and posts are invented, no token is read and nothing is sent.
-creators.example.csv: 6 rows, 4 creators to track: 2 instagram, 1 tiktok, 1 youtube (1 duplicate, 1 not usable)
-  not used: line 7 "facebook, example_page, 24": platform must be instagram, tiktok or youtube
+creators.example.csv: 5 rows, 4 creators to track: 2 instagram, 1 tiktok, 1 youtube (1 duplicate)
 
 $ npm run pull-history -- creators.example.csv --max-pages 2        (as if run on 2026-01-10 09:00 UTC)
 History for 4 creators, up to 2 pages each: at most 8 requests. A request sent again after a 429 or a server error counts on top. This run may send 100.
@@ -114,7 +113,7 @@ schedule and numbers read again show only in `track-example`, or with a token.
 | `--mock` | `pull-history`, `check`, `find` | Answer from the invented creators, with no token and no network. For `find`, read the mock run's posts file. On by default when no token is set. The only switch for mock mode: there is no environment variable for it. |
 
 - **Validation first.** Before anything is sent, the tool reads the whole file, every option and the environment variables. If one is wrong, the run does not start, and it lists the problems it found together.
-- **What is sent.** Each handle is trimmed and put in lower case; a leading `@` in the file is optional. Blank rows are skipped. A creator listed twice is tracked once, at the first row's `check_every_hours`. A row the tool cannot use is not sent; the first five are listed with their line number and the reason.
+- **What is sent.** Each handle is trimmed and put in lower case; a leading `@` in the file is optional. Blank rows are skipped. A creator listed twice is tracked once, at the first row's `check_every_hours`. A row the tool cannot use stops the whole run before anything is sent: up to 20 such rows are listed with their line number and what to fix. Fix or remove them, then run the command again.
 - **Budget.** Every request the tool sends counts against `--max-requests`, a retry included. Before it starts, the run prints the most requests it can send. It stops before the request that would go over. `check` starts a creator only when the budget left covers `--max-pages` pages sent four times each, so the budget never cuts a check off partway, which would mean paying for its pages again. For the default 3 pages, `--max-requests` must be 12 or more.
 - **Results** go to `output/posts.jsonl`, one record per post, and `output/creators.jsonl`, one record per creator with what the tool remembers about it. During a run the tool adds a line each time it reads a post or a creator; the next run starts by rewriting both files to the latest line each.
 - **Mock files.** Every mock run writes `output/mock-posts.jsonl` and `output/mock-creators.jsonl` and starts them over each time.
@@ -299,8 +298,7 @@ the tool reads from the list. A post that two listed creators share is listed on
 `npm run estimate -- creators.csv` makes no API call. For the example list it prints:
 
 ```
-creators.example.csv: 6 rows, 4 creators to track: 2 instagram, 1 tiktok, 1 youtube (1 duplicate, 1 not usable)
-  not used: line 7 "facebook, example_page, 24": platform must be instagram, tiktok or youtube
+creators.example.csv: 5 rows, 4 creators to track: 2 instagram, 1 tiktok, 1 youtube (1 duplicate)
 Every page of a feed is 1 request.
 History pull, once: up to 10 pages per creator, so at most 40 requests.
 Checks, at the rate in check_every_hours, or every 24 hours where a row has none: 7 checks a day.
@@ -326,7 +324,7 @@ a request costs in money depends on your plan: see the
 
 ## What can go wrong
 
-- **A row the tool does not use.** A platform other than the three, a profile link or a name with spaces in `handle`, a YouTube channel id in place of the handle, or a `check_every_hours` that is not a number above 0. The row is listed and not sent.
+- **A row the tool cannot use.** A platform other than the three, a profile link or a name with spaces in `handle`, a YouTube channel id in place of the handle, or a `check_every_hours` that is not a number above 0. The run does not start and lists each such row with its line number. Fix or remove those lines, then run the command again.
 - **A handle the API does not find.** The creator is listed as failed on every run that asks for it, and each try is a request. Fix the handle or remove the row.
 - **A creator who changes handle.** On Instagram and TikTok the tool tracks by account id once it knows it, and tells you the new handle. Leave the row as it is: a row with a new handle is a new creator to the tool, with its history pulled again. This tool asks YouTube by the channel's handle, so a renamed channel fails until you update the row.
 - **An account id the API refuses.** The creator is listed as failed on every run. The tool does not go back to the handle by itself, because a handle can pass to another account. To start that creator again from its handle, delete its line in `output/creators.jsonl`.

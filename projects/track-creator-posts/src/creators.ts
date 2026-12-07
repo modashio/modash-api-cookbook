@@ -14,7 +14,8 @@ export interface Creator {
   everyHours: number | undefined;
 }
 
-interface UnusableRow {
+/** A row the tool cannot use, with what to fix. */
+export interface BadRow {
   line: number;
   value: string;
   reason: string;
@@ -24,7 +25,6 @@ export interface CreatorList {
   creators: Creator[];
   rowCount: number;
   duplicateCount: number;
-  unusable: UnusableRow[];
 }
 
 export const creatorKey = ({ platform, handle }: Pick<Creator, 'platform' | 'handle'>): string => `${platform}:${handle}`;
@@ -35,15 +35,17 @@ export const creatorLabel = ({ platform, handle }: Pick<Creator, 'platform' | 'h
 const YOUTUBE_CHANNEL_ID = /^uc[\w-]{22}$/;
 const HANDLE = /^[\p{L}\p{N}._-]{1,100}$/u;
 
-/** The creators a file names, each once. A row the tool cannot use is listed with its reason, never dropped silently. */
-export function creatorList(rows: Row[]): CreatorList {
-  const read = rows.map((row) => creatorIn(row));
-  const [usable, unusable] = partition(read, (r): r is Creator => 'platform' in r);
-  const creators = uniqBy(usable, creatorKey);
-  return { creators, rowCount: rows.length, duplicateCount: usable.length - creators.length, unusable };
+/** The creators a file names, each once, or every row the tool cannot use: one bad row blocks the whole file. */
+export function creatorList(rows: Row[]): CreatorList | { badRows: BadRow[] } {
+  const [creators, badRows] = partition(rows.map(creatorIn), (r): r is Creator => 'platform' in r);
+  if (badRows.length > 0) {
+    return { badRows };
+  }
+  const unique = uniqBy(creators, creatorKey);
+  return { creators: unique, rowCount: rows.length, duplicateCount: creators.length - unique.length };
 }
 
-function creatorIn({ line, cells }: Row): Creator | UnusableRow {
+function creatorIn({ line, cells }: Row): Creator | BadRow {
   const platform = (cells.platform ?? '').trim().toLowerCase();
   const handle = (cells.handle ?? '').trim().replace(/^@/, '').toLowerCase();
   const rate = (cells[RATE_COLUMN] ?? '').trim();

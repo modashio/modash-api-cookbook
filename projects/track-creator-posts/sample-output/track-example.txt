@@ -1,6 +1,5 @@
 track-example: mock mode. The creators and posts are invented, no token is read and nothing is sent.
-creators.example.csv: 6 rows, 4 creators to track: 2 instagram, 1 tiktok, 1 youtube (1 duplicate, 1 not usable)
-  not used: line 7 "facebook, example_page, 24": platform must be instagram, tiktok or youtube
+creators.example.csv: 5 rows, 4 creators to track: 2 instagram, 1 tiktok, 1 youtube (1 duplicate)
 
 $ npm run pull-history -- creators.example.csv --max-pages 2        (as if run on 2026-01-10 09:00 UTC)
 History for 4 creators, up to 2 pages each: at most 8 requests. A request sent again after a 429 or a server error counts on top. This run may send 100.

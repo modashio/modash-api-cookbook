@@ -126,10 +126,22 @@ describe('checks before a run', () => {
   it('refuses a file to track-example', () => usage(folder(), ['track-example', 'creators.csv']));
   it('refuses a budget in the environment that is not a number', () => usage(folder(), ['check', 'creators.csv'], { MODASH_REQUEST_BUDGET: 'lots' }));
 
-  it('refuses a list with no usable row, and says why each row failed', async () => {
-    const message = await usageMessage(folder('platform,handle\nfacebook,example_page\n'), ['estimate', 'creators.csv']);
-    assert.match(message, /has no row the tool can use/);
-    assert.match(message, /line 2 .*platform must be instagram, tiktok or youtube/);
+  it('refuses the whole list when one row is bad, says how to fix it, and writes nothing', async () => {
+    const cwd = folder('platform,handle,check_every_hours\ninstagram,example_baker,\nfacebook,example_page,\ntiktok,example_runner,often\n');
+    const message = await usageMessage(cwd, ['check', 'creators.csv']);
+    assert.match(message, /^creators\.csv has 2 rows the tool cannot use:/);
+    assert.match(message, /line 3 "facebook, example_page, ": platform must be instagram, tiktok or youtube/);
+    assert.match(message, /line 4 "tiktok, example_runner, often": check_every_hours must be a number above 0/);
+    assert.match(message, /Fix or remove these lines, then run the same command again\.$/);
+    assert.throws(() => readFileSync(join(cwd, 'output', 'mock-posts.jsonl')));
+  });
+
+  it('lists at most 20 bad rows', async () => {
+    const rows = Array.from({ length: 25 }, (_, i) => `facebook,example_${i}\n`).join('');
+    const message = await usageMessage(folder(`platform,handle\n${rows}`), ['estimate', 'creators.csv']);
+    assert.match(message, /has 25 rows the tool cannot use/);
+    assert.equal(message.split('\n').filter((line) => line.startsWith('    line ')).length, 20);
+    assert.match(message, /and 5 more\n/);
   });
 
   it('prints the usage for -h', async () => {
