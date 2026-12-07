@@ -290,6 +290,22 @@ describe('checking for new posts', () => {
     assert.equal(calls.length, 2);
   });
 
+  it('reads on past an empty page that has a next cursor, as a history pull does', async () => {
+    const feed = [feedPost('p7', daysAgo(1)), ...old];
+    const { tracker, calls } = await withHistory((call, n) => (n === 1 ? { posts: [], nextCursor: '0' } : paged(feed, 3)({ ...call, cursor: undefined })));
+    const outcome = await checkCreators(tracker, [BAKER], CHECK);
+    assert.deepEqual(calls.map((c) => c.cursor), [undefined, '0']);
+    assert.equal(outcome.reports[0]!.newPosts, 1);
+  });
+
+  it('reads empty pages with a next cursor only up to --max-pages', async () => {
+    const { tracker, calls } = await withHistory((_call, n) => ({ posts: [], nextCursor: String(n) }));
+    const outcome = await checkCreators(tracker, [BAKER], CHECK);
+    assert.equal(calls.length, CHECK.maxPages);
+    assert.equal(state(tracker, BAKER).checkedAt, NOW.toISOString());
+    assert.match(outcome.reports[0]!.notes.join(' '), /Raise --max-pages/);
+  });
+
   it('with --update-days 0, stops at the first page that ends on a stored post', async () => {
     const recent = [feedPost('r3', daysAgo(1)), feedPost('r2', daysAgo(2)), feedPost('r1', daysAgo(3))];
     const { tracker, calls } = await withHistory(paged([...recent, ...old], 3), BAKER, [...recent, ...old]);

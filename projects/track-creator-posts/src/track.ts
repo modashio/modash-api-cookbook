@@ -250,7 +250,7 @@ async function checkCreator(tracker: Tracker, creator: Creator, state: CreatorSt
     const page = await tracker.feeds.readPage(creator.platform, account, cursor);
     const stored = storePage(tracker, creator, state, page, report);
     const feedEnded = page.nextCursor === null || page.nextCursor === cursor || repeats(page, seen);
-    if (feedEnded || !stored.lastIsFresh(updateDays)) {
+    if (feedEnded || stored.endsOnOldPost(updateDays)) {
       break;
     }
     if (report.pages === maxPages) {
@@ -279,8 +279,11 @@ function repeats(page: FeedPage, seen: Set<string>): boolean {
 interface StoredPage {
   /** The time of the newest post on the page, or null when none has a time. */
   newest: string | null;
-  /** Whether the page's last post is new to the store or still inside the update window. A stored post with no time is neither. */
-  lastIsFresh(updateDays: number): boolean;
+  /**
+   * Whether the page's last post was already stored and is older than the update window, or has no time. Everything
+   * past it is older still. An empty page says nothing about what comes after it, so it does not end on an old post.
+   */
+  endsOnOldPost(updateDays: number): boolean;
 }
 
 /** Stores a page: a new post gets a row, a stored post gets its numbers read again. Also learns the account's id and username from it. */
@@ -306,8 +309,8 @@ function storePage(tracker: Tracker, creator: Creator, state: CreatorState, page
   const lastWasStored = before.at(-1) !== undefined;
   return {
     newest: max(rows.map((row) => row.postedAt)) ?? null,
-    lastIsFresh: (updateDays) =>
-      last !== undefined && (!lastWasStored || (last.postedAt !== null && tracker.now.getTime() - Date.parse(last.postedAt) <= updateDays * DAY_MS)),
+    endsOnOldPost: (updateDays) =>
+      last !== undefined && lastWasStored && (last.postedAt === null || tracker.now.getTime() - Date.parse(last.postedAt) > updateDays * DAY_MS),
   };
 }
 

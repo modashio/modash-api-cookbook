@@ -269,7 +269,7 @@ A check reads a feed from the top. `storePage()` gives a post it has not seen a 
 writes the numbers of a post it has seen over the stored ones. A number, a caption or tags the feed
 no longer returns keep their stored value; an empty caption or tag list counts as not returned.
 
-The check stops at the first page that ends on a post already stored and older than `--update-days`.
+The check stops at the first page that ends on a post already stored and older than `--update-days`. An empty page that gives a next page does not stop it: the check reads on, up to `--max-pages`, as `pull-history` does.
 
 So a post's likes, comments and views are read again on every check for its first 7 days, and after
 that only while it is still on a page the check reads. Set `--update-days 0` to read numbers only
