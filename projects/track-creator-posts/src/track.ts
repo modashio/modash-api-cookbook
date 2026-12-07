@@ -76,7 +76,7 @@ export interface Tracker {
   /** The moment this run started. Every post and creator it touches is stamped with it. */
   now: Date;
   /** The run's request budget and what is left of it. */
-  requests?: { readonly budget: number; readonly left: number };
+  requests: { readonly budget: number; readonly left: number };
   /** Asked before each creator, and before each page of a history pull. True ends the run there, with every page answered so far stored. */
   shouldStop?: () => boolean;
   onCreator?: (report: CreatorReport) => void;
@@ -243,9 +243,12 @@ export const dueCreators = (tracker: Pick<Tracker, 'states' | 'now'>, creators: 
 function isDue(tracker: Pick<Tracker, 'states' | 'now'>, creator: Creator, everyHours: number): boolean {
   const { checkedAt } = stateOf(tracker, creator);
   const interval = (creator.everyHours ?? everyHours) * HOUR_MS;
-  const since = checkedAt === null ? Number.NaN : tracker.now.getTime() - Date.parse(checkedAt);
-  // Never checked, or checked at a time later than now (a clock that moved back): due.
-  return !(since >= 0) || since >= interval - DUE_TOLERANCE_MS;
+  if (checkedAt === null) {
+    return true;
+  }
+  const since = tracker.now.getTime() - Date.parse(checkedAt);
+  // A check at a time later than now means the clock moved back: due.
+  return since < 0 || since >= interval - DUE_TOLERANCE_MS;
 }
 
 async function checkCreator(tracker: Tracker, creator: Creator, state: CreatorState, report: CreatorReport, { maxPages, updateDays }: CheckOptions): Promise<'done'> {
@@ -256,15 +259,15 @@ async function checkCreator(tracker: Tracker, creator: Creator, state: CreatorSt
   for (;;) {
     const page = await tracker.feeds.readPage(creator.platform, account, cursor);
     const stored = storePage(tracker, creator, state, page, report);
-    const feedEnded = page.nextCursor === null || page.nextCursor === cursor || repeats(page, seen);
-    if (feedEnded || stored.endsOnOldPost(updateDays)) {
+    const next = page.nextCursor;
+    if (next === null || next === cursor || repeats(page, seen) || stored.endsOnOldPost(updateDays)) {
       break;
     }
     if (report.pages === maxPages) {
       report.notes.push(`read ${pagesText(maxPages)} and the last one still held new or recent posts, so older ones may be missing. Raise --max-pages, check more often, or run pull-history.`);
       break;
     }
-    cursor = page.nextCursor ?? undefined;
+    cursor = next;
   }
   if (report.newPosts + report.refreshed === 0) {
     report.notes.push(NO_POSTS_NOTE);
@@ -385,7 +388,7 @@ async function eachCreator(
     if (tracker.shouldStop?.()) {
       return { ...outcome, notReached: left, interrupted: true };
     }
-    if (tracker.requests !== undefined && tracker.requests.left < needs) {
+    if (tracker.requests.left < needs) {
       return { ...outcome, notReached: left, stoppedBy: new RequestBudgetExceededError(tracker.requests.budget, needs) };
     }
     const report: CreatorReport = { creator, pages: 0, newPosts: 0, refreshed: 0, notes: [] };

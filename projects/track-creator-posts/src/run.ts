@@ -276,7 +276,7 @@ function checkStep({ maxPages, everyHours, updateDays, all }: Pick<Settings, 'ma
   };
 }
 
-const budgetNote = ({ requests }: Tracker): string => (requests === undefined ? '' : ` This run may send ${number(requests.budget)}.`);
+const budgetNote = ({ requests }: Tracker): string => ` This run may send ${number(requests.budget)}.`;
 
 /** The whole method on the invented list at two fixed moments: a history pull, a check two days later, then a search of what was stored. */
 async function runExample({ list, settings }: Input, fixtures: Fixtures, cwd: string, print: Print): Promise<number> {

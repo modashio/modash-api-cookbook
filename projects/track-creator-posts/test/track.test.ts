@@ -72,8 +72,12 @@ function trackerFor(feeds: ModashFeeds, dir = mkdtempSync(join(tmpdir(), 'track-
     now,
     posts: openStore<Post>(join(dir, 'posts.jsonl'), { keyOf: postKey, rowIn: postIn, mode: 'resume' }),
     states: openStore<CreatorState>(join(dir, 'creators.jsonl'), { keyOf: creatorKey, rowIn: stateIn, mode: 'resume' }),
+    requests: NO_LIMIT,
   };
 }
+
+/** A budget no test reaches. The tests of the budget pass their own. */
+const NO_LIMIT = { budget: Number.MAX_SAFE_INTEGER, left: Number.MAX_SAFE_INTEGER };
 
 const CHECK: CheckOptions = { maxPages: 3, everyHours: 24, updateDays: 7, all: false };
 const ids = (tracker: Tracker) => tracker.posts.all().map((post) => post.postId);
