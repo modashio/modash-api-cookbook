@@ -181,10 +181,14 @@ npm run typecheck             # must pass, no token needed
 npm run build                 # must pass, no token needed
 ```
 
-Mock mode (`MODASH_MOCK=true`) is the default development path when you don't have a token.
-Use it for anything UI-related.
+Mock mode is the default development path when you don't have a token. Use it for anything
+UI-related. The server projects also take `MODASH_MOCK=true` to force it on. The command-line
+projects take only `--mock`, so one switch chooses the mode.
 
 ## Adding a new project
+
+Building a command-line project? Read the [command-line project playbook](./docs/cli-playbook.md)
+first.
 
 Open an issue with the [Suggest a project](./.github/ISSUE_TEMPLATE/project_request.yml)
 template first and agree scope. One workflow end to end beats a tour of every endpoint.
