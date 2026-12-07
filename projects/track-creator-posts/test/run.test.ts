@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -242,6 +243,48 @@ describe('the README', () => {
     const cwd = folder(example);
     const { out } = await runIn(cwd, ['estimate', 'creators.csv']);
     assert.ok(readme.includes(out.replaceAll('creators.csv', 'creators.example.csv')));
+  });
+});
+
+describe('the lock', () => {
+  const lockIn = (cwd: string, name: string) => join(cwd, 'output', name);
+  const holdLock = (cwd: string, name: string, pid: number) => {
+    mkdirSync(join(cwd, 'output'), { recursive: true });
+    writeFileSync(lockIn(cwd, name), JSON.stringify({ pid, startedAt: '2026-01-10T09:00:00.000Z' }));
+  };
+
+  it('refuses a second run while the first holds the lock, and says which file to delete', async () => {
+    const cwd = folder();
+    holdLock(cwd, 'mock-run.lock', process.pid);
+    const message = await usageMessage(cwd, ['check', 'creators.csv', '--mock']);
+    assert.match(message, new RegExp(`Another run \\(process ${process.pid}, started 2026-01-10T09:00:00\\.000Z\\) is using the output files`));
+    assert.match(message, /If no run is going, delete output\/mock-run\.lock and run the same command again\./);
+    assert.ok(existsSync(lockIn(cwd, 'mock-run.lock')));
+    assert.throws(() => readFileSync(join(cwd, 'output', 'mock-posts.jsonl')));
+  });
+
+  it('refuses a lock file that does not say which run holds it', async () => {
+    const cwd = folder();
+    mkdirSync(join(cwd, 'output'));
+    writeFileSync(lockIn(cwd, 'mock-run.lock'), '');
+    assert.match(await usageMessage(cwd, ['pull-history', 'creators.csv']), /^Another run may be using the output files: output\/mock-run\.lock is there\..*delete output\/mock-run\.lock/);
+  });
+
+  it('takes over a lock whose run is no longer alive, says so, and removes it at the end', async () => {
+    const cwd = folder();
+    const ended = spawnSync(process.execPath, ['-e', '']).pid!;
+    holdLock(cwd, 'mock-run.lock', ended);
+    const { code, out } = await runIn(cwd, ['pull-history', 'creators.csv']);
+    assert.equal(code, 0);
+    assert.match(out.split('\n')[0]!, new RegExp(`^Took over output/mock-run\\.lock from process ${ended}, started 2026-01-10T09:00:00\\.000Z, which is no longer running\\.$`));
+    assert.ok(!existsSync(lockIn(cwd, 'mock-run.lock')));
+  });
+
+  it('locks the mock files and the real files apart', async () => {
+    const cwd = folder();
+    holdLock(cwd, 'run.lock', process.pid);
+    assert.equal((await runIn(cwd, ['check', 'creators.csv'])).code, 0);
+    assert.ok(existsSync(lockIn(cwd, 'run.lock')));
   });
 });
 

@@ -14,6 +14,7 @@ import { estimate } from './estimate.js';
 import { liveTransport, ModashClient, type ModashRequest, requestUrl } from './modash/client.js';
 import { modashFeeds, REQUESTS_PER_PAGE } from './modash/feeds.js';
 import { type Fixtures, loadFixtures, mockTransport } from './modash/mock.js';
+import { takeLock } from './lock.js';
 import { openStore, readStore } from './store.js';
 import {
   checkCreators,
@@ -130,23 +131,47 @@ export async function run({ argv, env = process.env, cwd = process.cwd(), print 
     print(estimateSummary(list.creators, settings));
     return 0;
   }
-  if (source.kind === 'mock' && command === 'track-example') {
-    return runExample(input, source.fixtures, cwd, print);
+  return whileLocked(filesIn(cwd, source.kind === 'mock').lock, cwd, now, print, () => {
+    if (source.kind === 'mock' && command === 'track-example') {
+      return runExample(input, source.fixtures, cwd, print);
+    }
+    if (source.kind === 'mock') {
+      print(source.byDefault ? NO_TOKEN_NOTE : `Mock mode: ${MOCK_NOTE}`);
+    }
+    print(listSummary(file, list));
+    return runTracking(input, source, cwd, print, now);
+  });
+}
+
+/** Runs `work` while this run holds the lock file, so two runs never write the same files at once. Mock runs have their own. */
+async function whileLocked(path: string, cwd: string, now: Date, print: Print, work: () => Promise<number>): Promise<number> {
+  const lock = takeLock(path, now);
+  const shown = relative(cwd, path);
+  if ('heldBy' in lock) {
+    const { heldBy } = lock;
+    const who = heldBy === undefined ? 'Another run may be using the output files' : `Another run (process ${heldBy.pid}, started ${heldBy.startedAt}) is using the output files`;
+    throw new UsageError(`${who}: ${shown} is there. Wait for it to end. If no run is going, delete ${shown} and run the same command again.`);
   }
-  if (source.kind === 'mock') {
-    print(source.byDefault ? NO_TOKEN_NOTE : `Mock mode: ${MOCK_NOTE}`);
+  if (lock.tookOverFrom !== undefined) {
+    print(`Took over ${shown} from process ${lock.tookOverFrom.pid}, started ${lock.tookOverFrom.startedAt}, which is no longer running.`);
   }
-  print(listSummary(file, list));
-  return runTracking(input, source, cwd, print, now);
+  try {
+    return await work();
+  } finally {
+    lock.release();
+  }
 }
 
 interface Files {
   posts: string;
   states: string;
   campaign: string;
+  /** Held by a pull-history, check or track-example run for its whole length. */
+  lock: string;
 }
 
 const filesIn = (cwd: string, mock: boolean): Files => ({
+  lock: join(cwd, 'output', mock ? 'mock-run.lock' : 'run.lock'),
   posts: join(cwd, 'output', mock ? 'mock-posts.jsonl' : 'posts.jsonl'),
   states: join(cwd, 'output', mock ? 'mock-creators.jsonl' : 'creators.jsonl'),
   campaign: join(cwd, 'output', mock ? 'mock-campaign-posts.jsonl' : 'campaign-posts.jsonl'),
