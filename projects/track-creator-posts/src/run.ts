@@ -11,7 +11,7 @@ import { type Config, loadConfig, requestBudgetSchema } from './config.js';
 import { type BadRow, type Creator, creatorKey, creatorLabel, type CreatorList, creatorList, RATE_COLUMN, REQUIRED_COLUMNS } from './creators.js';
 import { readRows } from './csv.js';
 import { estimate } from './estimate.js';
-import { liveTransport, ModashClient, type ModashRequest, requestUrl } from './modash/client.js';
+import { ATTEMPTS, liveTransport, ModashClient, type ModashRequest, requestUrl } from './modash/client.js';
 import { ModashApiError } from './modash/errors.js';
 import { modashFeeds, REQUESTS_PER_PAGE } from './modash/feeds.js';
 import { type Fixtures, loadFixtures, mockTransport } from './modash/mock.js';
@@ -46,6 +46,14 @@ export interface RunOptions {
 
 const HISTORY_MAX_PAGES = 10;
 const CHECK_MAX_PAGES = 3;
+/** The --max-pages default. An estimate counts the history pull. track-example takes it for its check step. */
+const MAX_PAGES_OF: Record<Command, number> = {
+  'track-example': CHECK_MAX_PAGES,
+  estimate: HISTORY_MAX_PAGES,
+  'pull-history': HISTORY_MAX_PAGES,
+  check: CHECK_MAX_PAGES,
+  find: HISTORY_MAX_PAGES,
+};
 const EVERY_HOURS = 24;
 const UPDATE_DAYS = 7;
 
@@ -97,8 +105,8 @@ const NO_TOKEN_NOTE = `MODASH_API_TOKEN is not set, so this is mock mode: ${MOCK
 type Source = { kind: 'none'; mockFiles: boolean } | { kind: 'mock'; fixtures: Fixtures; byDefault: boolean } | { kind: 'live'; apiToken: string };
 
 interface Settings {
-  /** --max-pages as given, or undefined: its default depends on the command. */
-  maxPages: number | undefined;
+  /** --max-pages, or the default of the command. */
+  maxPages: number;
   since: Date | undefined;
   everyHours: number;
   updateDays: number;
@@ -244,7 +252,7 @@ type Step = (tracker: Tracker, creators: Creator[], print: Print) => Promise<Tra
 
 const RETRIES_NOTE = 'A request sent again after a 429 or a server error counts on top.';
 
-function historyStep({ maxPages = HISTORY_MAX_PAGES, since }: Pick<Settings, 'maxPages' | 'since'>): Step {
+function historyStep({ maxPages, since }: Pick<Settings, 'maxPages' | 'since'>): Step {
   const options: HistoryOptions = { maxPages, since };
   return async (tracker, creators, print) => {
     const todo = withHistoryLeft(tracker, creators, options).length;
@@ -255,7 +263,7 @@ function historyStep({ maxPages = HISTORY_MAX_PAGES, since }: Pick<Settings, 'ma
   };
 }
 
-function checkStep({ maxPages = CHECK_MAX_PAGES, everyHours, updateDays, all }: Pick<Settings, 'maxPages' | 'everyHours' | 'updateDays' | 'all'>): Step {
+function checkStep({ maxPages, everyHours, updateDays, all }: Pick<Settings, 'maxPages' | 'everyHours' | 'updateDays' | 'all'>): Step {
   const options: CheckOptions = { maxPages, everyHours, updateDays, all };
   return async (tracker, creators, print) => {
     const todo = dueCreators(tracker, creators, options).length;
@@ -490,7 +498,7 @@ function checkCommand({ command, values: args, options }: Args, config: Config, 
     return fallback;
   };
   const settings: Settings = {
-    maxPages: option<number | undefined>('max-pages', pagesSchema, undefined, 'a whole number above 0'),
+    maxPages: option('max-pages', pagesSchema, MAX_PAGES_OF[command], 'a whole number above 0'),
     since: option<Date | undefined>('since', sinceSchema, undefined, 'a date like 2026-01-31'),
     everyHours: option('every', hoursSchema, EVERY_HOURS, 'a number of hours above 0'),
     updateDays: option('update-days', daysSchema, UPDATE_DAYS, 'a number of days, 0 or more'),
@@ -499,9 +507,9 @@ function checkCommand({ command, values: args, options }: Args, config: Config, 
     budget: option('max-requests', requestBudgetSchema, config.requestBudget, 'a whole number above 0'),
   };
 
-  const needs = mostRequestsPerCheck(settings.maxPages ?? CHECK_MAX_PAGES);
+  const needs = mostRequestsPerCheck(settings.maxPages);
   if (command === 'check' && settings.budget < needs) {
-    problems.push(`check needs --max-requests of ${needs} or more: one creator can take ${settings.maxPages ?? CHECK_MAX_PAGES} pages (--max-pages), each sent up to ${needs / (settings.maxPages ?? CHECK_MAX_PAGES)} times. Got ${settings.budget}.`);
+    problems.push(`check needs --max-requests of ${needs} or more: one creator can take ${settings.maxPages} pages (--max-pages), each sent up to ${ATTEMPTS} times. Got ${settings.budget}.`);
   }
   return { ...(command === 'find' ? readTerms(args, problems) : readList(command, args, source, cwd, problems)), settings };
 }
@@ -581,7 +589,7 @@ function listSummary(file: string, { creators, rowCount, duplicateCount }: Creat
   return `${file}: ${count(rowCount, 'row')}, ${count(creators.length, 'creator')} to track: ${perPlatform}${duplicates}`;
 }
 
-function estimateSummary(creators: Creator[], { maxPages = HISTORY_MAX_PAGES, everyHours, pagesPerCheck }: Settings): string {
+function estimateSummary(creators: Creator[], { maxPages, everyHours, pagesPerCheck }: Settings): string {
   const { historyRequests, checksPerDay, requestsPerDay, requestsPerMonth } = estimate(creators, { everyHours, pagesPerCheck, historyPages: maxPages });
   const ownRate = creators.filter((creator) => creator.everyHours !== undefined).length;
   const rates = ownRate === 0 ? `every ${number(everyHours)} hours` : `at the rate in ${RATE_COLUMN}, or every ${number(everyHours)} hours where a row has none`;
