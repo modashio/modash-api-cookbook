@@ -344,7 +344,7 @@ a request costs in money depends on your plan: see the
 - **A stored cursor the API refuses.** `pull-history` drops it, lists the creator as failed, and starts that creator from the newest post on the next run.
 - **A line the tool cannot read.** A line cut off by a crash, or edited by hand, stays in the file and is ignored. A post on it is stored again when a feed next returns it. A creator on it goes back to its last whole line, so the page read since then is read again. With no whole line, the creator starts over: history from the newest page, and checked as new.
 - **A run stopped partway.** Every answered page is already stored. Run the same command again. Each run starts with the full budget.
-- **A handle mock mode does not know.** Mock mode answers only for the invented creators, and lists any other handle as failed.
+- **A handle mock mode does not know.** Mock mode answers only for the invented creators in `fixtures/demo-feeds.json`. A row with any other handle stops a mock `pull-history` or `check` before it starts, and is listed with the creators mock mode knows.
 
 ## Files
 

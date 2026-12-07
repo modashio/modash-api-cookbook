@@ -8,7 +8,7 @@ import * as z from 'zod';
 
 import { type CampaignPost, campaignPosts, type Term, termOf } from './campaign.js';
 import { type Config, loadConfig, requestBudgetSchema } from './config.js';
-import { type BadRow, type Creator, creatorKey, type CreatorList, creatorList, RATE_COLUMN, REQUIRED_COLUMNS } from './creators.js';
+import { type BadRow, type Creator, creatorKey, creatorLabel, type CreatorList, creatorList, RATE_COLUMN, REQUIRED_COLUMNS } from './creators.js';
 import { readRows } from './csv.js';
 import { estimate } from './estimate.js';
 import { liveTransport, ModashClient, type ModashRequest, requestUrl } from './modash/client.js';
@@ -344,7 +344,7 @@ function parseInput(argv: string[], env: NodeJS.ProcessEnv, cwd: string): Input 
   const problems: string[] = [];
   const config = readConfig(env, problems);
   const source = sourceFor(args, config, problems);
-  const checked = checkCommand(args, config, cwd, problems);
+  const checked = checkCommand(args, config, source, cwd, problems);
   if (problems.length > 0 || source === undefined) {
     const message = problems.length === 1 ? problems[0]! : `The run did not start:\n${problems.map((p) => `  - ${p}`).join('\n')}`;
     throw new UsageError(checked.showUsage ? `${message}\n\n${USAGE}` : message);
@@ -428,7 +428,7 @@ const hoursSchema = z.coerce.number().positive().finite();
 const daysSchema = z.coerce.number().min(0).finite();
 const sinceSchema = z.iso.date().transform((day) => new Date(`${day}T00:00:00.000Z`));
 
-function checkCommand({ command, values: args, options }: Args, config: Config, cwd: string, problems: string[]): Positionals & { settings: Settings } {
+function checkCommand({ command, values: args, options }: Args, config: Config, source: Source | undefined, cwd: string, problems: string[]): Positionals & { settings: Settings } {
   for (const name of Object.keys(options).filter((name) => options[name] !== undefined && !OPTIONS_OF[command].includes(name))) {
     problems.push(`${command} does not take --${name}.`);
   }
@@ -458,7 +458,7 @@ function checkCommand({ command, values: args, options }: Args, config: Config, 
   if (command === 'check' && settings.budget < needs) {
     problems.push(`check needs --max-requests of ${needs} or more: one creator can take ${settings.maxPages ?? CHECK_MAX_PAGES} pages (--max-pages), each sent up to ${needs / (settings.maxPages ?? CHECK_MAX_PAGES)} times. Got ${settings.budget}.`);
   }
-  return { ...(command === 'find' ? readTerms(args, problems) : readList(command, args, cwd, problems)), settings };
+  return { ...(command === 'find' ? readTerms(args, problems) : readList(command, args, source, cwd, problems)), settings };
 }
 
 const NO_CREATORS: CreatorList = { creators: [], rowCount: 0, duplicateCount: 0 };
@@ -481,7 +481,16 @@ function readTerms(args: string[], problems: string[]): Positionals {
   return { file: '', list: NO_CREATORS, terms, showUsage: false };
 }
 
-function readList(command: Command, args: string[], cwd: string, problems: string[]): Positionals {
+/** Mock mode has answers only for the invented creators, so any other handle is refused before a request is counted. */
+function onlyInvented(fixtures: Fixtures): (creator: Creator) => string | undefined {
+  const known = fixtures.creators.map((creator) => creatorLabel(creator));
+  return (creator) =>
+    known.includes(creatorLabel(creator))
+      ? undefined
+      : `mock mode knows only the invented creators in fixtures/demo-feeds.json: ${known.join(', ')}. A real creator needs a token, from https://marketer.modash.io/developer`;
+}
+
+function readList(command: Command, args: string[], source: Source | undefined, cwd: string, problems: string[]): Positionals {
   const example = command === 'track-example';
   const file = example ? EXAMPLE_NAME : (args[0] ?? '');
   if (args.length !== (example ? 0 : 1)) {
@@ -490,7 +499,8 @@ function readList(command: Command, args: string[], cwd: string, problems: strin
     return { file, list: NO_CREATORS, terms: [], showUsage: true };
   }
   try {
-    const list = creatorList(readRows(example ? EXAMPLE_FILE : resolve(cwd, file), REQUIRED_COLUMNS, file));
+    const rows = readRows(example ? EXAMPLE_FILE : resolve(cwd, file), REQUIRED_COLUMNS, file);
+    const list = source?.kind === 'mock' ? creatorList(rows, onlyInvented(source.fixtures)) : creatorList(rows);
     if ('badRows' in list) {
       problems.push(badRowsProblem(file, list.badRows));
       return { file, list: NO_CREATORS, terms: [], showUsage: false };

@@ -83,11 +83,16 @@ describe('with no token', () => {
     assert.throws(() => readFileSync(join(cwd, 'output', 'mock-campaign-posts.jsonl')));
   });
 
-  it('lists an unknown handle as failed in mock mode, with exit code 1', async () => {
-    const { code, out } = await runIn(folder('platform,handle\ninstagram,someone_else\n'), ['check', 'creators.csv']);
-    assert.equal(code, 1);
-    assert.match(out, /1 creator failed\. Run the same command again/);
-    assert.match(out, /error: instagram @someone_else: .*mock mode only knows the invented creators/);
+  it('refuses a handle mock mode has no answer for, before any request', async () => {
+    const cwd = folder('platform,handle\ninstagram,example_baker\ninstagram,someone_else\n');
+    const message = await usageMessage(cwd, ['check', 'creators.csv']);
+    assert.match(message, /line 3 "instagram, someone_else, ": mock mode knows only the invented creators in fixtures\/demo-feeds\.json: instagram @example_baker, /);
+    assert.match(message, /A real creator needs a token/);
+    assert.throws(() => readFileSync(join(cwd, 'output', 'mock-posts.jsonl')));
+  });
+
+  it('does not check the handles for an estimate', async () => {
+    assert.equal((await runIn(folder('platform,handle\ninstagram,someone_else\n'), ['estimate', 'creators.csv'])).code, 0);
   });
 });
 
