@@ -61,8 +61,8 @@ npm run build
 ```
 
 Mock mode is how you develop without spending credits. It turns itself on whenever
-`MODASH_API_TOKEN` is empty, so there's nothing to configure — set `MODASH_MOCK` explicitly
-only when you want to force it on while a token is present.
+`MODASH_API_TOKEN` is empty, so there's nothing to configure. To force it on while a token is
+present, set `MODASH_MOCK=true` in a server project, or pass `--mock` to a command-line project.
 
 Mock mode replaces the *Modash* token, and only that. `agentic-influencer-search` calls a real
 LLM of its own, so `npm run dev` there also needs `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`
