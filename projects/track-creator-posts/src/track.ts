@@ -91,13 +91,20 @@ export interface CreatorReport {
   notes: string[];
 }
 
+export interface CreatorError {
+  /** The creator and what went wrong. */
+  message: string;
+  /** False when the API refused the account itself, so the same request fails again: the row needs fixing. */
+  rerunHelps: boolean;
+}
+
 export interface TrackOutcome {
   /** One per creator the run read at least one page for, finished or not. */
   reports: CreatorReport[];
   /** Creators with nothing to do: not due yet, or their history is already pulled. */
   skipped: number;
-  /** Creators whose request failed. A rerun asks again. */
-  errors: string[];
+  /** Creators whose request failed. */
+  errors: CreatorError[];
   /** Creators the run stopped before finishing. */
   notReached: number;
   stoppedBy?: RequestBudgetExceededError | ModashApiError | NoAnswerError;
@@ -389,9 +396,10 @@ async function eachCreator(
         tracker.onCreator?.(report);
       }
     };
+    const before = stateOf(tracker, creator);
     let result: 'done' | 'stopped';
     try {
-      result = await work(creator, structuredClone(stateOf(tracker, creator)), report);
+      result = await work(creator, structuredClone(before), report);
     } catch (error) {
       if (stopsTheRun(error)) {
         unfinished('stopped');
@@ -401,7 +409,9 @@ async function eachCreator(
         throw error;
       }
       unfinished('failed');
-      outcome.errors.push(`${creatorLabel(creator)}: ${error.message}`);
+      // A refused saved cursor is dropped, so the next run asks by handle or id again and may well succeed.
+      const cursorDropped = before.history.cursor !== null && stateOf(tracker, creator).history.cursor === null;
+      outcome.errors.push({ message: `${creatorLabel(creator)}: ${error.message}`, rerunHelps: !(error instanceof ModashApiError && error.isRefusal) || cursorDropped });
       failedInARow = isOutage(error) ? failedInARow + 1 : 0;
       if (failedInARow === MAX_FAILED_IN_A_ROW) {
         return { ...outcome, notReached: left - 1, stoppedBy: error, failedInARow };

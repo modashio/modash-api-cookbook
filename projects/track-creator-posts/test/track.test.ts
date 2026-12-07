@@ -227,7 +227,7 @@ describe('pulling history', () => {
     const dir = mkdtempSync(join(tmpdir(), 'track-test-'));
     await pullHistory(trackerFor(feeds, dir), [BAKER], { maxPages: 1 });
     const failed = await pullHistory(trackerFor(feeds, dir), [BAKER], { maxPages: 5 });
-    assert.equal(failed.errors.length, 1);
+    assert.deepEqual(failed.errors.map((e) => e.rerunHelps), [true]);
     await pullHistory(trackerFor(feeds, dir), [BAKER], { maxPages: 5 });
     assert.deepEqual(calls.map((c) => c.cursor), [undefined, '3', undefined, '3', '6']);
   });
@@ -453,7 +453,8 @@ describe('a creator who changes handle', () => {
     const { feeds } = fakeFeeds(({ account }) => (account === '@example_baker' ? notFound : { posts: [feedPost('t1', daysAgo(1), { owner: null })], nextCursor: null }));
     const tracker = trackerFor(feeds);
     const outcome = await checkCreators(tracker, [BAKER, RUNNER], CHECK);
-    assert.match(outcome.errors[0]!, /^instagram @example_baker: .*HTTP 404/);
+    assert.match(outcome.errors[0]!.message, /^instagram @example_baker: .*HTTP 404/);
+    assert.equal(outcome.errors[0]!.rerunHelps, false);
     assert.equal(outcome.reports.length, 1);
     assert.equal(tracker.states.get(creatorKey(BAKER)), undefined);
   });
@@ -466,7 +467,7 @@ describe('failures during a run', () => {
     const { feeds } = fakeFeeds(() => new NoAnswerError('raw/ig/user-feed', new Error('timeout')));
     const tracker = trackerFor(feeds);
     const outcome = await checkCreators(tracker, [BAKER], CHECK);
-    assert.equal(outcome.errors.length, 1);
+    assert.deepEqual(outcome.errors.map((e) => e.rerunHelps), [true]);
     assert.equal(tracker.states.get(creatorKey(BAKER)), undefined);
   });
 
@@ -474,7 +475,7 @@ describe('failures during a run', () => {
     const client = new ModashClient(async () => ({ status: 200, body: {} }), { budget: 10, pauseMs: 0 });
     const tracker = trackerFor(modashFeeds(client));
     const outcome = await checkCreators(tracker, [BAKER], CHECK);
-    assert.match(outcome.errors[0] ?? '', /unexpected_response/);
+    assert.match(outcome.errors[0]?.message ?? '', /unexpected_response/);
     assert.equal(tracker.states.get(creatorKey(BAKER)), undefined);
   });
 

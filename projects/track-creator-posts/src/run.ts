@@ -3,7 +3,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
-import { compact, countBy, sumBy } from 'lodash-es';
+import { compact, countBy, partition, sumBy } from 'lodash-es';
 import * as z from 'zod';
 
 import { type CampaignPost, campaignPosts, type Term, termOf } from './campaign.js';
@@ -12,6 +12,7 @@ import { type BadRow, type Creator, creatorKey, creatorLabel, type CreatorList, 
 import { readRows } from './csv.js';
 import { estimate } from './estimate.js';
 import { liveTransport, ModashClient, type ModashRequest, requestUrl } from './modash/client.js';
+import { ModashApiError } from './modash/errors.js';
 import { modashFeeds, REQUESTS_PER_PAGE } from './modash/feeds.js';
 import { type Fixtures, loadFixtures, mockTransport } from './modash/mock.js';
 import { takeLock } from './lock.js';
@@ -203,10 +204,11 @@ async function runTracking(input: Input, source: Exclude<Source, { kind: 'none' 
     command === 'pull-history'
       ? 'Run the same command again to carry on from the page where each creator stopped.'
       : 'Run the same command again to check the creators this run did not finish.';
-  const ending = () =>
+  // A bad token, no credits or a plan without the endpoint fails every request until the user fixes it.
+  const ending = (next = rerun) =>
     mock
       ? `Mock mode: nothing was sent. A run with a token sends ${count(client.sent, 'request')} up to this point. A mock run starts over each time, so a rerun does not carry on from ${shown}.`
-      : `${requestsLine(client)} Every page answered so far is in ${shown}. ${rerun}`;
+      : `${requestsLine(client)} Every page answered so far is in ${shown}. ${next}`;
 
   const step = command === 'pull-history' ? historyStep(settings) : checkStep(settings);
   const waitsFor = command === 'pull-history' ? 'the request in progress' : 'the creator in progress';
@@ -225,7 +227,7 @@ async function runTracking(input: Input, source: Exclude<Source, { kind: 'none' 
   }
   if (outcome.stoppedBy) {
     print(stopReason(outcome));
-    print(ending());
+    print(ending(stopsUntilFixed(outcome) ? 'Once the problem above is fixed, the same command carries on from there.' : rerun));
     return 1;
   }
   const stored = `${count(stores.posts.all().length, 'post')} in ${shown}.`;
@@ -331,6 +333,9 @@ function printCampaignPosts(stored: Post[], terms: Term[], file: string, cwd: st
   writeFileSync(file, found.map((post) => `${JSON.stringify(post)}\n`).join(''));
   print(`${number(found.length)} of ${count(stored.length, 'stored post')} ${found.length === 1 ? 'matches' : 'match'} ${terms.map((term) => term.text).join(' or ')}. Written to ${relative(cwd, file)}.`);
 }
+
+/** A stop that every rerun meets again until the user fixes it: the API refused the token, the balance or the plan. */
+const stopsUntilFixed = ({ stoppedBy, failedInARow }: TrackOutcome): boolean => failedInARow === undefined && stoppedBy instanceof ModashApiError;
 
 function stopReason({ stoppedBy, failedInARow }: TrackOutcome): string {
   return failedInARow === undefined ? `Stopped: ${stoppedBy?.message}` : `Stopped: ${failedInARow} creators in a row failed. Try again later.`;
@@ -599,9 +604,15 @@ function outcomeSummary({ reports, skipped, errors, notReached }: TrackOutcome, 
   } else if (errors.length === 0 && notReached === 0) {
     lines.push('Nothing to do.');
   }
-  if (errors.length > 0) {
-    lines.push(`${count(errors.length, 'creator')} failed. Run the same command again to ask for them.`);
-    lines.push(...errors.map((error) => `  error: ${error}`));
+  const [retry, refused] = partition(errors, 'rerunHelps');
+  if (retry.length > 0) {
+    lines.push(`${count(retry.length, 'creator')} failed. Run the same command again to ask for ${retry.length === 1 ? 'it' : 'them'}.`);
+    lines.push(...retry.map(({ message }) => `  error: ${message}`));
+  }
+  if (refused.length > 0) {
+    const which = refused.length === 1 ? 'this account, so a rerun fails the same way. Fix the handle or remove that row' : 'these accounts, so a rerun fails the same way. Fix the handles or remove those rows';
+    lines.push(`${count(refused.length, 'creator')} failed: the API refused ${which} in your list.`);
+    lines.push(...refused.map(({ message }) => `  error: ${message}`));
   }
   if (notReached > 0) {
     lines.push(`${count(notReached, 'creator')} not finished.`);

@@ -250,6 +250,42 @@ describe('the README', () => {
   });
 });
 
+describe('a run with a token, answered by a stand-in for fetch', () => {
+  const TOKEN = { MODASH_API_TOKEN: 'not-a-real-token' };
+  async function withFetch(answer: (url: URL) => { status: number; body: unknown }, work: () => Promise<void>) {
+    const real = globalThis.fetch;
+    globalThis.fetch = async (input) => {
+      const { status, body } = answer(new URL(String(input)));
+      return new Response(JSON.stringify(body), { status });
+    };
+    try {
+      await work();
+    } finally {
+      globalThis.fetch = real;
+    }
+  }
+  const page = { user_feed: { items: [{ id: '1', author: { id: '7', uniqueId: 'example_runner' } }] }, hasMore: false };
+
+  it('says to fix or remove the row of an account the API refused, not to run again', async () => {
+    const answer = (url: URL) => (url.pathname.includes('/ig/') ? { status: 404, body: { error: true, code: 'example_code', message: 'not found' } } : { status: 200, body: page });
+    await withFetch(answer, async () => {
+      const { code, out } = await runIn(folder(), ['check', 'creators.csv'], TOKEN);
+      assert.equal(code, 1);
+      assert.match(out, /1 creator failed: the API refused this account, so a rerun fails the same way\. Fix the handle or remove that row in your list\.\n  error: instagram @example_baker: /);
+      assert.doesNotMatch(out, /Run the same command again/);
+    });
+  });
+
+  it('says to fix the problem first when the API refuses the token', async () => {
+    await withFetch(() => ({ status: 401, body: { error: true, code: 'api_token_invalid', message: 'invalid' } }), async () => {
+      const { code, out } = await runIn(folder(), ['check', 'creators.csv'], TOKEN);
+      assert.equal(code, 1);
+      assert.match(out, /Once the problem above is fixed, the same command carries on from there\.$/);
+      assert.doesNotMatch(out, /Run the same command again/);
+    });
+  });
+});
+
 describe('the lock', () => {
   const lockIn = (cwd: string, name: string) => join(cwd, 'output', name);
   const holdLock = (cwd: string, name: string, pid: number) => {
