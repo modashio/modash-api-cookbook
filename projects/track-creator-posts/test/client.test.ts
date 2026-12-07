@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 
 import * as z from 'zod';
 
-import { ModashClient, type ModashResponse, requestUrl, type Transport } from '../src/modash/client.js';
+import { MAX_RETRY_AFTER_MS, ModashClient, type ModashResponse, requestUrl, retryAfterMs, type Transport } from '../src/modash/client.js';
 import { ModashApiError, NoAnswerError, RequestBudgetExceededError, stopsTheRun } from '../src/modash/errors.js';
 import { feedRequest, modashFeeds, type Platform, PLATFORMS } from '../src/modash/feeds.js';
 
@@ -113,6 +113,14 @@ describe('retries', () => {
     await assert.rejects(c.call(REQUEST, anything), NoAnswerError);
     assert.equal(script.sent(), 1);
     assert.equal(c.unanswered, 1);
+  });
+
+  it('waits as long as Retry-After asks, and 3, 6, 9 seconds without it', async () => {
+    const waits: number[] = [];
+    const script = scripted([{ ...status(429), retryAfterMs: 1_000 }, status(503), status(429), ok]);
+    const c = new ModashClient(script.transport, { budget: 10, pauseMs: 0, sleep: async (ms) => void waits.push(ms) });
+    await c.call(REQUEST, anything);
+    assert.deepEqual(waits, [1_000, 6_000, 9_000]);
   });
 
   it('does not send a refused request again', async () => {
@@ -228,5 +236,31 @@ describe('requestCount', () => {
       assert.equal(await client.requestCount(), undefined);
       assert.equal(client.unanswered, 0);
     }
+  });
+});
+
+describe('retryAfterMs', () => {
+  const now = Date.parse('2026-12-07T10:00:00Z');
+
+  it('reads seconds', () => {
+    assert.equal(retryAfterMs('2', now), 2_000);
+  });
+
+  it('reads an HTTP date', () => {
+    assert.equal(retryAfterMs('Mon, 07 Dec 2026 10:00:05 GMT', now), 5_000);
+  });
+
+  it('waits no time for a date already past', () => {
+    assert.equal(retryAfterMs('Mon, 07 Dec 2026 09:59:00 GMT', now), 0);
+  });
+
+  it('cuts a long wait to the most it allows', () => {
+    assert.equal(retryAfterMs('3600', now), MAX_RETRY_AFTER_MS);
+  });
+
+  it('gives undefined for no header or one it cannot read', () => {
+    assert.equal(retryAfterMs(null, now), undefined);
+    assert.equal(retryAfterMs('', now), undefined);
+    assert.equal(retryAfterMs('soon', now), undefined);
   });
 });

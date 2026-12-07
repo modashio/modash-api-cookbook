@@ -11,11 +11,26 @@ export interface ModashRequest {
 export interface ModashResponse {
   status: number;
   body: unknown;
+  /** How long the API asked the client to wait before it sends again, from a `Retry-After` header. */
+  retryAfterMs?: number;
 }
 
 export type Transport = (request: ModashRequest) => Promise<ModashResponse>;
 
 const BASE_URL = 'https://api.modash.io/v1';
+
+/** The longest wait a `Retry-After` header can ask for. A longer one is cut to this, so a run never hangs on it. */
+export const MAX_RETRY_AFTER_MS = 60_000;
+
+/** A `Retry-After` header in milliseconds, from a number of seconds or an HTTP date. Undefined when there is no header or it cannot be read. */
+export function retryAfterMs(header: string | null, now: number): number | undefined {
+  const value = header?.trim();
+  if (!value) {
+    return undefined;
+  }
+  const ms = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - now;
+  return Number.isNaN(ms) ? undefined : Math.min(Math.max(ms, 0), MAX_RETRY_AFTER_MS);
+}
 
 /** The URL a run with a token sends the request to. */
 export function requestUrl({ path, query }: ModashRequest): URL {
@@ -28,21 +43,23 @@ export function liveTransport(token: string): Transport {
   return async (request) => {
     let status: number;
     let text: string;
+    let retryAfter: number | undefined;
     try {
       const response = await fetch(requestUrl(request), {
         headers: { Authorization: `Bearer ${token}` },
         signal: AbortSignal.timeout(90_000),
       });
       status = response.status;
+      retryAfter = retryAfterMs(response.headers.get('retry-after'), Date.now());
       text = await response.text();
     } catch (error) {
       throw new NoAnswerError(request.path, error);
     }
     try {
-      return { status, body: JSON.parse(text) };
+      return { status, body: JSON.parse(text), retryAfterMs: retryAfter };
     } catch {
       // A gateway or proxy page. It is not an answer, so `call` reports it as an error.
-      return { status, body: { error: true, code: 'not_json', message: text.slice(0, 300) } };
+      return { status, body: { error: true, code: 'not_json', message: text.slice(0, 300) }, retryAfterMs: retryAfter };
     }
   };
 }
@@ -52,8 +69,10 @@ interface ClientOptions {
   budget: number;
   /** Pause after each call, to space calls out. */
   pauseMs?: number;
-  /** First retry wait; later retries wait 2x, 3x this. */
+  /** First retry wait when the answer gives no `Retry-After`; later retries wait 2x, 3x this. */
   retryDelayMs?: number;
+  /** Waits this long. Tests pass their own to see the waits. */
+  sleep?: (ms: number) => Promise<void>;
   /** Told about each request as it is sent. */
   onRequest?: (request: ModashRequest) => void;
 }
@@ -61,7 +80,7 @@ interface ClientOptions {
 /** The most times one request is sent: once, then again after each 429 or server error. */
 export const ATTEMPTS = 4;
 const RETRY_STATUSES = new Set([429, 500, 502, 503, 504]);
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
  * The RAW API is metered in requests, so the budget counts every request this client sends: a retry is one more
@@ -77,6 +96,7 @@ export class ModashClient {
   readonly budget: number;
   readonly #pauseMs: number;
   readonly #retryDelayMs: number;
+  readonly #sleep: (ms: number) => Promise<void>;
   readonly #onRequest: ClientOptions['onRequest'];
 
   constructor(
@@ -86,6 +106,7 @@ export class ModashClient {
     this.budget = options.budget;
     this.#pauseMs = options.pauseMs ?? 600;
     this.#retryDelayMs = options.retryDelayMs ?? 3_000;
+    this.#sleep = options.sleep ?? sleep;
     this.#onRequest = options.onRequest;
   }
 
@@ -124,14 +145,17 @@ export class ModashClient {
     return parsed.data;
   }
 
-  /** Sends the request, and again after a 429 or a server error. A transport that throws got no answer, and that is not retried. */
+  /**
+   * Sends the request, and again after a 429 or a server error. It waits as long as the answer's `Retry-After` asks,
+   * or 3, 6, then 9 seconds when there is none. A transport that throws got no answer, and that is not retried.
+   */
   async #send(request: ModashRequest): Promise<ModashResponse> {
     for (let attempt = 1; ; attempt += 1) {
       const response = await this.#sendOnce(request);
       if (!RETRY_STATUSES.has(response.status) || attempt === ATTEMPTS) {
         return response;
       }
-      await sleep(this.#retryDelayMs * attempt);
+      await this.#sleep(response.retryAfterMs ?? this.#retryDelayMs * attempt);
     }
   }
 
@@ -152,7 +176,7 @@ export class ModashClient {
       throw error instanceof NoAnswerError ? error : new NoAnswerError(request.path, error);
     } finally {
       if (this.#pauseMs > 0) {
-        await sleep(this.#pauseMs);
+        await this.#sleep(this.#pauseMs);
       }
     }
   }
