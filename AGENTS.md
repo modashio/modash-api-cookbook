@@ -187,9 +187,6 @@ projects take only `--mock`, so one switch chooses the mode.
 
 ## Adding a new project
 
-Building a command-line project? Read the [command-line project playbook](./docs/cli-playbook.md)
-first.
-
 Open an issue with the [Suggest a project](./.github/ISSUE_TEMPLATE/project_request.yml)
 template first and agree scope. One workflow end to end beats a tour of every endpoint.
 
