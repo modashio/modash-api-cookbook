@@ -1,0 +1,44 @@
+track-example: mock mode. The creators and posts are invented, no token is read and nothing is sent.
+creators.example.csv: 5 rows, 4 creators to track: 2 instagram, 1 tiktok, 1 youtube (1 duplicate)
+
+$ npm run pull-history -- creators.example.csv --max-pages 2        (as if run on 2026-01-10 09:00 UTC)
+History for 4 creators, up to 2 pages each: at most 8 requests. A request sent again after a 429 or a server error counts on top. This run may send 100.
+call  GET /v1/raw/ig/user-feed?url=@example_baker  (1 request)
+call  GET /v1/raw/ig/user-feed?url=@example_baker&after=3  (1 request)
+instagram  @example_baker            2 pages   6 new, 0 read again
+    stopped at 2 pages, with older posts left to read. Raise --max-pages to carry on from there.
+call  GET /v1/raw/tiktok/user-feed?url=@example_runner  (1 request)
+tiktok     @example_runner            1 page   3 new, 0 read again
+call  GET /v1/raw/youtube/uploaded-videos?url=https://www.youtube.com/@example_techreviews  (1 request)
+youtube    @example_techreviews       1 page   2 new, 0 read again
+call  GET /v1/raw/ig/user-feed?url=@example_newcomer  (1 request)
+instagram  @example_newcomer          1 page   0 new, 0 read again
+    the feed came back with no posts. The next pull-history asks again.
+Pulled history for 4 creators: 11 new posts, 0 read again.
+
+$ npm run check -- creators.example.csv        (as if run on 2026-01-12 09:00 UTC)
+4 creators due, 1 to 3 pages each: 4 to 12 requests. A request sent again after a 429 or a server error counts on top. This run may send 100.
+call  GET /v1/raw/ig/user-feed?url=1000000001  (1 request)
+call  GET /v1/raw/ig/user-feed?url=1000000001&after=3  (1 request)
+instagram  @example_baker            2 pages   1 new, 5 read again
+call  GET /v1/raw/tiktok/user-feed?url=7000000000000000001  (1 request)
+tiktok     @example_runner            1 page   1 new, 2 read again
+call  GET /v1/raw/youtube/uploaded-videos?url=https://www.youtube.com/@example_techreviews  (1 request)
+youtube    @example_techreviews       1 page   0 new, 2 read again
+call  GET /v1/raw/ig/user-feed?url=@example_newcomer  (1 request)
+instagram  @example_newcomer          1 page   0 new, 0 read again
+    the feed came back with no posts.
+Checked 4 creators: 2 new posts, 9 read again.
+
+$ npm run find -- "#examplebrand" @examplebrand
+2026-01-11  instagram  @example_baker           likes 1,000, comments 10, views -   #examplebrand @examplebrand
+    https://www.instagram.com/p/EXAMPLE008/
+2026-01-08  tiktok     @example_runner          likes 10,000, comments 100, views 150,000   @examplebrand
+    https://www.tiktok.com/@example_runner/video/7300000000000000003
+2026-01-06  instagram  @example_baker           likes 12,000, comments 120, views 60,000   #examplebrand
+    https://www.instagram.com/p/EXAMPLE006/
+2025-12-20  instagram  @example_baker           likes 9,000, comments 90, views -   @examplebrand
+    https://www.instagram.com/p/EXAMPLE004/
+4 of 13 stored posts match #examplebrand or @examplebrand. Written to output/mock-campaign-posts.jsonl.
+
+This was mock mode: nothing was sent. A run with a token sends 10 requests for this, one per "call" line.
