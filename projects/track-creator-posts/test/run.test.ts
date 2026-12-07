@@ -82,12 +82,6 @@ describe('with no token', () => {
     assert.throws(() => readFileSync(join(cwd, 'output', 'mock-campaign-posts.jsonl')));
   });
 
-  it('stops when MODASH_MOCK=false, and points to where tokens come from', async () => {
-    const message = await usageMessage(folder(), ['pull-history', 'creators.csv'], { MODASH_MOCK: 'false' });
-    assert.ok(message.includes('MODASH_API_TOKEN is not set'));
-    assert.ok(message.includes('https://marketer.modash.io/developer'));
-  });
-
   it('lists an unknown handle as failed in mock mode, with exit code 1', async () => {
     const { code, out } = await runIn(folder('platform,handle\ninstagram,someone_else\n'), ['check', 'creators.csv']);
     assert.equal(code, 1);
@@ -107,8 +101,8 @@ describe('checks before a run', () => {
   });
 
   it('lists a problem in the environment together with a problem in the command', async () => {
-    const message = await usageMessage(folder(), ['check', 'creators.csv', '--max-pages', '0'], { MODASH_REQUEST_BUDGET: 'lots', MODASH_MOCK: 'false' });
-    assert.ok(message.includes('MODASH_REQUEST_BUDGET a whole number above 0'));
+    const message = await usageMessage(folder(), ['check', 'creators.csv', '--max-pages', '0'], { MODASH_REQUEST_BUDGET: 'lots' });
+    assert.ok(message.includes('MODASH_REQUEST_BUDGET must be a whole number above 0.'));
     assert.ok(message.includes('--max-pages must be a whole number above 0'));
   });
 

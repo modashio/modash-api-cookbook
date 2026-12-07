@@ -111,7 +111,7 @@ schedule and numbers read again show only in `track-example`, or with a token.
 | `--all` | `check` | Check every creator now, due or not. |
 | `--pages-per-check <n>` | `estimate` | Pages one check reads. 1 by default. |
 | `--max-requests <n>` | `pull-history`, `check` | Most requests this run may send. `MODASH_REQUEST_BUDGET` by default, or 100. For `check`, at least 4 times `--max-pages`. |
-| `--mock` | `pull-history`, `check`, `find` | Answer from the invented creators, with no token and no network. For `find`, read the mock run's posts file. On by default when no token is set. `MODASH_MOCK=true` forces it on with a token present; `MODASH_MOCK=false` makes a run with no token stop. |
+| `--mock` | `pull-history`, `check`, `find` | Answer from the invented creators, with no token and no network. For `find`, read the mock run's posts file. On by default when no token is set. The only switch for mock mode: there is no environment variable for it. |
 
 - **Validation first.** Before anything is sent, the tool reads the whole file, every option and the environment variables. If one is wrong, the run does not start, and it lists the problems it found together.
 - **What is sent.** Each handle is trimmed and put in lower case; a leading `@` in the file is optional. Blank rows are skipped. A creator listed twice is tracked once, at the first row's `check_every_hours`. A row the tool cannot use is not sent; the first five are listed with their line number and the reason.
@@ -360,7 +360,7 @@ a request costs in money depends on your plan: see the
 | `src/modash/feeds.ts` | The three Modash calls the method makes, and their one post shape |
 | `src/modash/` | The HTTP layer: client with budget and retries, response schemas, errors, mock transport |
 | `src/run.ts`, `src/cli.ts` | The command line: arguments, checks, output |
-| `src/config.ts` | The environment variables: token, mock mode, request budget |
+| `src/config.ts` | The environment variables: token and request budget |
 | `fixtures/demo-feeds.json` | What `track-example` and mock mode answer from: invented creators and posts |
 | `creators.example.csv` | The invented list `track-example` uses, and the CSV format |
 | `sample-output/` | What `track-example` prints, and the files it writes |

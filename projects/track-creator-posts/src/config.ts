@@ -1,18 +1,17 @@
 import * as z from 'zod';
 
+const WHOLE_ABOVE_0 = 'must be a whole number above 0';
+
 /** One rule for the budget, from MODASH_REQUEST_BUDGET or from --max-requests. */
-export const requestBudgetSchema = z.coerce.number().int().positive();
+export const requestBudgetSchema = z.coerce.number({ error: WHOLE_ABOVE_0 }).int({ error: WHOLE_ABOVE_0 }).positive({ error: WHOLE_ABOVE_0 });
 
 const environmentSchema = z.object({
   MODASH_API_TOKEN: z.string().optional(),
-  MODASH_MOCK: z.preprocess((value) => (typeof value === 'string' ? value.trim().toLowerCase() : value), z.enum(['true', 'false']).optional()),
   MODASH_REQUEST_BUDGET: requestBudgetSchema.default(100),
 });
 
 export interface Config {
   apiToken: string | undefined;
-  /** MODASH_MOCK as the user set it, or undefined when they did not. */
-  mock: boolean | undefined;
   requestBudget: number;
 }
 
@@ -24,15 +23,12 @@ const meaningfulValuesOnly = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv =>
     ),
   );
 
-export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+/** The settings the environment gives, or one problem per variable that is not usable. A problem names the variable, never its value. */
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): { config: Config } | { problems: string[] } {
   const parsed = environmentSchema.safeParse(meaningfulValuesOnly(env));
   if (!parsed.success) {
-    throw new Error(`The environment is not usable. MODASH_MOCK must be true or false, and MODASH_REQUEST_BUDGET a whole number above 0.\n${z.prettifyError(parsed.error)}`);
+    return { problems: parsed.error.issues.map((issue) => `${issue.path.join('.')} ${issue.message}.`) };
   }
-  const { MODASH_API_TOKEN, MODASH_MOCK, MODASH_REQUEST_BUDGET } = parsed.data;
-  return {
-    apiToken: MODASH_API_TOKEN,
-    mock: MODASH_MOCK === undefined ? undefined : MODASH_MOCK === 'true',
-    requestBudget: MODASH_REQUEST_BUDGET,
-  };
+  const { MODASH_API_TOKEN, MODASH_REQUEST_BUDGET } = parsed.data;
+  return { config: { apiToken: MODASH_API_TOKEN, requestBudget: MODASH_REQUEST_BUDGET } };
 }

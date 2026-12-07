@@ -352,15 +352,15 @@ function parseInput(argv: string[], env: NodeJS.ProcessEnv, cwd: string): Input 
   return { source, command: args.command, file: checked.file, list: checked.list, terms: checked.terms, settings: checked.settings };
 }
 
-const DEFAULT_CONFIG: Config = { apiToken: undefined, mock: undefined, requestBudget: 100 };
+const DEFAULT_CONFIG: Config = { apiToken: undefined, requestBudget: 100 };
 
 function readConfig(env: NodeJS.ProcessEnv, problems: string[]): Config {
-  try {
-    return loadConfig(env);
-  } catch (error) {
-    problems.push((error as Error).message);
+  const read = loadConfig(env);
+  if ('problems' in read) {
+    problems.push(...read.problems);
     return DEFAULT_CONFIG;
   }
+  return read.config;
 }
 
 interface Args {
@@ -405,27 +405,22 @@ function readArgs(argv: string[]): Args | 'help' {
 
 const isCommand = (value: string | undefined): value is Command => (COMMANDS as readonly (string | undefined)[]).includes(value);
 
-/** An estimate and a search of stored posts need no answers. The other commands take them from the fixtures, or from the API with a token. */
+/** An estimate and a search of stored posts need no answers. The other commands take them from the fixtures with --mock, track-example or no token, else from the API. */
 function sourceFor({ command, options }: Args, config: Config, problems: string[]): Source | undefined {
-  const asked = options.mock === true || command === 'track-example' || config.mock === true;
-  // With no token and no MODASH_MOCK, mock mode is the only run that can work, so it is the default.
-  const byDefault = !asked && config.mock === undefined && !config.apiToken;
+  const mock = options.mock === true;
   if (command === 'estimate' || command === 'find') {
-    return { kind: 'none', mockFiles: asked || byDefault, byDefault };
+    return { kind: 'none', mockFiles: mock || !config.apiToken, byDefault: !mock && !config.apiToken };
   }
-  if (asked || byDefault) {
-    try {
-      return { kind: 'mock', fixtures: loadFixtures(), byDefault };
-    } catch (error) {
-      problems.push(`could not read the mock data: ${(error as Error).message}`);
-      return undefined;
-    }
+  if (config.apiToken && !mock && command !== 'track-example') {
+    return { kind: 'live', apiToken: config.apiToken };
   }
-  if (!config.apiToken) {
-    problems.push('MODASH_MOCK=false, but MODASH_API_TOKEN is not set. Tokens come from https://marketer.modash.io/developer. Set one in .env or your shell.');
+  try {
+    // With no token, mock mode is the only run that can work, so it is the default.
+    return { kind: 'mock', fixtures: loadFixtures(), byDefault: !mock && command !== 'track-example' };
+  } catch (error) {
+    problems.push(`could not read the mock data: ${(error as Error).message}`);
     return undefined;
   }
-  return { kind: 'live', apiToken: config.apiToken };
 }
 
 const pagesSchema = z.coerce.number().int().min(1);
