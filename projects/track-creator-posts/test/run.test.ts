@@ -7,7 +7,7 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { loadConfig } from '../src/config.js';
-import { run, untilInterrupted, UsageError } from '../src/run.js';
+import { countLine, run, untilInterrupted, UsageError } from '../src/run.js';
 import { openStore } from '../src/store.js';
 import { type Post, postIn, postKey } from '../src/track.js';
 
@@ -352,5 +352,18 @@ describe('Ctrl-C', () => {
     const before = process.listenerCount('SIGINT');
     await untilInterrupted(async () => undefined, { onFirst: () => undefined, onSecond: () => undefined });
     assert.equal(process.listenerCount('SIGINT'), before);
+  });
+});
+
+describe('countLine', () => {
+  it('shows the change in billing.rawRequests next to what the run sent', () => {
+    assert.equal(
+      countLine({ sent: 12, unanswered: 2 }, 4500, 4489),
+      'billing.rawRequests went from 4,500 to 4,489 during this run: a change of 11 for 12 requests sent, of which 2 got no answer. Requests sent with the same token by anything else in that time count too.',
+    );
+  });
+
+  it('says to check the balance when the count cannot be read after the run', () => {
+    assert.match(countLine({ sent: 3, unanswered: 1 }, 4500, undefined), /Could not read billing\.rawRequests/);
   });
 });

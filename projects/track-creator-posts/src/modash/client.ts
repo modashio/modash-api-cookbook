@@ -1,6 +1,7 @@
 import type * as z from 'zod';
 
 import { MockDataMissingError, ModashApiError, NoAnswerError, RequestBudgetExceededError } from './errors.js';
+import { accountInfoSchema } from './responses.js';
 
 export interface ModashRequest {
   path: string;
@@ -91,6 +92,20 @@ export class ModashClient {
   /** Requests this client may still send. */
   get left(): number {
     return this.budget - this.sent;
+  }
+
+  /**
+   * The account's `billing.rawRequests` from `GET /user/info`, or undefined when it cannot be read. The call is free, so
+   * it does not count against the budget, and it is not sent again.
+   */
+  async requestCount(): Promise<number | undefined> {
+    try {
+      const response = await this.transport({ path: 'user/info', query: {} });
+      const parsed = accountInfoSchema.safeParse(response.body);
+      return response.status < 400 && parsed.success ? parsed.data.billing.rawRequests : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   async call<T>(request: ModashRequest, schema: z.ZodType<T>): Promise<T> {

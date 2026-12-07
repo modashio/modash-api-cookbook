@@ -218,6 +218,13 @@ async function runTracking(input: Input, source: Exclude<Source, { kind: 'none' 
       ? `Mock mode: nothing was sent. A run with a token sends ${count(client.sent, 'request')} up to this point. A mock run starts over each time, so a rerun does not carry on from ${shown}.`
       : `${requestsLine(client)} Every page answered so far is in ${shown}. ${next}`;
 
+  // Read before the first request, so a request with no answer can be checked against the account's count at the end.
+  const countBefore = mock ? undefined : await client.requestCount();
+  const printCount = async () => {
+    if (countBefore !== undefined && client.unanswered > 0) {
+      print(countLine(client, countBefore, await client.requestCount()));
+    }
+  };
   const step = command === 'pull-history' ? historyStep(settings) : checkStep(settings);
   const waitsFor = command === 'pull-history' ? 'the request in progress' : 'the creator in progress';
   const outcome = await untilInterrupted(
@@ -231,16 +238,19 @@ async function runTracking(input: Input, source: Exclude<Source, { kind: 'none' 
 
   if (outcome.interrupted) {
     print(`Stopped by Ctrl-C. ${ending()}`);
+    await printCount();
     return 130;
   }
   if (outcome.stoppedBy) {
     print(stopReason(outcome));
     print(ending(stopsUntilFixed(outcome) ? 'Once the problem above is fixed, the same command carries on from there.' : rerun));
+    await printCount();
     return 1;
   }
   const stored = `${count(stores.posts.all().length, 'post')} in ${shown}.`;
   if (!mock) {
     print(`${stored} ${requestsLine(client)}`);
+    await printCount();
   } else {
     const why = source.byDefault ? ', because no token is set' : '';
     print(`${stored} This was mock mode${why}: nothing was sent. A run with a token sends ${count(client.sent, 'request')} for this.`);
@@ -385,6 +395,18 @@ function requestsLine(client: ModashClient): string {
   return client.unanswered > 0
     ? `Requests sent this run: ${number(client.sent)}, of which ${number(client.unanswered)} got no answer. Check your request balance.`
     : `Requests sent this run: ${number(client.sent)}.`;
+}
+
+/**
+ * Which requests with no answer the API counted, from the account's `billing.rawRequests` read before and after the
+ * run. The tool shows the change and does not guess its direction or other use of the same token.
+ */
+export function countLine(client: Pick<ModashClient, 'sent' | 'unanswered'>, before: number, after: number | undefined): string {
+  if (after === undefined) {
+    return 'Could not read billing.rawRequests from GET /v1/user/info after the run. Check your request balance before you run again.';
+  }
+  const change = Math.abs(after - before);
+  return `billing.rawRequests went from ${number(before)} to ${number(after)} during this run: a change of ${number(change)} for ${count(client.sent, 'request')} sent, of which ${number(client.unanswered)} got no answer. Requests sent with the same token by anything else in that time count too.`;
 }
 
 /** Nothing is written and no request is made before the arguments, the environment and the list all pass. Their problems are listed together. */

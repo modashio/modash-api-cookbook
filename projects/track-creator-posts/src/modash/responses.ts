@@ -57,3 +57,6 @@ const youtubeVideoSchema = z.looseObject({
 export const youtubeFeedSchema = z.looseObject({
   videos_list: z.looseObject({ videos: postsOf(youtubeVideoSchema), cursor: optional(id) }),
 });
+
+/** `GET /user/info`: only the RAW API request count is read. */
+export const accountInfoSchema = z.object({ billing: z.object({ rawRequests: z.number() }) });

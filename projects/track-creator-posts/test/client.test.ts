@@ -199,3 +199,34 @@ describe('reading a feed page', () => {
     assert.equal((await feeds.readPage('tiktok', '@example_runner')).nextCursor, '30');
   });
 });
+
+describe('requestCount', () => {
+  const clientAnswering = (answer: Transport) => new ModashClient(answer, { budget: 1, pauseMs: 0 });
+
+  it('reads billing.rawRequests from GET /user/info, outside the request budget', async () => {
+    const paths: string[] = [];
+    const client = clientAnswering(async ({ path }) => {
+      paths.push(path);
+      return { status: 200, body: { error: false, billing: { rawRequests: 4500 } } };
+    });
+    assert.equal(await client.requestCount(), 4500);
+    assert.deepEqual(paths, ['user/info']);
+    assert.equal(client.sent, 0);
+    assert.equal(client.left, 1);
+  });
+
+  it('is undefined for an error answer, an answer without the count, or no answer', async () => {
+    const answers: Transport[] = [
+      async () => ({ status: 401, body: { error: true, code: 'api_token_invalid' } }),
+      async () => ({ status: 200, body: { error: false, billing: {} } }),
+      async () => {
+        throw new Error('socket hang up');
+      },
+    ];
+    for (const answer of answers) {
+      const client = clientAnswering(answer);
+      assert.equal(await client.requestCount(), undefined);
+      assert.equal(client.unanswered, 0);
+    }
+  });
+});
