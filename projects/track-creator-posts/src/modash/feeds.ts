@@ -59,10 +59,9 @@ const isoFromSeconds = (seconds: number | null | undefined): string | null =>
   typeof seconds === 'number' && seconds > 0 && seconds < LATEST_SECONDS ? new Date(seconds * 1000).toISOString() : null;
 
 /** The page's entries turned into posts with `postOf`, and how many it could not turn. */
-function postsIn<T>(entries: (T | null | undefined)[] | null | undefined, postOf: (entry: T) => FeedPost | undefined): Pick<FeedPage, 'posts' | 'unreadable'> {
-  const all = entries ?? [];
-  const posts = compact(all.map((entry) => (entry ? postOf(entry) : undefined)));
-  return { posts, unreadable: all.length - posts.length };
+function postsIn<T>(entries: (T | null | undefined)[], postOf: (entry: T) => FeedPost | undefined): Pick<FeedPage, 'posts' | 'unreadable'> {
+  const posts = compact(entries.map((entry) => (entry ? postOf(entry) : undefined)));
+  return { posts, unreadable: entries.length - posts.length };
 }
 
 function instagramPage(data: z.infer<typeof instagramFeedSchema>): FeedPage {
@@ -85,7 +84,7 @@ function instagramPage(data: z.infer<typeof instagramFeedSchema>): FeedPage {
 }
 
 function tiktokPage(data: z.infer<typeof tiktokFeedSchema>): FeedPage {
-  const page = postsIn(data.user_feed?.items, (item) => {
+  const page = postsIn(data.user_feed.items, (item) => {
     const username = item.author?.uniqueId ?? null;
     return item.id
       ? {
@@ -105,7 +104,7 @@ function tiktokPage(data: z.infer<typeof tiktokFeedSchema>): FeedPage {
 }
 
 function youtubePage(data: z.infer<typeof youtubeFeedSchema>): FeedPage {
-  const page = postsIn(data.videos_list?.videos, (video) =>
+  const page = postsIn(data.videos_list.videos, (video) =>
     video.video_id
       ? {
           postId: video.video_id,
@@ -120,7 +119,7 @@ function youtubePage(data: z.infer<typeof youtubeFeedSchema>): FeedPage {
         }
       : undefined,
   );
-  return { ...page, nextCursor: data.videos_list?.cursor || null };
+  return { ...page, nextCursor: data.videos_list.cursor || null };
 }
 
 export function modashFeeds(client: ModashClient): ModashFeeds {

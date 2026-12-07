@@ -6,7 +6,8 @@ import { describe, it } from 'node:test';
 
 import { type Creator, creatorKey } from '../src/creators.js';
 import { ModashApiError, NoAnswerError, RequestBudgetExceededError } from '../src/modash/errors.js';
-import type { FeedPage, FeedPost, ModashFeeds } from '../src/modash/feeds.js';
+import { ModashClient } from '../src/modash/client.js';
+import { type FeedPage, type FeedPost, modashFeeds, type ModashFeeds } from '../src/modash/feeds.js';
 import { openStore } from '../src/store.js';
 import { checkCreators, type CheckOptions, type CreatorState, type Post, postIn, postKey, pullHistory, stateIn, type Tracker } from '../src/track.js';
 
@@ -450,6 +451,14 @@ describe('failures during a run', () => {
     const tracker = trackerFor(feeds);
     const outcome = await checkCreators(tracker, [BAKER], CHECK);
     assert.equal(outcome.errors.length, 1);
+    assert.equal(tracker.states.get(creatorKey(BAKER)), undefined);
+  });
+
+  it('does not mark a creator checked when the answer is not a feed page', async () => {
+    const client = new ModashClient(async () => ({ status: 200, body: {} }), { budget: 10, pauseMs: 0 });
+    const tracker = trackerFor(modashFeeds(client));
+    const outcome = await checkCreators(tracker, [BAKER], CHECK);
+    assert.match(outcome.errors[0] ?? '', /unexpected_response/);
     assert.equal(tracker.states.get(creatorKey(BAKER)), undefined);
   });
 

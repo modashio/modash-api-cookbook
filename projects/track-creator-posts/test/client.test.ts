@@ -5,7 +5,7 @@ import * as z from 'zod';
 
 import { ModashClient, type ModashResponse, requestUrl, type Transport } from '../src/modash/client.js';
 import { ModashApiError, NoAnswerError, RequestBudgetExceededError, stopsTheRun } from '../src/modash/errors.js';
-import { feedRequest, modashFeeds } from '../src/modash/feeds.js';
+import { feedRequest, modashFeeds, type Platform, PLATFORMS } from '../src/modash/feeds.js';
 
 const REQUEST = feedRequest('instagram', '@example_baker');
 const anything = z.looseObject({});
@@ -179,6 +179,20 @@ describe('reading a feed page', () => {
   it('ends the feed when more is promised with no cursor', async () => {
     assert.equal((await pageOf({ items: [{ pk: '1' }], more_available: true, end_cursor: '' })).nextCursor, null);
   });
+
+  const notAFeed: Record<Platform, unknown[]> = {
+    instagram: [{}, { items: 'oops' }, { items: null }, { more_available: false }],
+    tiktok: [{}, { user_feed: null }, { user_feed: {} }, { user_feed: { items: 'oops' } }],
+    youtube: [{}, { videos_list: null }, { videos_list: {} }, { videos_list: { videos: 'oops' } }],
+  };
+  for (const platform of PLATFORMS) {
+    it(`refuses a ${platform} answer with no list of posts, so it is not read as an empty page`, async () => {
+      for (const body of notAFeed[platform]) {
+        const feeds = modashFeeds(client(scripted([{ status: 200, body }]).transport));
+        await assert.rejects(feeds.readPage(platform, 'example_account'), (error: ModashApiError) => error.code === 'unexpected_response', JSON.stringify(body));
+      }
+    });
+  }
 
   it('reads a TikTok cursor that is a number', async () => {
     const feeds = modashFeeds(client(scripted([{ status: 200, body: { user_feed: { items: [{ id: 7 }] }, hasMore: true, maxCursor: 30 } }]).transport));

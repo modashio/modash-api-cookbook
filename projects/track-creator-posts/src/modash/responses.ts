@@ -1,12 +1,16 @@
 import * as z from 'zod';
 
-// Deliberately permissive: only the fields this project reads are declared, every one may be missing, and a field
-// of an unexpected type reads as missing. The request is spent by the time its answer is read, so one odd value
-// must not throw the whole page away.
+// Only the fields this project reads are declared. The list of posts must be there and be a list: a body without it
+// is not a feed page, so the call fails with `unexpected_response` and the creator is not counted as read. Inside a
+// post, every field may be missing, and a field of an unexpected type reads as missing. The request is spent by the
+// time its answer is read, so one odd value must not throw the whole page away.
 
 const optional = <T extends z.ZodType>(schema: T) => schema.nullish().catch(null);
 
-/** A list whose entries are read one by one: an entry that is not an object reads as null, and the rest still count. */
+/** The page's list of posts, read one by one: an entry that is not an object reads as null, and the rest still count. */
+const postsOf = <T extends z.ZodType>(entry: T) => z.array(optional(entry));
+
+/** A list inside a post, such as its tags. Missing or of the wrong type, it reads as missing. */
 const listOf = <T extends z.ZodType>(entry: T) => optional(z.array(optional(entry)));
 
 const id = z.union([z.string(), z.number()]).transform(String);
@@ -25,7 +29,7 @@ const instagramPostSchema = z.looseObject({
 });
 
 export const instagramFeedSchema = z.looseObject({
-  items: listOf(instagramPostSchema),
+  items: postsOf(instagramPostSchema),
   more_available: optional(z.boolean()),
   end_cursor: optional(id),
 });
@@ -39,7 +43,7 @@ const tiktokPostSchema = z.looseObject({
 });
 
 export const tiktokFeedSchema = z.looseObject({
-  user_feed: optional(z.looseObject({ items: listOf(tiktokPostSchema) })),
+  user_feed: z.looseObject({ items: postsOf(tiktokPostSchema) }),
   hasMore: optional(z.boolean()),
   maxCursor: optional(id),
 });
@@ -51,5 +55,5 @@ const youtubeVideoSchema = z.looseObject({
 });
 
 export const youtubeFeedSchema = z.looseObject({
-  videos_list: optional(z.looseObject({ videos: listOf(youtubeVideoSchema), cursor: optional(id) })),
+  videos_list: z.looseObject({ videos: postsOf(youtubeVideoSchema), cursor: optional(id) }),
 });
