@@ -6,7 +6,13 @@ const WHOLE_ABOVE_0 = 'must be a whole number above 0';
 export const requestBudgetSchema = z.coerce.number({ error: WHOLE_ABOVE_0 }).int({ error: WHOLE_ABOVE_0 }).positive({ error: WHOLE_ABOVE_0 });
 
 const environmentSchema = z.object({
-  MODASH_API_TOKEN: z.string().optional(),
+  // Trimmed, so a pasted line break at the end does no harm. A space or line break inside is refused here,
+  // because fetch would put the whole header, token included, in its error text.
+  MODASH_API_TOKEN: z
+    .string()
+    .trim()
+    .regex(/^[\x21-\x7e]+$/, 'must be one line with no spaces: check for a line break inside the value')
+    .optional(),
   MODASH_REQUEST_BUDGET: requestBudgetSchema.default(100),
 });
 

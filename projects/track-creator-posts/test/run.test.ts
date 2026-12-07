@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { loadConfig } from '../src/config.js';
 import { run, untilInterrupted, UsageError } from '../src/run.js';
 
 const SAMPLE = (name: string) => readFileSync(fileURLToPath(new URL(`../sample-output/${name}`, import.meta.url)), 'utf8');
@@ -104,6 +105,18 @@ describe('checks before a run', () => {
     const message = await usageMessage(folder(), ['check', 'creators.csv', '--max-pages', '0'], { MODASH_REQUEST_BUDGET: 'lots' });
     assert.ok(message.includes('MODASH_REQUEST_BUDGET must be a whole number above 0.'));
     assert.ok(message.includes('--max-pages must be a whole number above 0'));
+  });
+
+  it('refuses a token with a line break inside, and names the variable, not the value', async () => {
+    const message = await usageMessage(folder(), ['check', 'creators.csv'], { MODASH_API_TOKEN: 'abc\ndef' });
+    assert.match(message, /MODASH_API_TOKEN must be one line with no spaces/);
+    assert.ok(!message.includes('abc') && !message.includes('def'), message);
+  });
+
+  it('refuses a token with a space inside', () => usage(folder(), ['find', 'rye'], { MODASH_API_TOKEN: 'abc def' }));
+
+  it('trims a token, so a pasted line break at the end does no harm', () => {
+    assert.deepEqual(loadConfig({ MODASH_API_TOKEN: ' abc\n' }), { config: { apiToken: 'abc', requestBudget: 100 } });
   });
 
   it('refuses a date that is not one', () => usage(folder(), ['pull-history', 'creators.csv', '--since', '2026-02-30']));
