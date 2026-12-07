@@ -113,7 +113,7 @@ schedule and numbers read again show only in `track-example`, or with a token.
 | `--max-requests <n>` | `pull-history`, `check` | Most requests this run may send. `MODASH_REQUEST_BUDGET` by default, or 100. For `check`, at least 4 times `--max-pages`. |
 | `--mock` | `pull-history`, `check`, `find` | Answer from the invented creators, with no token and no network. On by default for `pull-history` and `check` when no token is set. For `find`, search the mock run's posts file in place of `output/posts.jsonl`; a token does not change which file `find` reads. The only switch for mock mode: there is no environment variable for it. |
 
-- **Validation first.** Before anything is sent, the tool reads the whole file, every option and the environment variables. If one is wrong, the run does not start, and it lists the problems it found together.
+- **Validation first.** Before anything is sent, the tool reads the whole file, every option and the environment variables. If one is wrong, the run does not start, and it lists the problems it found together. Spaces around `MODASH_API_TOKEN` are trimmed. A token with a space or a line break inside stops the run, and the message names the variable, never its value.
 - **What is sent.** Each handle is trimmed and put in lower case; a leading `@` in the file is optional. Blank rows are skipped. A creator listed twice is tracked once, at the first row's `check_every_hours`. A row the tool cannot use stops the whole run before anything is sent: up to 20 such rows are listed with their line number and what to fix. Fix or remove them, then run the command again.
 - **Budget.** Every request the tool sends counts against `--max-requests`, a retry included. Before it starts, the run prints the most requests it can send. It stops before the request that would go over. `check` starts a creator only when the budget left covers `--max-pages` pages sent four times each, so the budget never cuts a check off partway, which would mean paying for its pages again. For the default 3 pages, `--max-requests` must be 12 or more.
 - **Results** go to `output/posts.jsonl`, one record per post, and `output/creators.jsonl`, one record per creator with what the tool remembers about it. During a run the tool adds a line each time it reads a post or a creator; the next `pull-history` or `check` starts by rewriting both files to the latest line each. `find` only reads them.
@@ -327,6 +327,7 @@ a request costs in money depends on your plan: see the
 ## What can go wrong
 
 - **A row the tool cannot use.** A platform other than the three, a profile link or a name with spaces in `handle`, a YouTube channel id in place of the handle, or a `check_every_hours` that is not a number above 0. The run does not start and lists each such row with its line number. Fix or remove those lines, then run the command again.
+- **`MODASH_API_TOKEN must be one line with no spaces`.** The token was pasted with a line break or a space inside it. Set it again as one line. The tool never prints the value.
 - **A handle the API does not find.** The creator is listed as failed, with a line that says to fix the handle or remove the row: a rerun fails the same way, and each try is a request.
 - **A creator who changes handle.** On Instagram and TikTok the tool tracks by account id once it knows it, and tells you the new handle. Leave the row as it is: a row with a new handle is a new creator to the tool, with its history pulled again. This tool asks YouTube by the channel's handle, so a renamed channel fails until you update the row.
 - **An account id the API refuses.** The creator is listed as failed on every run. The tool does not go back to the handle by itself, because a handle can pass to another account. To start that creator again from its handle, delete its line in `output/creators.jsonl`.
@@ -358,6 +359,7 @@ a request costs in money depends on your plan: see the
 | `src/estimate.ts` | The arithmetic: requests for the history pull and for a month of checks |
 | `src/creators.ts`, `src/csv.ts` | Reading the creator list from a CSV |
 | `src/store.ts` | The two output files: one line per key, safe to append to after a crash |
+| `src/lock.ts` | The lock file that keeps a second run off the output files |
 | `src/modash/feeds.ts` | The three Modash calls the method makes, and their one post shape |
 | `src/modash/` | The HTTP layer: client with budget and retries, response schemas, errors, mock transport |
 | `src/run.ts`, `src/cli.ts` | The command line: arguments, checks, output |
