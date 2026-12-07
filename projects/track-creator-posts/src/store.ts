@@ -40,6 +40,11 @@ export function openStore<T>(path: string, { keyOf, rowIn, mode }: StoreOptions<
   };
 }
 
+/** The rows in the file, the latest one per key, for a command that only reads. The file is left as it is. */
+export function readStore<T>(path: string, { keyOf, rowIn }: Omit<StoreOptions<T>, 'mode'>): T[] {
+  return existsSync(path) ? linesIn(readFileSync(path, 'utf8'), keyOf, rowIn).latest.map((l) => l.row) : [];
+}
+
 /**
  * Rewrites the file to whole lines, the latest one per key, and returns the rows in it. A line it cannot read stays,
  * so nothing the user wrote is lost, and the file ends in a line break, so the next row does not run into a line a
@@ -47,17 +52,21 @@ export function openStore<T>(path: string, { keyOf, rowIn, mode }: StoreOptions<
  */
 function oneLinePerKey<T>(path: string, keyOf: (row: T) => string, rowIn: (value: unknown) => T | undefined): T[] {
   const text = readFileSync(path, 'utf8');
-  const lines = text
-    .split(/\r?\n/)
-    .filter((line) => line.trim() !== '')
-    .map((line) => ({ line, row: parsed(line, rowIn) }));
-  const [readable, unreadable] = partition(lines, (l): l is { line: string; row: T } => l.row !== undefined);
-  const latest = uniqBy(readable.toReversed(), (l) => keyOf(l.row)).toReversed();
+  const { latest, unreadable } = linesIn(text, keyOf, rowIn);
   const rewritten = [...unreadable, ...latest].map((l) => `${l.line}\n`).join('');
   if (rewritten !== text) {
     writeAtomic(path, rewritten);
   }
   return latest.map((l) => l.row);
+}
+
+function linesIn<T>(text: string, keyOf: (row: T) => string, rowIn: (value: unknown) => T | undefined) {
+  const lines = text
+    .split(/\r?\n/)
+    .filter((line) => line.trim() !== '')
+    .map((line) => ({ line, row: parsed(line, rowIn) }));
+  const [readable, unreadable] = partition(lines, (l): l is { line: string; row: T } => l.row !== undefined);
+  return { latest: uniqBy(readable.toReversed(), (l) => keyOf(l.row)).toReversed(), unreadable };
 }
 
 function parsed<T>(line: string, rowIn: (value: unknown) => T | undefined): T | undefined {

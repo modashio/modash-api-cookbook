@@ -110,19 +110,19 @@ schedule and numbers read again show only in `track-example`, or with a token.
 | `--all` | `check` | Check every creator now, due or not. |
 | `--pages-per-check <n>` | `estimate` | Pages one check reads. 1 by default. |
 | `--max-requests <n>` | `pull-history`, `check` | Most requests this run may send. `MODASH_REQUEST_BUDGET` by default, or 100. For `check`, at least 4 times `--max-pages`. |
-| `--mock` | `pull-history`, `check`, `find` | Answer from the invented creators, with no token and no network. For `find`, read the mock run's posts file. On by default when no token is set. The only switch for mock mode: there is no environment variable for it. |
+| `--mock` | `pull-history`, `check`, `find` | Answer from the invented creators, with no token and no network. On by default for `pull-history` and `check` when no token is set. For `find`, search the mock run's posts file in place of `output/posts.jsonl`; a token does not change which file `find` reads. The only switch for mock mode: there is no environment variable for it. |
 
 - **Validation first.** Before anything is sent, the tool reads the whole file, every option and the environment variables. If one is wrong, the run does not start, and it lists the problems it found together.
 - **What is sent.** Each handle is trimmed and put in lower case; a leading `@` in the file is optional. Blank rows are skipped. A creator listed twice is tracked once, at the first row's `check_every_hours`. A row the tool cannot use stops the whole run before anything is sent: up to 20 such rows are listed with their line number and what to fix. Fix or remove them, then run the command again.
 - **Budget.** Every request the tool sends counts against `--max-requests`, a retry included. Before it starts, the run prints the most requests it can send. It stops before the request that would go over. `check` starts a creator only when the budget left covers `--max-pages` pages sent four times each, so the budget never cuts a check off partway, which would mean paying for its pages again. For the default 3 pages, `--max-requests` must be 12 or more.
-- **Results** go to `output/posts.jsonl`, one record per post, and `output/creators.jsonl`, one record per creator with what the tool remembers about it. During a run the tool adds a line each time it reads a post or a creator; the next run starts by rewriting both files to the latest line each.
+- **Results** go to `output/posts.jsonl`, one record per post, and `output/creators.jsonl`, one record per creator with what the tool remembers about it. During a run the tool adds a line each time it reads a post or a creator; the next `pull-history` or `check` starts by rewriting both files to the latest line each. `find` only reads them.
 - **Mock files.** Every mock run writes `output/mock-posts.jsonl` and `output/mock-creators.jsonl` and starts them over each time.
 - **Resume.** Run the same command again. `pull-history` carries on from the page where it stopped, and `check` skips the creators it already checked in this interval.
 - **Ctrl-C.** `pull-history` lets the request in progress finish, retries included, and stores its page. `check` finishes the creator in progress, so no page is read twice. Then the run stops and prints what it sent. Press Ctrl-C again, a second or more later, to stop at once.
 - **Keep the output private.** `output/` holds creators' posts, captions and numbers next to your list, and a run prints handles in the terminal. `output/` is gitignored. Do not commit, share or screen-record either.
 - **Errors.** An invalid token (`api_token_invalid`), a refused one (HTTP 401 or 403), a balance that cannot cover the call (`not_enough_credits`) or a plan without the endpoint (`feature_not_available`) stops the run with the API's message. Any other failed request is listed at the end with its creator, and a rerun asks for that creator again.
 - **Outages.** Three creators in a row with no answer, a 429 or a server error stop the run.
-- **Exit codes.** 0 when every creator finished, 1 when one failed or the run stopped early, 2 when the run did not start, 130 after Ctrl-C. `find` exits 1 when no posts are stored yet.
+- **Exit codes.** 0 when every creator finished, 1 when one failed or the run stopped early, 2 when the run did not start, 130 after Ctrl-C. `find` exits 0 when no posts are stored yet, and says so.
 
 `npm test` runs the tests offline, with no token and no network.
 
@@ -279,9 +279,9 @@ Results above): 13 posts, one line each.
 
 ## Step 5: find campaign posts in each creator's own feed
 
-`npm run find -- "#examplebrand" @examplebrand "sourdough tin"` sends nothing. It reads
-`output/posts.jsonl` and lists the posts that match at least one term, newest first, and writes them
-to `output/campaign-posts.jsonl` with a `matched` field. Put a hashtag in quotes: a shell reads a
+`npm run find -- "#examplebrand" @examplebrand "sourdough tin"` sends nothing and needs no token. It reads
+`output/posts.jsonl`, or `output/mock-posts.jsonl` with `--mock`, and lists the posts that match at least one term, newest first, and writes them
+to `output/campaign-posts.jsonl` (`output/mock-campaign-posts.jsonl` with `--mock`) with a `matched` field. Put a hashtag in quotes: a shell reads a
 bare `#` as the start of a comment.
 
 | Term | Matches |

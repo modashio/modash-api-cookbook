@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 
 import { loadConfig } from '../src/config.js';
 import { run, untilInterrupted, UsageError } from '../src/run.js';
+import { openStore } from '../src/store.js';
+import { type Post, postIn, postKey } from '../src/track.js';
 
 const SAMPLE = (name: string) => readFileSync(fileURLToPath(new URL(`../sample-output/${name}`, import.meta.url)), 'utf8');
 const LIST = 'platform,handle,check_every_hours\ninstagram,example_baker,6\ntiktok,example_runner,\n';
@@ -43,8 +45,8 @@ describe('track-example', () => {
     assert.equal(code, 0);
     assert.equal(`${out}\n`, SAMPLE('track-example.txt'));
     assert.equal(readFileSync(join(cwd, 'output', 'mock-campaign-posts.jsonl'), 'utf8'), SAMPLE('campaign-posts.jsonl'));
-    // Opening the posts file again leaves one line per post, which is what the saved copy holds.
-    await runIn(cwd, ['find', 'rye', '--mock']);
+    // The rewrite the next run starts with leaves one line per post, which is what the saved copy holds.
+    openStore<Post>(join(cwd, 'output', 'mock-posts.jsonl'), { keyOf: postKey, rowIn: postIn, mode: 'resume' });
     assert.equal(readFileSync(join(cwd, 'output', 'mock-posts.jsonl'), 'utf8'), SAMPLE('posts.jsonl'));
   });
 
@@ -78,7 +80,7 @@ describe('with no token', () => {
   it('starts the last search\'s results over with each mock run', async () => {
     const cwd = folder();
     await runIn(cwd, ['check', 'creators.csv']);
-    await runIn(cwd, ['find', '@examplebrand']);
+    await runIn(cwd, ['find', '@examplebrand', '--mock']);
     await runIn(cwd, ['check', 'creators.csv']);
     assert.throws(() => readFileSync(join(cwd, 'output', 'mock-campaign-posts.jsonl')));
   });
@@ -191,18 +193,35 @@ describe('the budget', () => {
 });
 
 describe('find', () => {
-  it('says so when nothing is stored yet', async () => {
+  it('says so when nothing is stored yet, and exits 0', async () => {
     const { code, out } = await runIn(folder(), ['find', '#examplebrand']);
-    assert.equal(code, 1);
-    assert.match(out, /holds no posts yet\. Run pull-history or check first\./);
+    assert.equal(code, 0);
+    assert.match(out, /^output\/posts\.jsonl holds no posts yet, so nothing matches\. Run pull-history or check first, or add --mock to search what a mock run stored\.$/);
   });
 
-  it('reads what a mock run stored and sends nothing', async () => {
+  it('reads what a mock run stored with --mock, and sends nothing', async () => {
     const cwd = folder();
     await runIn(cwd, ['check', 'creators.csv']);
-    const { code, out } = await runIn(cwd, ['find', '@examplebrand', 'rye']);
+    const { code, out } = await runIn(cwd, ['find', '@examplebrand', 'rye', '--mock']);
     assert.equal(code, 0);
     assert.match(out, /4 of 12 stored posts match @examplebrand or rye/);
+  });
+
+  it('reads output/posts.jsonl without --mock, token or not', async () => {
+    const cwd = folder();
+    await runIn(cwd, ['check', 'creators.csv']);
+    for (const env of [{}, { MODASH_API_TOKEN: 'not-a-real-token' }]) {
+      assert.match((await runIn(cwd, ['find', 'rye'], env)).out, /^output\/posts\.jsonl holds no posts yet/);
+    }
+  });
+
+  it('leaves the posts file as it is, with a line for each time a post was read', async () => {
+    const cwd = folder();
+    await runIn(cwd, ['track-example']);
+    const before = readFileSync(join(cwd, 'output', 'mock-posts.jsonl'), 'utf8');
+    await runIn(cwd, ['find', 'rye', '--mock']);
+    assert.notEqual(before, SAMPLE('posts.jsonl'));
+    assert.equal(readFileSync(join(cwd, 'output', 'mock-posts.jsonl'), 'utf8'), before);
   });
 
   it('refuses no terms, and a bare #', async () => {

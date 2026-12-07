@@ -14,7 +14,7 @@ import { estimate } from './estimate.js';
 import { liveTransport, ModashClient, type ModashRequest, requestUrl } from './modash/client.js';
 import { modashFeeds, REQUESTS_PER_PAGE } from './modash/feeds.js';
 import { type Fixtures, loadFixtures, mockTransport } from './modash/mock.js';
-import { openStore, type Store } from './store.js';
+import { openStore, readStore } from './store.js';
 import {
   checkCreators,
   type CheckOptions,
@@ -86,8 +86,11 @@ export class UsageError extends Error {}
 const MOCK_NOTE = 'the answers come from the invented creators in fixtures/, and nothing is sent.';
 const NO_TOKEN_NOTE = `MODASH_API_TOKEN is not set, so this is mock mode: ${MOCK_NOTE} To read real feeds, set a token from https://marketer.modash.io/developer.`;
 
-/** Where the answers come from: nothing for an estimate or a search of stored posts, the API with a token, else the fixtures (mock mode). */
-type Source = { kind: 'none'; mockFiles: boolean; byDefault: boolean } | { kind: 'mock'; fixtures: Fixtures; byDefault: boolean } | { kind: 'live'; apiToken: string };
+/**
+ * Where the answers come from: nothing for an estimate or a search of stored posts, the API with a token, else the
+ * fixtures (mock mode). A search sends nothing, so --mock alone picks the file it reads, never the token.
+ */
+type Source = { kind: 'none'; mockFiles: boolean } | { kind: 'mock'; fixtures: Fixtures; byDefault: boolean } | { kind: 'live'; apiToken: string };
 
 interface Settings {
   /** --max-pages as given, or undefined: its default depends on the command. */
@@ -261,29 +264,26 @@ async function runExample({ list, settings }: Input, fixtures: Fixtures, cwd: st
   await checkStep(settings)(tracker(), list.creators, print);
 
   print(`\n$ npm run find -- ${EXAMPLE_TERMS.map((term) => (term.startsWith('#') ? `"${term}"` : term)).join(' ')}`);
-  printCampaignPosts(stores.posts, compact(EXAMPLE_TERMS.map(termOf)), files.campaign, cwd, print);
+  printCampaignPosts(stores.posts.all(), compact(EXAMPLE_TERMS.map(termOf)), files.campaign, cwd, print);
 
   print(`\nThis was mock mode: nothing was sent. A run with a token sends ${count(client.sent, 'request')} for this, one per "call" line.`);
   return 0;
 }
 
-function runFind(terms: Term[], source: Extract<Source, { kind: 'none' }>, cwd: string, print: Print): number {
-  const files = filesIn(cwd, source.mockFiles);
+function runFind(terms: Term[], { mockFiles }: Extract<Source, { kind: 'none' }>, cwd: string, print: Print): number {
+  const files = filesIn(cwd, mockFiles);
   const shown = relative(cwd, files.posts);
-  if (source.byDefault) {
-    print(`MODASH_API_TOKEN is not set, so this reads ${shown}, the posts a mock run stored.`);
-  }
-  const posts = openStore<Post>(files.posts, { keyOf: postKey, rowIn: postIn, mode: 'resume' });
-  if (posts.all().length === 0) {
-    print(`${shown} holds no posts yet. Run pull-history or check first.`);
-    return 1;
+  const posts = readStore<Post>(files.posts, { keyOf: postKey, rowIn: postIn });
+  if (posts.length === 0) {
+    const mockHint = mockFiles ? ' with --mock' : ', or add --mock to search what a mock run stored';
+    print(`${shown} holds no posts yet, so nothing matches. Run pull-history or check first${mockHint}.`);
+    return 0;
   }
   printCampaignPosts(posts, terms, files.campaign, cwd, print);
   return 0;
 }
 
-function printCampaignPosts(posts: Store<Post>, terms: Term[], file: string, cwd: string, print: Print): void {
-  const stored = posts.all();
+function printCampaignPosts(stored: Post[], terms: Term[], file: string, cwd: string, print: Print): void {
   const found = campaignPosts(stored, terms);
   for (const post of found) {
     print(campaignLines(post));
@@ -409,7 +409,7 @@ const isCommand = (value: string | undefined): value is Command => (COMMANDS as 
 function sourceFor({ command, options }: Args, config: Config, problems: string[]): Source | undefined {
   const mock = options.mock === true;
   if (command === 'estimate' || command === 'find') {
-    return { kind: 'none', mockFiles: mock || !config.apiToken, byDefault: !mock && !config.apiToken };
+    return { kind: 'none', mockFiles: mock };
   }
   if (config.apiToken && !mock && command !== 'track-example') {
     return { kind: 'live', apiToken: config.apiToken };
