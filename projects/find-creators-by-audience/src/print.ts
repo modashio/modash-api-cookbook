@@ -1,0 +1,154 @@
+import { compact } from 'lodash-es';
+
+import type { Search } from './args.js';
+import { genderName, type Platform, type ResolvedBrief } from './audience.js';
+import type { Coverage } from './coverage.js';
+import { type ModashClient, type ModashRequest, requestUrl } from './modash/client.js';
+import { REPORT_COST, SEARCH_PAGE_HOLD, SEARCH_PAGE_SIZE } from './modash/reads.js';
+import { number, percent, round2 } from './numbers.js';
+import type { Shares } from './shares.js';
+import type { Creator, PageOutcome, ShortlistOutcome } from './shortlist.js';
+
+export type Print = (line: string) => void;
+
+export const printIfAny = (print: Print, text: string): void => {
+  if (text !== '') {
+    print(text);
+  }
+};
+
+export const count = (n: number, noun: string, nouns = `${noun}s`) => `${number(n)} ${n === 1 ? noun : nouns}`;
+export const credits = (n: number) => `${round2(n)} ${n === 1 ? 'credit' : 'credits'}`;
+
+export function coverageLines({ withAudienceData, all }: Coverage, platform: Platform): string {
+  const without = all - withAudienceData;
+  const lines = [`Creators with audience data:  ${number(withAudienceData).padStart(12)}`, `All creators:                 ${number(all).padStart(12)}`];
+  if (without < 0) {
+    lines.push('The two totals disagree, so the tool gives no share. Run the count again.');
+  } else if (all === 0) {
+    lines.push('The search returned no creators for this market.');
+  } else {
+    lines.push(
+      `Without audience data:        ${number(without).padStart(12)}   (${percent(without / all)} of all creators)`,
+      `A search on ${platform} that leaves hasAudienceData out, as find does, returns only the ${number(withAudienceData)} with audience data.`,
+    );
+  }
+  return lines.join('\n');
+}
+
+/** The most the run can cost, said before the first paid call. */
+export function planLine({ pages, reports }: Search, budget: number): string {
+  const most = pages * SEARCH_PAGE_HOLD + reports * REPORT_COST;
+  const parts = compact([
+    `up to ${count(pages, 'page')} of ${SEARCH_PAGE_SIZE} results (${SEARCH_PAGE_HOLD} credits a full page)`,
+    reports > 0 && `up to ${count(reports, 'report')} (${credits(REPORT_COST)} each)`,
+  ]);
+  const over = most > budget + 1e-9 ? ' The run stops before the call that would go over.' : '';
+  return `This run reads ${parts.join(' and buys ')}: at most ${credits(most)}. Its budget is ${credits(budget)}.${over}`;
+}
+
+const shareText = (share: number | null): string => (share === null ? '-' : percent(share));
+
+/** The shares of one creator as one line, in the order the options are listed. Only the filters the search has are shown. */
+function sharesText(shares: Shares, { gender, age, credibility }: ResolvedBrief): string {
+  return compact([
+    ...shares.locations.map(({ title, share }) => `${title} ${shareText(share)}`),
+    gender && `${genderName(gender.id)} ${shareText(shares.gender)}`,
+    age && `aged ${age.label} ${shareText(shares.age)}`,
+    credibility !== undefined && `credibility ${shareText(shares.credibility)}`,
+  ]).join(', ');
+}
+
+const handle = ({ username, userId }: Creator): string => `@${username ?? userId}`;
+
+export function pageLines({ page, total, creators }: PageOutcome, brief: ResolvedBrief): string {
+  const head = page === 0 ? [`The API counts ${count(total, 'result')} for this search.`] : [];
+  const rows = creators.map((creator) => {
+    const shares = creator.matched === null ? 'no shares on the search result' : sharesText(creator.matched, brief);
+    return `${String(creator.rank).padStart(4)}  ${handle(creator).padEnd(26)} ${(creator.followers === null ? '' : number(creator.followers)).padStart(11)}   ${shares}`;
+  });
+  return [...head, ...rows].join('\n');
+}
+
+export function reportLines(creator: Creator, from: 'bought' | 'kept', brief: ResolvedBrief): string {
+  const source = from === 'kept' ? ' (bought by an earlier run, so free now)' : '';
+  const shares = creator.report === null ? [] : [`    ${sharesText(creator.report, brief)}`];
+  return [`report ${handle(creator)}${source}`, ...shares, ...creator.review.map((reason) => `    check by hand: ${reason}`)].join('\n');
+}
+
+export function outcomeSummary({ creators, pagesRead, withoutUserId, unreadable, repeated, emptyPages, nothingNewOnPage, reportsBought, reportsKept, reportErrors }: ShortlistOutcome): string {
+  const lines: string[] = [];
+  if (pagesRead > 0) {
+    lines.push(`Read ${count(pagesRead, 'page')}: ${count(creators.length, 'creator')}.`);
+  }
+  if (withoutUserId > 0) {
+    lines.push(`${count(withoutUserId, 'result')} had no userId and ${withoutUserId === 1 ? 'was' : 'were'} left out.`);
+  }
+  if (unreadable > 0) {
+    lines.push(`${count(unreadable, 'result')} could not be read and ${unreadable === 1 ? 'was' : 'were'} left out. ${unreadable === 1 ? 'It is' : 'They are'} still charged.`);
+  }
+  if (emptyPages > 0) {
+    lines.push(`${count(emptyPages, 'page')} came back empty while the API's total said more results remained. The tool read on: an empty page costs nothing.`);
+  }
+  if (repeated > 0) {
+    lines.push(`${count(repeated, 'result')} repeated a creator already returned and ${repeated === 1 ? 'was' : 'were'} left out.`);
+  }
+  if (nothingNewOnPage !== undefined) {
+    lines.push(`Stopped reading pages: every result on page ${nothingNewOnPage + 1} repeated a creator already returned, so the pages after it were not read or paid for.`);
+  }
+  if (reportsBought + reportsKept > 0) {
+    const kept = reportsKept > 0 ? `, ${number(reportsKept)} kept from an earlier run` : '';
+    const toCheck = creators.filter((creator) => creator.review.length > 0).length;
+    lines.push(`Reports: ${number(reportsBought)} bought${kept}. ${count(toCheck, 'creator')} to check by hand.`);
+  }
+  if (reportErrors.length > 0) {
+    lines.push(reportFailureLine(reportErrors));
+    lines.push(...reportErrors.map((error) => `  error: ${error.message}`));
+  }
+  return lines.join('\n');
+}
+
+export function stopReason({ stoppedBy, failedInARow }: ShortlistOutcome): string {
+  return failedInARow === undefined ? `Stopped: ${stoppedBy?.message}` : `Stopped: ${failedInARow} reports in a row failed. Try again later.`;
+}
+
+/** What the run cost. The tool cannot tell what a call with no clear answer cost, so its hold is shown apart. */
+export function creditsLine(client: ModashClient): string {
+  const confirmed = round2(client.spent - client.unconfirmed);
+  const held = round2(client.unconfirmed);
+  return held > 0
+    ? `Credits this run: ${confirmed}, and up to ${held} more for calls that got no clear answer.`
+    : `Credits this run: ${confirmed}.`;
+}
+
+/**
+ * What the account's balance did during the run, from `billing.credits` in `GET /user/info` read before the first paid
+ * call and again at the end. Printed only after a call with no clear answer, to settle what it cost. The tool shows
+ * the change and does not guess at other use of the same token.
+ */
+export function balanceLine(before: number | undefined, after: number | undefined): string {
+  if (before === undefined || after === undefined) {
+    return `Could not read billing.credits from GET /v1/user/info ${before === undefined ? 'before' : 'after'} the run, so the tool cannot say what those calls cost. Check your balance before you run again.`;
+  }
+  return `billing.credits went from ${round2(before)} to ${round2(after)} during this run: ${credits(before - after)} used. Calls made with the same token by anything else in that time count too.`;
+}
+
+/** One API call as find-example prints it: the request, then what it costs on a run with a token. */
+export function callLine(request: ModashRequest, cost: number): string {
+  const url = requestUrl(request);
+  const sent = request.body === undefined ? '' : ` ${JSON.stringify(request.body)}`;
+  return `call  ${request.method} ${url.pathname}${url.search}${sent}  (${cost === 0 ? 'free' : credits(cost)})`;
+}
+
+/** Says to run again only for the reports a later run can get: a refused request fails the same way next time. */
+function reportFailureLine(reportErrors: ShortlistOutcome['reportErrors']): string {
+  const failed = `${count(reportErrors.length, 'report')} failed.`;
+  const askAgain = reportErrors.filter((error) => error.askAgain).length;
+  if (askAgain === 0) {
+    return failed;
+  }
+  if (askAgain === reportErrors.length) {
+    return `${failed} Run the same command again to ask for ${askAgain === 1 ? 'it' : 'them'}.`;
+  }
+  return `${failed} Run the same command again to ask for the ${number(askAgain)} that got no answer, a server error or "retry later"; the others were refused.`;
+}

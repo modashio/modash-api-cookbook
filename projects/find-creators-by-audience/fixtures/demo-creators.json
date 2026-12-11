@@ -1,0 +1,355 @@
+{
+  "_note": "Invented locations and creators. Mock mode builds locations, search and report answers from them in the shape the API returns; a real answer has more fields. `location` is where the creator is. A creator with no `audience` has no audience data. The location ids are made up: a real id comes from the locations endpoint.",
+  "locations": [
+    {
+      "id": 1001,
+      "name": "United States",
+      "title": "United States",
+      "code": "US"
+    },
+    {
+      "id": 1002,
+      "name": "United Kingdom",
+      "title": "United Kingdom",
+      "code": "GB"
+    },
+    {
+      "id": 1003,
+      "name": "Germany",
+      "title": "Germany",
+      "code": "DE"
+    },
+    {
+      "id": 1004,
+      "name": "Brazil",
+      "title": "Brazil",
+      "code": "BR"
+    },
+    {
+      "id": 2001,
+      "name": "Example City",
+      "title": "Example City, United States",
+      "code": "EX"
+    }
+  ],
+  "creators": [
+    {
+      "platform": "instagram",
+      "userId": "1000000001",
+      "username": "example_runner",
+      "followers": 300000,
+      "location": 1001,
+      "audience": {
+        "genders": {
+          "FEMALE": 0.7,
+          "MALE": 0.3
+        },
+        "ages": {
+          "13-17": 0.05,
+          "18-24": 0.3,
+          "25-34": 0.35,
+          "35-44": 0.2,
+          "45-64": 0.08,
+          "65-": 0.02
+        },
+        "locations": {
+          "1001": 0.6,
+          "1002": 0.2,
+          "1003": 0.1,
+          "1004": 0.1
+        },
+        "credibility": 0.9
+      }
+    },
+    {
+      "platform": "instagram",
+      "userId": "1000000002",
+      "username": "example_baker",
+      "followers": 100000,
+      "location": 1001,
+      "audience": {
+        "genders": {
+          "FEMALE": 0.6,
+          "MALE": 0.4
+        },
+        "ages": {
+          "13-17": 0.1,
+          "18-24": 0.2,
+          "25-34": 0.3,
+          "35-44": 0.2,
+          "45-64": 0.15,
+          "65-": 0.05
+        },
+        "locations": {
+          "1001": 0.45,
+          "1002": 0.35,
+          "1003": 0.1,
+          "1004": 0.1
+        },
+        "credibility": 0.85
+      },
+      "reportAudience": {
+        "genders": {
+          "FEMALE": 0.55,
+          "MALE": 0.45
+        },
+        "ages": {
+          "13-17": 0.1,
+          "18-24": 0.2,
+          "25-34": 0.3,
+          "35-44": 0.2,
+          "45-64": 0.15,
+          "65-": 0.05
+        },
+        "locations": {
+          "1001": 0.45,
+          "1002": 0.35,
+          "1003": 0.1,
+          "1004": 0.1
+        },
+        "credibility": 0.85
+      }
+    },
+    {
+      "platform": "instagram",
+      "userId": "1000000003",
+      "username": "example_chef",
+      "followers": 40000,
+      "location": 1001,
+      "audience": {
+        "genders": {
+          "FEMALE": 0.65,
+          "MALE": 0.35
+        },
+        "ages": {
+          "13-17": 0.1,
+          "18-24": 0.15,
+          "25-34": 0.25,
+          "35-44": 0.3,
+          "45-64": 0.15,
+          "65-": 0.05
+        },
+        "locations": {
+          "1001": 0.3,
+          "1002": 0.1,
+          "1003": 0.4,
+          "1004": 0.2
+        },
+        "credibility": 0.8
+      }
+    },
+    {
+      "platform": "instagram",
+      "userId": "1000000004",
+      "username": "example_gamer",
+      "followers": 500000,
+      "location": 1001,
+      "audience": {
+        "genders": {
+          "FEMALE": 0.2,
+          "MALE": 0.8
+        },
+        "ages": {
+          "13-17": 0.2,
+          "18-24": 0.4,
+          "25-34": 0.3,
+          "35-44": 0.05,
+          "45-64": 0.04,
+          "65-": 0.01
+        },
+        "locations": {
+          "1001": 0.5,
+          "1002": 0.2,
+          "1003": 0.2,
+          "1004": 0.1
+        },
+        "credibility": 0.9
+      }
+    },
+    {
+      "platform": "instagram",
+      "userId": "1000000005",
+      "username": "example_traveler",
+      "followers": 200000,
+      "location": 1002,
+      "audience": {
+        "genders": {
+          "FEMALE": 0.6,
+          "MALE": 0.4
+        },
+        "ages": {
+          "13-17": 0.05,
+          "18-24": 0.25,
+          "25-34": 0.4,
+          "35-44": 0.2,
+          "45-64": 0.08,
+          "65-": 0.02
+        },
+        "locations": {
+          "1001": 0.15,
+          "1002": 0.5,
+          "1003": 0.25,
+          "1004": 0.1
+        },
+        "credibility": 0.95
+      }
+    },
+    {
+      "platform": "instagram",
+      "userId": "1000000006",
+      "username": "example_dancer",
+      "followers": 60000,
+      "location": 1001,
+      "audience": {
+        "genders": {
+          "FEMALE": 0.75,
+          "MALE": 0.25
+        },
+        "ages": {
+          "13-17": 0.1,
+          "18-24": 0.4,
+          "25-34": 0.3,
+          "35-44": 0.1,
+          "45-64": 0.08,
+          "65-": 0.02
+        },
+        "locations": {
+          "1001": 0.5,
+          "1002": 0.1,
+          "1003": 0.1,
+          "1004": 0.3
+        },
+        "credibility": 0.6
+      }
+    },
+    {
+      "platform": "instagram",
+      "userId": "1000000007",
+      "username": "example_potter",
+      "followers": 20000,
+      "location": 1001
+    },
+    {
+      "platform": "instagram",
+      "userId": "1000000008",
+      "username": "example_painter",
+      "followers": 80000,
+      "location": 1001
+    },
+    {
+      "platform": "instagram",
+      "userId": "1000000009",
+      "username": "example_florist",
+      "followers": 5000,
+      "location": 1001
+    },
+    {
+      "platform": "tiktok",
+      "userId": "7000000000000000001",
+      "username": "example_singer",
+      "followers": 800000,
+      "location": 1001,
+      "audience": {
+        "genders": {
+          "FEMALE": 0.7,
+          "MALE": 0.3
+        },
+        "ages": {
+          "13-17": 0.2,
+          "18-24": 0.5,
+          "25-34": 0.2,
+          "35-44": 0.05,
+          "45-64": 0.04,
+          "65-": 0.01
+        },
+        "locations": {
+          "1001": 0.4,
+          "1002": 0.1,
+          "1003": 0.1,
+          "1004": 0.4
+        }
+      }
+    },
+    {
+      "platform": "tiktok",
+      "userId": "7000000000000000002",
+      "username": "example_skater",
+      "followers": 90000,
+      "location": 1001,
+      "audience": {
+        "genders": {
+          "FEMALE": 0.3,
+          "MALE": 0.7
+        },
+        "ages": {
+          "13-17": 0.3,
+          "18-24": 0.4,
+          "25-34": 0.2,
+          "35-44": 0.05,
+          "45-64": 0.04,
+          "65-": 0.01
+        },
+        "locations": {
+          "1001": 0.7,
+          "1002": 0.1,
+          "1003": 0.1,
+          "1004": 0.1
+        }
+      }
+    },
+    {
+      "platform": "youtube",
+      "userId": "UC00000000000000000001",
+      "username": "example_techreviews",
+      "followers": 2000000,
+      "location": 1001,
+      "audience": {
+        "genders": {
+          "FEMALE": 0.2,
+          "MALE": 0.8
+        },
+        "ages": {
+          "13-17": 0.05,
+          "18-24": 0.25,
+          "25-34": 0.4,
+          "35-44": 0.2,
+          "45-64": 0.08,
+          "65-": 0.02
+        },
+        "locations": {
+          "1001": 0.5,
+          "1002": 0.2,
+          "1003": 0.2,
+          "1004": 0.1
+        }
+      }
+    },
+    {
+      "platform": "youtube",
+      "userId": "UC00000000000000000002",
+      "username": "example_gardener",
+      "followers": 150000,
+      "location": 1002,
+      "audience": {
+        "genders": {
+          "FEMALE": 0.6,
+          "MALE": 0.4
+        },
+        "ages": {
+          "13-17": 0.0,
+          "18-24": 0.1,
+          "25-34": 0.2,
+          "35-44": 0.3,
+          "45-64": 0.3,
+          "65-": 0.1
+        },
+        "locations": {
+          "1001": 0.3,
+          "1002": 0.5,
+          "1003": 0.1,
+          "1004": 0.1
+        }
+      }
+    }
+  ]
+}

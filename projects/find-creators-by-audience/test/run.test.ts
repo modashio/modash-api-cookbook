@@ -1,0 +1,854 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+
+import { UsageError } from '../src/args.js';
+import { run, untilInterrupted } from '../src/run.js';
+
+
+interface Sent {
+  url: string;
+  method: string | undefined;
+  body: unknown;
+}
+
+/** An invented balance, as `GET /user/info` returns it. */
+const accountInfo = (credits: number) => ({ error: false, user: {}, billing: { credits, rawRequests: 0 }, rateLimits: { discoveryRatelimit: 10, rawRatelimit: 10 } });
+
+/**
+ * Replaces `fetch` with `answer` for the length of `work`, and returns every request it saw. `GET /user/info` is
+ * answered with `balances`, one per read, and is left out of the list: `accountReads` counts it.
+ */
+async function withApi(answer: (sent: Sent) => { status: number; body: unknown }, work: () => Promise<void>, balances: number[] = [1000]): Promise<Sent[]> {
+  const requests: Sent[] = [];
+  const realFetch = globalThis.fetch;
+  accountReads = 0;
+  globalThis.fetch = async (url, init) => {
+    const sent = { url: String(url), method: init?.method, body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined };
+    if (sent.url === 'https://api.modash.io/v1/user/info') {
+      accountReads += 1;
+      return new Response(JSON.stringify(accountInfo(balances.shift() ?? 1000)), { status: 200 });
+    }
+    requests.push(sent);
+    const { status, body } = answer(sent);
+    return new Response(JSON.stringify(body), { status });
+  };
+  try {
+    await work();
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  return requests;
+}
+
+/** How many times the last `withApi` read the balance. */
+let accountReads = 0;
+
+const result = (n: number) => ({
+  userId: String(n),
+  profile: { username: `example_${n}`, url: `https://www.instagram.com/example_${n}/`, followers: n * 1000 },
+  match: { audience: { genders: [{ code: 'FEMALE', weight: 0.7 }] } },
+});
+
+/** An API that knows one location, returns two results, and has a report for each. */
+const exampleApi = ({ url }: Sent) => {
+  if (url.includes('/locations?')) {
+    return { status: 200, body: { error: false, locations: [{ id: 1001, name: 'United States', title: 'United States' }], total: 1 } };
+  }
+  if (url.endsWith('/search')) {
+    return { status: 200, body: { error: false, total: 2, lookalikes: [result(1), result(2)], directs: [], isExactMatch: true } };
+  }
+  return { status: 200, body: { error: false, profile: { userId: '1', audience: { genders: [{ code: 'FEMALE', weight: 0.5 }], ages: [], geoCountries: [] } } } };
+};
+
+describe('command line', () => {
+  let dir: string;
+  let lines: string[];
+  const print = (line: string) => lines.push(line);
+  const go = (...argv: string[]) => run({ argv, env: {}, cwd: dir, print });
+  const live = (...argv: string[]) => run({ argv: [...argv, '--max-credits', '5'], env: { MODASH_API_TOKEN: 'test-token' }, cwd: dir, print });
+  const out = () => lines.join('\n');
+  /** The one results file the runs so far wrote, by its name in output/. */
+  const resultsName = () => {
+    const names = readdirSync(join(dir, 'output')).filter((name) => name.endsWith('.jsonl'));
+    assert.equal(names.length, 1);
+    return names[0] ?? '';
+  };
+  const resultLines = () => readFileSync(join(dir, 'output', resultsName()), 'utf8').trimEnd().split('\n');
+  const problems = (...expected: RegExp[]) => (error: unknown) => {
+    assert.ok(error instanceof UsageError);
+    for (const pattern of expected) {
+      assert.match(error.message, pattern);
+    }
+    return true;
+  };
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'audience-cli-'));
+    lines = [];
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('find-example reproduces the sample output and the sample results', async () => {
+    const sample = (name: string) => readFileSync(new URL(`../sample-output/${name}`, import.meta.url), 'utf8');
+    assert.equal(await go('find-example'), 0);
+    assert.equal(`${out()}\n`, sample('find-example.txt'));
+    assert.match(resultsName(), /^mock-results-instagram-[0-9a-f]{8}\.jsonl$/);
+    assert.equal(readFileSync(join(dir, 'output', resultsName()), 'utf8'), sample('results.jsonl'));
+  });
+
+  it('find-example prints one call line per API call, each with its cost', async () => {
+    await go('find-example');
+    const calls = lines.filter((line) => line.startsWith('call  '));
+    assert.deepEqual(
+      calls.map((line) => line.replace(/ \{.*\}/, '')),
+      [
+        'call  GET /v1/instagram/locations?query=United+States&limit=1000  (free)',
+        'call  GET /v1/user/info  (free)',
+        'call  POST /v1/instagram/search  (0.05 credits)',
+        'call  POST /v1/instagram/search  (0.07 credits)',
+        'call  GET /v1/instagram/locations?query=United+States&limit=1000  (free)',
+        'call  GET /v1/user/info  (free)',
+        'call  POST /v1/instagram/search  (0.03 credits)',
+        'call  GET /v1/instagram/profile/1000000001/report  (1 credit)',
+        'call  GET /v1/instagram/profile/1000000002/report  (1 credit)',
+      ],
+    );
+    assert.match(lines.at(-1) ?? '', /A run with a token costs 2\.03 credits for this\.$/);
+  });
+
+  it('coverage counts a market in mock mode, and says what the run costs with a token', async () => {
+    assert.equal(await go('coverage', 'instagram', '--creator-location', 'United States', '--followers', '10000-500000'), 0);
+    assert.match(lines[0] ?? '', /MODASH_API_TOKEN is not set, so this is mock mode/);
+    assert.match(out(), /Market: instagram, creators in United States, 10,000 to 500,000 followers\./);
+    assert.match(out(), /Creators with audience data: +5\nAll creators: +7\nWithout audience data: +2 {3}\(28\.57% of all creators\)/);
+    assert.equal(lines.at(-1), 'This was mock mode, because no token is set: the answers came from the invented creators, and nothing was spent. A run with a token costs 0.12 credits for this.');
+    assert.equal(existsSync(join(dir, 'output')), false);
+  });
+
+  it('coverage sends two searches that differ only in hasAudienceData, and prints the credits', async () => {
+    const totals = [900, 1000];
+    const requests = await withApi(
+      (sent) => (sent.url.includes('/locations?') ? exampleApi(sent) : { status: 200, body: { error: false, total: totals.shift(), lookalikes: [result(1)], directs: [] } }),
+      async () => {
+        assert.equal(await live('coverage', 'tiktok', '--creator-location', 'United States', '--followers', '10000+'), 0);
+      },
+    );
+    assert.deepEqual(
+      requests.slice(1).map(({ body }) => body),
+      [true, false].map((hasAudienceData) => ({
+        page: 0,
+        sort: { field: 'followers', direction: 'desc' },
+        filter: { influencer: { location: [1001], followers: { min: 10_000 }, hasAudienceData } },
+      })),
+    );
+    assert.match(out(), /Without audience data: +100 {3}\(10% of all creators\)/);
+    assert.equal(lines.at(-1), 'Credits this run: 0.02.');
+  });
+
+  it('coverage gives no share when the two totals disagree, and stops on a failed search', async () => {
+    const totals = [1000, 900];
+    await withApi(
+      () => ({ status: 200, body: { error: false, total: totals.shift(), lookalikes: [], directs: [] } }),
+      async () => {
+        assert.equal(await live('coverage', 'tiktok', '--followers', '10000+'), 0);
+      },
+    );
+    assert.match(out(), /The two totals disagree, so the tool gives no share\./);
+    lines = [];
+    await withApi(
+      () => ({ status: 401, body: { error: true, code: 'api_token_invalid', message: 'bad token' } }),
+      async () => {
+        assert.equal(await live('coverage', 'tiktok', '--followers', '10000+'), 1);
+      },
+    );
+    assert.match(out(), /Stopped: tiktok\/search: HTTP 401 api_token_invalid/);
+    assert.equal(lines.at(-1), 'Credits this run: 0.');
+  });
+
+  it('coverage lists every problem with its options before any call', async () => {
+    await assert.rejects(
+      go('coverage', 'tiktok', '--followers', '12000-90000', '--gender', 'female=60', '--max-credits', '0.2'),
+      problems(/--followers takes whole thousands/, /coverage does not take --gender\./, /--max-credits must be 0\.3 or more, got 0\.2\./),
+    );
+    await assert.rejects(go('coverage', 'tiktok'), problems(/Give at least one of --creator-location and --followers\./));
+    await assert.rejects(go('find', 'instagram', '--gender', 'female=60', '--followers', '10000+'), problems(/find does not take --followers\./));
+    await assert.rejects(go('coverage', 'instagram', '--creator-location', 'united'), problems(/Give --creator-location one of these titles in full\./));
+  });
+
+  it('coverage says the totals disagree when the total of all creators is the smaller one, also when it is 0', async () => {
+    const totals = [5, 0];
+    await withApi(
+      () => ({ status: 200, body: { error: false, total: totals.shift(), lookalikes: [], directs: [] } }),
+      async () => {
+        assert.equal(await live('coverage', 'tiktok', '--followers', '10000+'), 0);
+      },
+    );
+    assert.match(out(), /The two totals disagree/);
+    assert.doesNotMatch(out(), /returned no creators/);
+    lines = [];
+    await withApi(
+      () => ({ status: 200, body: { error: false, total: 0, lookalikes: [], directs: [] } }),
+      async () => {
+        assert.equal(await live('coverage', 'tiktok', '--followers', '10000+'), 0);
+      },
+    );
+    assert.match(out(), /The search returned no creators for this market\./);
+  });
+
+  it('find-example runs on its fixed settings, whatever budget the environment or .env sets', async () => {
+    const sample = readFileSync(new URL('../sample-output/find-example.txt', import.meta.url), 'utf8');
+    for (const MODASH_CREDIT_BUDGET of ['0.2', '1', 'abc']) {
+      lines = [];
+      assert.equal(await run({ argv: ['find-example'], env: { MODASH_CREDIT_BUDGET }, cwd: dir, print }), 0);
+      assert.equal(`${out()}\n`, sample);
+    }
+  });
+
+  it('refuses an option given twice when it takes one value, with every other problem in the same list', async () => {
+    await assert.rejects(
+      go('find', 'instagram', '--gender', 'female=60', '--gender', 'male=40', '--max-credits', '1', '--max-credits', '100', '--pages', '0'),
+      problems(/--gender is given more than once\. It takes one value\./, /--max-credits is given more than once/, /--pages must be a whole number from 1 to 666, got "0"/),
+    );
+    await assert.rejects(go('find', 'instagram', '--age', '18-24=30', '--age', '25-34=30'), problems(/--age is given more than once/));
+    assert.equal(await go('find', 'instagram', '--location', 'United States=25', '--location', 'United Kingdom=25'), 0);
+  });
+
+  it('takes numbers typed in plain digits only', async () => {
+    await assert.rejects(go('find', 'instagram', '--gender', 'female=60', '--max-credits', '0x10'), problems(/--max-credits must be a number of 0\.15 or more.*got "0x10"/));
+    await assert.rejects(go('find', 'instagram', '--gender', 'female=60', '--reports', ''), problems(/--reports must be a whole number, 0 or more, got ""/));
+    await assert.rejects(go('find', 'instagram', '--gender', 'female=60', '--pages', '1e1'), problems(/--pages must be a whole number/));
+    await assert.rejects(
+      run({ argv: ['find', 'instagram', '--gender', 'female=60'], env: { MODASH_CREDIT_BUDGET: '0x10' }, cwd: dir, print }),
+      problems(/MODASH_CREDIT_BUDGET a number of 0\.15 or more/),
+    );
+  });
+
+  it('does not start, and pays for nothing, when it cannot write to the output folder', async () => {
+    writeFileSync(join(dir, 'output'), 'a file where the folder should be');
+    const requests = await withApi(exampleApi, async () => {
+      await assert.rejects(live('find', 'instagram', '--gender', 'female=60', '--reports', '1'), problems(/the tool cannot write its results to output\/\. Nothing was spent\./));
+    });
+    assert.deepEqual(requests, []);
+  });
+
+  it('ends a mock run that stops early by saying it was mock mode', async () => {
+    await assert.rejects(go('find', 'instagram', '--location', 'Atlantis=20'), problems(/no location titled "Atlantis"/, /\nMock mode: nothing was sent and nothing was spent\.$/));
+    assert.equal(await go('find', 'instagram', '--gender', 'female=60', '--reports', '2', '--max-credits', '1.5'), 1);
+    assert.match(lines.at(-1) ?? '', /^Mock mode: the answers came from the invented creators, and nothing was spent\./);
+    lines = [];
+    assert.equal(await go('coverage', 'instagram', '--followers', '10000+', '--max-credits', '0.3'), 0);
+  });
+
+  it('says so when it stops reading pages because every result on a page was a repeat', async () => {
+    const fullPage = { error: false, total: 9999, lookalikes: Array.from({ length: 15 }, (_, i) => result(i + 1)), directs: [] };
+    const requests = await withApi(
+      () => ({ status: 200, body: fullPage }),
+      async () => {
+        assert.equal(await live('find', 'instagram', '--gender', 'female=60', '--pages', '20'), 0);
+      },
+    );
+    assert.equal(requests.length, 2);
+    assert.match(out(), /15 results repeated a creator already returned and were left out\./);
+    assert.match(out(), /Stopped reading pages: every result on page 2 repeated a creator already returned, so the pages after it were not read or paid for\./);
+  });
+
+  it('find-example takes no arguments and no options, and needs no token', async () => {
+    await assert.rejects(go('find-example', 'tiktok'), /find-example takes no arguments and no options/);
+    await assert.rejects(go('find-example', '--reports', '3'), /find-example takes no arguments and no options/);
+    assert.equal(await run({ argv: ['find-example'], env: {}, cwd: dir, print }), 0);
+  });
+
+  it('runs in mock mode when no token is set, and says so on the first line and the last', async () => {
+    assert.equal(await go('find', 'instagram', '--gender', 'female=60'), 0);
+    assert.equal(
+      lines[0],
+      'MODASH_API_TOKEN is not set, so this is mock mode: the answers come from the invented creators in fixtures/, and nothing is sent. To search real creators, set a token from https://marketer.modash.io/developer.',
+    );
+    assert.equal(lines.at(-1), `Results in output/${resultsName()}. This was mock mode, because no token is set: the answers came from the invented creators, and nothing was spent. A run with a token costs 0.05 credits for this.`);
+    assert.doesNotMatch(out(), /^call /m);
+    assert.equal(existsSync(join(dir, 'output', 'reports')), false);
+  });
+
+  it('--mock keeps a run with a token off the network', async () => {
+    const requests = await withApi(exampleApi, async () => {
+      assert.equal(await run({ argv: ['find', 'tiktok', '--mock', '--gender', 'female=60'], env: { MODASH_API_TOKEN: 'test-token' }, cwd: dir, print }), 0);
+    });
+    assert.equal(requests.length, 0);
+    assert.ok(lines[0]?.startsWith('Mock mode: '));
+    assert.match(lines.at(-1) ?? '', /This was mock mode: the answers came from the invented creators, and nothing was spent/);
+  });
+
+  it('reads no MODASH_MOCK variable: --mock is the only switch', async () => {
+    assert.equal(await run({ argv: ['find', 'instagram', '--gender', 'female=60'], env: { MODASH_MOCK: 'false' }, cwd: dir, print }), 0);
+    assert.match(lines[0] ?? '', /^MODASH_API_TOKEN is not set, so this is mock mode/);
+    lines = [];
+    const requests = await withApi(exampleApi, async () => {
+      await run({ argv: ['find', 'tiktok', '--gender', 'female=60'], env: { MODASH_API_TOKEN: 'test-token', MODASH_MOCK: 'true' }, cwd: dir, print });
+    });
+    assert.ok(requests.length > 0);
+  });
+
+  it('treats an empty token, or one an editor left unexpanded, as no token', async () => {
+    for (const token of ['', '  ', '${MODASH_API_TOKEN}']) {
+      lines = [];
+      assert.equal(await run({ argv: ['find', 'instagram', '--gender', 'female=60'], env: { MODASH_API_TOKEN: token }, cwd: dir, print }), 0);
+      assert.match(lines[0] ?? '', /so this is mock mode/);
+    }
+  });
+
+  it('refuses a token with a line break inside, without printing it', async () => {
+    const withToken = run({ argv: ['find', 'instagram', '--mock', '--gender', 'female=60'], env: { MODASH_API_TOKEN: 'secret-part\nrest' }, cwd: dir, print });
+    await assert.rejects(withToken, (error: unknown) => error instanceof UsageError && /MODASH_API_TOKEN/.test(error.message) && !/secret-part/.test(error.message));
+  });
+
+  it('lists every problem at once, before anything is sent or written', async () => {
+    const requests = await withApi(exampleApi, async () => {
+      await assert.rejects(
+        live('find', 'tiktok', '--location', 'United States', '--gender', 'women=60', '--age', '18-30=20', '--credibility', '0.6', '--sort', 'views', '--pages', '0', '--reports', 'two'),
+        problems(
+          /The run did not start:/,
+          /--location takes a value and a share, such as "United States=25", got "United States"\./,
+          /--gender takes female or male, got "women"\./,
+          /--age takes one of .*, got "18-30"\./,
+          /--credibility takes a share as a percentage from 1 to 100, such as 60 for 60%, got "0\.6"\./,
+          /--sort takes location, gender, age, got "views"\./,
+          /--pages must be a whole number from 1 to 666, got "0"\./,
+          /--reports must be a whole number, 0 or more, got "two"\./,
+        ),
+      );
+    });
+    assert.equal(requests.length, 0);
+    assert.equal(existsSync(join(dir, 'output')), false);
+  });
+
+  it('refuses credibility off Instagram, where the search has no such filter', async () => {
+    for (const platform of ['tiktok', 'youtube']) {
+      await assert.rejects(go('find', platform, '--gender', 'female=60', '--credibility', '75'), problems(new RegExp(`--credibility works on instagram only: the ${platform} search has no credibility filter\\.`)));
+    }
+    assert.equal(await go('find', 'instagram', '--gender', 'female=60', '--credibility', '75'), 0);
+  });
+
+  it('refuses a sort with no filter behind it, more reports than results, and the same location twice', async () => {
+    await assert.rejects(go('find', 'instagram', '--gender', 'female=60', '--sort', 'age'), problems(/--sort age needs --age/));
+    await assert.rejects(go('find', 'instagram', '--gender', 'female=60', '--reports', '16'), problems(/--reports 16 is more than the 15 results --pages 1 can return\./));
+    await assert.rejects(go('find', 'instagram', '--location', 'Germany=20', '--location', 'germany=30'), problems(/The same --location is given twice\./));
+    await assert.rejects(go('find', 'instagram', '--credibility', '75'), problems(/Give at least one of --location, --gender and --age\./));
+  });
+
+  it('refuses a budget that cannot cover one page of results, from the option or the environment', async () => {
+    await assert.rejects(go('find', 'instagram', '--gender', 'female=60', '--max-credits', '0.1'), problems(/--max-credits must be a number of 0\.15 or more, the hold of one page of results, got "0\.1"\./));
+    await assert.rejects(run({ argv: ['find', 'instagram', '--gender', 'female=60'], env: { MODASH_CREDIT_BUDGET: 'lots' }, cwd: dir, print }), problems(/MODASH_CREDIT_BUDGET a number of 0\.15 or more/));
+  });
+
+  it('needs a platform, and names the three', async () => {
+    await assert.rejects(go('find', '--gender', 'female=60'), problems(/find takes a platform, got nothing\./, /Usage:/));
+    await assert.rejects(go('find', 'twitch', '--gender', 'female=60'), problems(/"twitch" is not a platform\. Use instagram, tiktok, youtube\./));
+    await assert.rejects(go('locations', 'instagram'), problems(/locations takes a platform and the text to look up, got "instagram"\./));
+    await assert.rejects(go('locations', 'instagram', 'united', '--reports', '2'), problems(/locations does not take --reports\./));
+  });
+
+  it('stops before any paid call when a location is not in the dictionary, and names every one that is not', async () => {
+    const requests = await withApi(
+      ({ url }) => ({ status: 200, body: { error: false, locations: url.includes('query=Germany') ? [{ id: 1003, name: 'Germany', title: 'Germany' }] : [] } }),
+      async () => {
+        await assert.rejects(
+          live('find', 'instagram', '--location', 'Germany=20', '--location', 'Atlantis=20', '--location', 'Mu=20', '--reports', '2'),
+          problems(/The run did not start:/, /no location titled "Atlantis"/, /no location titled "Mu"/),
+        );
+      },
+    );
+    assert.deepEqual(requests.map((r) => r.method), ['GET', 'GET', 'GET']);
+    assert.equal(existsSync(join(dir, 'output')), false);
+  });
+
+  it('with a token: looks up the location, searches, buys the reports asked for, and says what it spent', async () => {
+    const requests = await withApi(exampleApi, async () => {
+      assert.equal(await live('find', 'instagram', '--location', 'united states=25', '--gender', 'female=60', '--sort', 'gender', '--reports', '1'), 0);
+    });
+    assert.deepEqual(
+      requests.map((r) => `${r.method} ${r.url}`),
+      ['GET https://api.modash.io/v1/instagram/locations?query=united+states&limit=1000', 'POST https://api.modash.io/v1/instagram/search', 'GET https://api.modash.io/v1/instagram/profile/1/report'],
+    );
+    assert.deepEqual(requests[1]?.body, {
+      page: 0,
+      sort: { field: 'audienceGender', direction: 'desc' },
+      filter: { audience: { location: [{ id: 1001, weight: 0.25 }], gender: { id: 'FEMALE', weight: 0.6 } } },
+    });
+    assert.doesNotMatch(out(), /mock mode/i);
+    assert.match(out(), /check by hand: the report puts the female share at 50%, under the 60% asked/);
+    assert.match(out(), /check by hand: the report gives no figure for the share in United States/);
+    assert.equal(lines.at(-1), `Results in output/${resultsName()}. Credits this run: 1.02.`);
+    assert.match(resultsName(), /^results-instagram-[0-9a-f]{8}\.jsonl$/);
+    assert.equal(resultLines().length, 2);
+  });
+
+  it('a rerun reads the page again and does not buy the report again', async () => {
+    await withApi(exampleApi, async () => {
+      await live('find', 'instagram', '--gender', 'female=60', '--reports', '1');
+    });
+    lines = [];
+    const requests = await withApi(exampleApi, async () => {
+      assert.equal(await live('find', 'instagram', '--gender', 'female=60', '--reports', '1'), 0);
+    });
+    assert.deepEqual(requests.map((r) => r.method), ['POST']);
+    assert.match(out(), /report @example_1 \(bought by an earlier run, so free now\)/);
+    assert.equal(lines.at(-1), `Results in output/${resultsName()}. Credits this run: 0.02.`);
+    assert.equal(resultLines().length, 2);
+  });
+
+  it('stops before the report the budget cannot cover, keeps the search results, and exits 1', async () => {
+    const requests = await withApi(exampleApi, async () => {
+      assert.equal(await run({ argv: ['find', 'instagram', '--gender', 'female=60', '--reports', '2', '--max-credits', '1.5'], env: { MODASH_API_TOKEN: 'test-token' }, cwd: dir, print }), 1);
+    });
+    assert.equal(requests.length, 2);
+    assert.match(out(), /at most 2\.15 credits\. Its budget is 1\.5 credits\. The run stops before the call that would go over\./);
+    assert.match(out(), /Stopped: the next call could take this run over its budget of 1\.5 credits \(spent or held 1\.02\)/);
+    assert.match(lines.at(-1) ?? '', /^Credits this run: 1\.02\. Every result answered so far is in output\/results-instagram-[0-9a-f]{8}\.jsonl\.$/);
+    assert.doesNotMatch(out(), /Run the same command again/);
+  });
+
+  it('a mock run the budget stops says nothing was spent and that a rerun starts over', async () => {
+    assert.equal(await go('find', 'instagram', '--gender', 'female=60', '--reports', '2', '--max-credits', '1.5'), 1);
+    assert.equal(lines.at(-1), `Mock mode: the answers came from the invented creators, and nothing was spent. A mock run starts over each time, so a rerun does not carry on from output/${resultsName()}.`);
+    assert.doesNotMatch(out(), /Credits this run|Run the same command again/);
+  });
+
+  it('stops when the API refuses the token, without printing it', async () => {
+    await withApi(
+      () => ({ status: 401, body: { error: true, code: 'api_token_invalid', message: 'Invalid token' } }),
+      async () => {
+        assert.equal(await live('find', 'instagram', '--gender', 'female=60'), 1);
+      },
+    );
+    assert.match(out(), /Stopped: instagram\/search: HTTP 401 api_token_invalid/);
+    assert.match(lines.at(-1) ?? '', /Once the problem above is fixed, the same command carries on from there\.$/);
+    assert.doesNotMatch(out(), /Run the same command again|test-token/);
+  });
+
+  it('exits 1 when a free lookup fails, before anything is written', async () => {
+    await withApi(
+      () => ({ status: 401, body: { error: true, code: 'api_token_invalid', message: 'Invalid token' } }),
+      async () => {
+        assert.equal(await live('find', 'instagram', '--location', 'Germany=20'), 1);
+        assert.equal(await run({ argv: ['locations', 'instagram', 'ger'], env: { MODASH_API_TOKEN: 'test-token' }, cwd: dir, print }), 1);
+      },
+    );
+    assert.match(out(), /Stopped: instagram\/locations: HTTP 401 api_token_invalid/);
+    assert.equal(existsSync(join(dir, 'output')), false);
+  });
+
+  it('exits 1 and says to run again when a report fails', async () => {
+    await withApi(
+      (sent) => (sent.url.endsWith('/report') ? { status: 503, body: { error: true, code: 'retry_later', message: 'Retry later' } } : exampleApi(sent)),
+      async () => {
+        assert.equal(await live('find', 'instagram', '--gender', 'female=60', '--reports', '1'), 1);
+      },
+    );
+    assert.match(out(), /1 report failed\. Run the same command again to ask for it\.\n {2}error: @example_1: instagram\/profile\/1\/report: HTTP 503 retry_later/);
+    assert.equal(lines.at(-1), `Results in output/${resultsName()}. Credits this run: 0.02.`);
+  });
+
+  it('does not say to run again when the API refused the report', async () => {
+    await withApi(
+      (sent) => (sent.url.endsWith('/report') ? { status: 404, body: { error: true, code: 'not_found', message: 'Not found' } } : exampleApi(sent)),
+      async () => {
+        assert.equal(await live('find', 'instagram', '--gender', 'female=60', '--reports', '1'), 1);
+      },
+    );
+    assert.match(out(), /1 report failed\.\n {2}error: @example_1:/);
+    assert.doesNotMatch(out(), /Run the same command again/);
+  });
+
+  it('shows no shares for a result that carries none, as the reference lists for YouTube', async () => {
+    assert.equal(await go('find', 'youtube', '--location', 'United Kingdom=40', '--reports', '1'), 0);
+    assert.match(out(), / {3}1 {2}@example_gardener +150,000 {3}no shares on the search result/);
+    assert.match(out(), /report @example_gardener\n {4}United Kingdom 50%/);
+  });
+
+  it('locations lists ids and titles, and says the list is invented in mock mode', async () => {
+    assert.equal(await go('locations', 'instagram', 'united'), 0);
+    assert.deepEqual(lines.slice(1, 4), ['      1001  United States', '      1002  United Kingdom', '      2001  Example City, United States']);
+    assert.equal(lines.at(-1), '3 locations for "united". Give --location a title from this list, in full. The lookup is free. This was mock mode: the list is invented, and so are its ids.');
+    lines = [];
+    assert.equal(await go('locations', 'tiktok', 'atlantis'), 0);
+    assert.match(lines.at(-1) ?? '', /^The tiktok locations dictionary returned nothing for "atlantis"\./);
+  });
+
+  it('the first Ctrl-C asks the run to stop after the call in progress, and a second signal from the same press is ignored', async () => {
+    const said: string[] = [];
+    const stopped = await untilInterrupted(
+      new AbortController(),
+      async (shouldStop) => {
+        assert.equal(shouldStop(), false);
+        process.emit('SIGINT');
+        process.emit('SIGINT');
+        return shouldStop();
+      },
+      { onFirst: () => said.push('first'), onSecond: () => said.push('second') },
+    );
+    assert.deepEqual(stopped, { value: true, pressed: true });
+    assert.deepEqual(said, ['first']);
+    assert.equal(process.listenerCount('SIGINT'), 0);
+  });
+
+  it('exits 130 when Ctrl-C comes during the last call, with that call\'s answer stored', async () => {
+    await withApi(
+      (sent) => {
+        if (sent.url.endsWith('/search')) {
+          process.emit('SIGINT');
+        }
+        return exampleApi(sent);
+      },
+      async () => {
+        assert.equal(await live('find', 'instagram', '--gender', 'female=60'), 130);
+      },
+    );
+    assert.match(out(), /Read 1 page: 2 creators\./);
+    assert.match(lines.at(-1) ?? '', /^Stopped by Ctrl-C\. Credits this run: 0\.02\./);
+    assert.equal(resultLines().length, 2);
+  });
+
+  it('coverage hears Ctrl-C: it lets the search in progress finish, sends no second one, and prints the credits', async () => {
+    const requests = await withApi(
+      () => {
+        process.emit('SIGINT');
+        return { status: 200, body: { error: false, total: 900, lookalikes: [result(1)], directs: [] } };
+      },
+      async () => {
+        assert.equal(await live('coverage', 'tiktok', '--followers', '10000+'), 130);
+      },
+    );
+    assert.equal(requests.length, 1);
+    assert.equal(lines.at(-1), 'Stopped by Ctrl-C. Credits this run: 0.01. A count writes nothing: run it again.');
+    assert.equal(process.listenerCount('SIGINT'), 0);
+  });
+
+  it('prints the usage for -h and for an unknown command', async () => {
+    assert.equal(await go('-h'), 0);
+    assert.match(out(), /npm run find-example/);
+    await assert.rejects(go('search'), /Unknown command "search"\. Use find-example, locations, coverage, find\./);
+  });
+
+  it('names an unknown option without the full usage, and reads the word after it as its value', async () => {
+    await assert.rejects(go('find', 'instagram', '--gender', 'female=60', '--views', '5'), (error: unknown) => {
+      assert.ok(error instanceof UsageError);
+      assert.equal(error.message.split('\n')[0], 'Unknown option --views. Add -h to list the options.');
+      assert.doesNotMatch(error.message, /Usage:|takes a platform/);
+      return true;
+    });
+    await assert.rejects(go('coverage', 'tiktok', '--followers', '10000+', '--folowers', '10000+'), problems(/^Unknown option --folowers\. Add -h/));
+  });
+
+  it('lists every unknown option and every other problem together', async () => {
+    await assert.rejects(
+      go('find', 'instagram', '--gendr', 'female=60', '--colour', '--pages', '0', '--age', '18-30=30'),
+      problems(/Unknown options --gendr, --colour\. Add -h to list the options\./, /--pages must be a whole number from 1 to 666, got "0"\./, /--age takes one of/),
+    );
+  });
+
+  it('names an option with no value, and a value that starts with a dash, with the other problems', async () => {
+    await assert.rejects(
+      go('find', 'instagram', '--reports', '-3', '--gender', 'other=60', '--max-credits'),
+      problems(/--reports is followed by "-3", which starts with a dash\. If that is its value, write --reports=-3\./, /--gender takes female or male, got "other"/, /--max-credits takes a value\./),
+    );
+    await assert.rejects(go('find', 'instagram', '--gender', 'female=60', '--reports=-3'), problems(/--reports must be a whole number, 0 or more, got "-3"/));
+  });
+
+  it('says --credibility is for Instagram only even when its value is also wrong', async () => {
+    await assert.rejects(go('find', 'tiktok', '--gender', 'female=60', '--credibility', '0.5'), problems(/--credibility works on instagram only/, /--credibility takes a share as a percentage/));
+  });
+
+  it('lists a location the dictionary does not know together with the other problems', async () => {
+    await assert.rejects(go('find', 'instagram', '--location', 'Atlantis=25', '--gender', 'x=60'), problems(/--gender takes female or male, got "x"/, /no location titled "Atlantis"/));
+  });
+
+  it('coverage refuses an empty --creator-location instead of counting the whole platform', async () => {
+    for (const blank of ['', '   ']) {
+      const requests = await withApi(exampleApi, async () => {
+        await assert.rejects(live('coverage', 'instagram', '--creator-location', blank), problems(/--creator-location takes the title of a location, got nothing\./));
+      });
+      assert.deepEqual(requests, []);
+    }
+  });
+
+  it('keeps two searches in two results files, so their results do not mix', async () => {
+    assert.equal(await go('find', 'instagram', '--gender', 'female=60', '--mock'), 0);
+    assert.equal(await go('find', 'instagram', '--gender', 'male=30', '--mock'), 0);
+    const names = readdirSync(join(dir, 'output')).filter((name) => name.endsWith('.jsonl'));
+    assert.equal(names.length, 2);
+  });
+
+  it('prints where the results go before the first paid call, and the same file at the end', async () => {
+    await withApi(exampleApi, async () => {
+      await live('find', 'instagram', '--gender', 'female=60');
+    });
+    const start = lines.findIndex((line) => line === `Results go to output/${resultsName()}.`);
+    assert.ok(start >= 0 && start < lines.findIndex((line) => line.includes('@example_1')));
+    assert.match(lines.at(-1) ?? '', new RegExp(`^Results in output/${resultsName()}\\.`));
+  });
+
+  it('reads on past a short page when the total says more results remain, and prints no blank line', async () => {
+    const requests = await withApi(
+      (sent) => {
+        if (!sent.url.endsWith('/search')) {
+          return exampleApi(sent);
+        }
+        const page = typeof sent.body === 'object' && sent.body !== null && 'page' in sent.body ? Number(sent.body.page) : 0;
+        return { status: 200, body: { error: false, total: 30, lookalikes: page === 0 ? [result(1), result(2)] : [], directs: [] } };
+      },
+      async () => {
+        assert.equal(await live('find', 'instagram', '--gender', 'female=60', '--pages', '3'), 0);
+      },
+    );
+    assert.deepEqual(requests.map((r) => (typeof r.body === 'object' && r.body !== null && 'page' in r.body ? r.body.page : undefined)), [0, 1, 2]);
+    assert.match(out(), /1 page came back empty while the API's total said more results remained\. The tool read on: an empty page costs nothing\./);
+    assert.ok(!lines.includes(''));
+  });
+
+  it('stops retrying when Ctrl-C is pressed, says why it stopped, and does not claim a results file it never wrote', async () => {
+    const requests = await withApi(
+      () => {
+        process.emit('SIGINT');
+        return { status: 429, body: { error: true, code: 'rate_limit', message: 'Too many requests' } };
+      },
+      async () => {
+        assert.equal(await live('find', 'instagram', '--gender', 'female=60'), 130);
+      },
+    );
+    assert.equal(requests.length, 1);
+    assert.match(out(), /Stopped: instagram\/search: HTTP 429 rate_limit/);
+    assert.match(lines.at(-1) ?? '', /^Stopped by Ctrl-C\. Credits this run: 0\. Not every answer could be written to output\/results-instagram-[0-9a-f]{8}\.jsonl\./);
+    assert.doesNotMatch(out(), /Every result answered so far is in/);
+  });
+
+  it('prints what it spent when the results file cannot be written after a paid call', async () => {
+    await withApi(
+      (sent) => {
+        if (sent.url.endsWith('/search')) {
+          chmodSync(join(dir, 'output'), 0o500);
+        }
+        return exampleApi(sent);
+      },
+      async () => {
+        try {
+          assert.equal(await live('find', 'instagram', '--gender', 'female=60'), 1);
+        } finally {
+          chmodSync(join(dir, 'output'), 0o700);
+        }
+      },
+    );
+    assert.match(out(), /Stopped: could not write to .*results-instagram-[0-9a-f]{8}\.jsonl/);
+    assert.match(lines.at(-1) ?? '', /^Credits this run: 0\.02\. Not every answer could be written to/);
+  });
+
+  it('asks for --location, --gender or --age only when none of them was given', async () => {
+    for (const argv of [
+      ['--location', 'Untied States=25'],
+      ['--gender', 'female=0.6'],
+      ['--age', '18-30=20'],
+    ]) {
+      await assert.rejects(go('find', 'instagram', ...argv), (error: unknown) => {
+        assert.ok(error instanceof UsageError);
+        assert.doesNotMatch(error.message, /Give at least one of --location, --gender and --age/);
+        return true;
+      });
+    }
+    await assert.rejects(go('find', 'instagram', '--credibility', '75'), problems(/Give at least one of --location, --gender and --age\./));
+  });
+
+  it('shows the dictionary title of a location typed in other case, in the search line and the results file', async () => {
+    assert.equal(await go('find', 'instagram', '--location', 'united states=25'), 0);
+    assert.match(out(), /^Search: instagram, audience at least 25% in United States; sorted by the share in United States\.$/m);
+    assert.doesNotMatch(out(), /united states/);
+    const results = readFileSync(join(dir, 'output', resultsName()), 'utf8');
+    assert.match(results, /"search":"instagram, audience at least 25% in United States; sorted by the share in United States"/);
+    assert.doesNotMatch(results, /united states/);
+  });
+
+  it('ends every mock command by saying the data is invented, as its first line does', async () => {
+    const runs = [
+      ['find', 'instagram', '--gender', 'female=60'],
+      ['coverage', 'instagram', '--followers', '10000+'],
+      ['locations', 'instagram', 'united'],
+      ['find-example'],
+    ];
+    for (const argv of runs) {
+      lines = [];
+      assert.equal(await go(...argv), 0);
+      assert.match(lines[0] ?? '', /invented/);
+      assert.match(lines.at(-1) ?? '', /invented/);
+    }
+  });
+});
+
+describe('one find at a time', () => {
+  let dir: string;
+  let lines: string[];
+  const print = (line: string) => lines.push(line);
+  const go = (...argv: string[]) => run({ argv, env: {}, cwd: dir, print });
+  const live = (...argv: string[]) => run({ argv: [...argv, '--max-credits', '5'], env: { MODASH_API_TOKEN: 'test-token' }, cwd: dir, print });
+  const lockIn = (name: string) => join(dir, 'output', name);
+  const holdLock = (name: string, pid: number) => {
+    mkdirSync(join(dir, 'output'), { recursive: true });
+    writeFileSync(lockIn(name), JSON.stringify({ pid, startedAt: '2026-01-10T09:00:00.000Z' }));
+  };
+  const jsonlFiles = () => (existsSync(join(dir, 'output')) ? readdirSync(join(dir, 'output')).filter((name) => name.endsWith('.jsonl')) : []);
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'audience-lock-'));
+    lines = [];
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('refuses a second run while the first holds the lock, names the file, and writes nothing', async () => {
+    holdLock('mock-run.lock', process.pid);
+    await assert.rejects(go('find', 'instagram', '--gender', 'female=60'), (error: unknown) => {
+      assert.ok(error instanceof UsageError);
+      assert.match(error.message, new RegExp(`^Another run \\(process ${process.pid}, started 2026-01-10T09:00:00\\.000Z\\) is using the output files: output/mock-run\\.lock is there\\.`));
+      assert.match(error.message, /If no run is going, delete output\/mock-run\.lock and run the same command again\./);
+      return true;
+    });
+    assert.ok(existsSync(lockIn('mock-run.lock')));
+    assert.deepEqual(jsonlFiles(), []);
+  });
+
+  it('lets only one of two runs of the same search go, so a report is bought once', async () => {
+    const requests = await withApi(exampleApi, async () => {
+      const [first, second] = await Promise.allSettled([live('find', 'instagram', '--gender', 'female=60', '--reports', '1'), live('find', 'instagram', '--gender', 'female=60', '--reports', '1')]);
+      assert.deepEqual(first, { status: 'fulfilled', value: 0 });
+      assert.equal(second?.status, 'rejected');
+      assert.ok(second?.status === 'rejected' && second.reason instanceof UsageError && /Another run \(process/.test(second.reason.message));
+    });
+    assert.equal(requests.filter((r) => r.url.endsWith('/report')).length, 1);
+    assert.ok(!existsSync(lockIn('run.lock')));
+  });
+
+  it('takes over a lock whose run is no longer alive, says so, and removes it at the end', async () => {
+    const ended = spawnSync(process.execPath, ['-e', '']).pid ?? 0;
+    holdLock('mock-run.lock', ended);
+    assert.equal(await go('find', 'instagram', '--gender', 'female=60'), 0);
+    assert.ok(lines.includes(`Took over output/mock-run.lock from process ${ended}, started 2026-01-10T09:00:00.000Z, which is no longer running.`));
+    assert.ok(!existsSync(lockIn('mock-run.lock')));
+  });
+
+  it('refuses a lock file that does not say which run holds it', async () => {
+    mkdirSync(join(dir, 'output'));
+    writeFileSync(lockIn('mock-run.lock'), '');
+    await assert.rejects(go('find', 'instagram', '--gender', 'female=60'), (error: unknown) => error instanceof UsageError && error.message.startsWith('Another run may be using the output files: output/mock-run.lock is there.'));
+  });
+
+  it('locks mock runs and runs with a token apart', async () => {
+    holdLock('run.lock', process.pid);
+    assert.equal(await go('find', 'instagram', '--gender', 'female=60'), 0);
+    assert.ok(existsSync(lockIn('run.lock')));
+  });
+
+  it('removes the lock after a run that stops on an error or on Ctrl-C', async () => {
+    await withApi(
+      () => ({ status: 401, body: { error: true, code: 'api_token_invalid', message: 'Invalid token' } }),
+      async () => {
+        assert.equal(await live('find', 'instagram', '--gender', 'female=60'), 1);
+      },
+    );
+    assert.ok(!existsSync(lockIn('run.lock')));
+    await withApi(
+      () => {
+        process.emit('SIGINT');
+        return { status: 429, body: { error: true, code: 'rate_limit', message: 'Too many requests' } };
+      },
+      async () => {
+        assert.equal(await live('find', 'instagram', '--gender', 'female=60'), 130);
+      },
+    );
+    assert.ok(!existsSync(lockIn('run.lock')));
+  });
+
+  it('takes no lock for coverage and locations, which write nothing', async () => {
+    holdLock('mock-run.lock', process.pid);
+    assert.equal(await go('coverage', 'instagram', '--followers', '10000+'), 0);
+    assert.equal(await go('locations', 'instagram', 'united'), 0);
+  });
+});
+
+describe('what a run says after it stops', () => {
+  let dir: string;
+  let lines: string[];
+  const print = (line: string) => lines.push(line);
+  const live = (...argv: string[]) => run({ argv: [...argv, '--max-credits', '5'], env: { MODASH_API_TOKEN: 'test-token' }, cwd: dir, print });
+  const out = () => lines.join('\n');
+  const noAnswerOn = (ending: string) => (sent: Sent) => {
+    if (sent.url.endsWith(ending)) {
+      throw new TypeError('fetch failed');
+    }
+    return exampleApi(sent);
+  };
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'audience-stop-'));
+    lines = [];
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('reads the balance once, before the first paid call, when every call is answered', async () => {
+    await withApi(exampleApi, async () => {
+      assert.equal(await live('find', 'instagram', '--gender', 'female=60', '--reports', '1'), 0);
+    });
+    assert.equal(accountReads, 1);
+    assert.doesNotMatch(out(), /billing\.credits/);
+  });
+
+  it('after a paid call with no answer, prints what the balance says the run used', async () => {
+    await withApi(
+      noAnswerOn('/report'),
+      async () => {
+        assert.equal(await live('find', 'instagram', '--gender', 'female=60', '--reports', '1'), 1);
+      },
+      [1000, 998.98],
+    );
+    assert.equal(accountReads, 2);
+    assert.match(out(), /Credits this run: 0\.02, and up to 1 more for calls that got no clear answer\./);
+    assert.equal(lines.at(-1), 'billing.credits went from 1000 to 998.98 during this run: 1.02 credits used. Calls made with the same token by anything else in that time count too.');
+  });
+
+  it('says to check the balance when it cannot be read', async () => {
+    await withApi(
+      noAnswerOn('/search'),
+      async () => {
+        assert.equal(await live('find', 'instagram', '--gender', 'female=60'), 1);
+      },
+      [Number.NaN],
+    );
+    assert.match(lines.at(-1) ?? '', /^Could not read billing\.credits from GET \/v1\/user\/info before the run, so the tool cannot say what those calls cost\. Check your balance before you run again\.$/);
+  });
+
+  it('says to run the same command again after an outage', async () => {
+    await withApi(noAnswerOn('/search'), async () => {
+      assert.equal(await live('find', 'instagram', '--gender', 'female=60'), 1);
+    });
+    assert.match(out(), /Run the same command again to carry on: pages are read again, and reports already bought are not\./);
+  });
+
+  it('does not say to run again after an answer the tool cannot read, or a plan without the endpoint', async () => {
+    await withApi(
+      (sent) => (sent.url.endsWith('/search') ? { status: 200, body: { error: false } } : exampleApi(sent)),
+      async () => {
+        assert.equal(await live('find', 'instagram', '--gender', 'female=60'), 1);
+      },
+    );
+    assert.match(out(), /unexpected_response/);
+    assert.doesNotMatch(out(), /Run the same command again|Once the problem above is fixed/);
+    lines = [];
+    await withApi(
+      () => ({ status: 403, body: { error: true, code: 'feature_not_available', message: 'Not on your plan' } }),
+      async () => {
+        assert.equal(await live('find', 'instagram', '--gender', 'female=60'), 1);
+      },
+    );
+    assert.match(lines.at(-1) ?? '', /Once the problem above is fixed, the same command carries on from there\.$/);
+    assert.doesNotMatch(out(), /Run the same command again/);
+  });
+});

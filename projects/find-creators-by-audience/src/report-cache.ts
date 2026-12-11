@@ -1,0 +1,69 @@
+import { createHash } from 'node:crypto';
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import * as z from 'zod';
+
+import type { Platform } from './audience.js';
+import { reason } from './error-message.js';
+import { type ReportProfile, reportProfileSchema } from './modash/responses.js';
+
+/** The reports a run has paid for, one file each, so a later run does not buy them again. */
+export interface ReportCache {
+  /** Throws when the folder cannot be created or written to. Called before the first paid call. */
+  ready(): void;
+  get(platform: Platform, userId: string): ReportProfile | undefined;
+  set(platform: Platform, userId: string, report: ReportProfile): void;
+}
+
+/** A kept report names the creator it is for, so a file under the wrong name is never read as another creator's. */
+const keptSchema = z.object({ userId: z.string(), report: reportProfileSchema });
+
+export function reportCache(dir: string, warn: (line: string) => void): ReportCache {
+  // Named by a hash of the id: an id can hold a "/", and two YouTube ids can differ only in upper and lower case,
+  // which macOS and Windows file names do not tell apart.
+  const file = (platform: Platform, userId: string) => join(dir, `${platform}_${createHash('sha256').update(userId).digest('hex').slice(0, 32)}.json`);
+  return {
+    ready() {
+      mkdirSync(dir, { recursive: true });
+      accessSync(dir, constants.W_OK);
+    },
+    get(platform, userId) {
+      const path = file(platform, userId);
+      if (!existsSync(path)) {
+        return undefined;
+      }
+      const kept = keptSchema.safeParse(readJson(path));
+      if (kept.success && kept.data.userId === userId) {
+        return kept.data.report;
+      }
+      try {
+        rmSync(path, { recursive: true });
+        warn(`${path} is not a report this tool kept for ${userId}, so it is deleted. The report is bought again only if this run asks for it.`);
+      } catch (error) {
+        warn(`${path} is not a report this tool kept for ${userId}, and it could not be deleted: ${reason(error)}`);
+      }
+      return undefined;
+    },
+    set(platform, userId, report) {
+      const path = file(platform, userId);
+      try {
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(`${path}.tmp`, JSON.stringify(keptSchema.parse({ userId, report })));
+        renameSync(`${path}.tmp`, path);
+      } catch (error) {
+        // The report is already in the results file. Only the copy that saves buying it again is lost.
+        warn(`Could not keep the report for ${userId} in ${dir}, so another run would buy it again: ${reason(error)}`);
+      }
+    },
+  };
+}
+
+/** The parsed file, or undefined when it is not a file of valid JSON. The schema check after it reports the problem. */
+const readJson = (path: string): unknown => {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'));
+  } catch {
+    return undefined;
+  }
+};

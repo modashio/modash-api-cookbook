@@ -60,6 +60,7 @@ jobs:
         project:
           - agentic-influencer-search
           - find-creator-accounts-by-email
+          - find-creators-by-audience
           - match-creator-across-platforms
           - mcp-server
           - track-creator-posts

@@ -1,0 +1,31 @@
+{
+  "name": "modash-find-creators-by-audience",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Find creators by audience age, gender and country: search Instagram, TikTok or YouTube creators by a minimum audience share for each, rank them by one of those shares, and pull full reports for the top of the list, with the Modash Discovery API.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "npm run find-example",
+    "find-example": "tsx src/cli.ts find-example",
+    "locations": "tsx src/cli.ts locations",
+    "coverage": "tsx src/cli.ts coverage",
+    "find": "tsx src/cli.ts find",
+    "typecheck": "tsgo --noEmit",
+    "test": "node --import tsx --test test/*.test.ts",
+    "build": "npm run typecheck"
+  },
+  "dependencies": {
+    "dotenv": "^17.2.3",
+    "lodash-es": "^4.18.1",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@types/lodash-es": "^4.17.12",
+    "@types/node": "^22.19.1",
+    "@typescript/native-preview": "^7.0.0-dev.20260707.2",
+    "tsx": "^4.20.6"
+  }
+}
