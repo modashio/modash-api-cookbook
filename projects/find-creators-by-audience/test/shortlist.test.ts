@@ -1,0 +1,274 @@
+import assert from 'node:assert/strict';
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+
+import { CreditBudgetExceededError, ModashApiError, NoAnswerError } from '../src/modash/errors.js';
+import type { SearchRow } from '../src/modash/responses.js';
+import { reportCache } from '../src/report-cache.js';
+import { buildShortlist, type Creator, creatorIn, creatorKey } from '../src/shortlist.js';
+import { openStore, StoreWriteError } from '../src/store.js';
+import { brief, fakeReads, fullPage, reportOf, row } from './fakes.js';
+
+describe('building the shortlist', () => {
+  let dir: string;
+  let path: string;
+  const store = () => openStore<Creator>(path, { keyOf: creatorKey, rowIn: creatorIn, mode: 'resume' });
+  const stored = () =>
+    readFileSync(path, 'utf8')
+      .trimEnd()
+      .split('\n')
+      .flatMap((line) => creatorIn(JSON.parse(line)) ?? []);
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'audience-shortlist-'));
+    path = join(dir, 'output', 'results.jsonl');
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('ranks creators in the order the API returned them, and stops when the results reach the total', async () => {
+    const { reads, asked } = fakeReads({ pages: [fullPage(1), [row(16), row(17)], [row(18)]], total: 17 });
+    const outcome = await buildShortlist({ brief, pages: 5, reports: 0, reads, store: store() });
+    assert.deepEqual(asked.pages, [0, 1]);
+    assert.equal(outcome.pagesRead, 2);
+    assert.deepEqual(outcome.creators.map((c) => c.rank), Array.from({ length: 17 }, (_, i) => i + 1));
+    assert.equal(outcome.creators[16]?.username, 'example_17');
+  });
+
+  it('reads on past a short page when the total says more results remain', async () => {
+    const { reads, asked } = fakeReads({ pages: [fullPage(1).slice(0, 14), fullPage(15), [row(30)]], total: 1000 });
+    const outcome = await buildShortlist({ brief, pages: 3, reports: 0, reads, store: store() });
+    assert.deepEqual(asked.pages, [0, 1, 2]);
+    assert.equal(outcome.creators.length, 30);
+  });
+
+  it('does not ask for a page past the total', async () => {
+    const exact = fakeReads({ pages: [fullPage(1), fullPage(16)], total: 15 });
+    await buildShortlist({ brief, pages: 3, reports: 0, reads: exact.reads, store: store() });
+    assert.deepEqual(exact.asked.pages, [0]);
+  });
+
+  it('reads on past an empty page while the total says more remain, and counts it', async () => {
+    const { reads, asked } = fakeReads({ pages: [fullPage(1), [], [row(16), row(17)]], total: 17 });
+    const outcome = await buildShortlist({ brief, pages: 5, reports: 0, reads, store: store() });
+    assert.deepEqual(asked.pages, [0, 1, 2]);
+    assert.equal(outcome.creators.length, 17);
+    assert.equal(outcome.emptyPages, 1);
+    assert.equal(outcome.stoppedBy, undefined);
+  });
+
+  it('stops at --pages when every page past the first comes back empty, so a total that never fills cannot loop', async () => {
+    const { reads, asked } = fakeReads({ pages: [fullPage(1)], total: 1000 });
+    const outcome = await buildShortlist({ brief, pages: 4, reports: 0, reads, store: store() });
+    assert.deepEqual(asked.pages, [0, 1, 2, 3]);
+    assert.equal(outcome.emptyPages, 3);
+  });
+
+  it('reads on past a full page whose results all lack a userId, and does not call it a page of repeats', async () => {
+    const nameless = Array.from({ length: 15 }, (): SearchRow => ({ profile: { username: 'example_nameless' } }));
+    const { reads, asked } = fakeReads({ pages: [fullPage(1), nameless, fullPage(31)], total: 45 });
+    const outcome = await buildShortlist({ brief, pages: 3, reports: 0, reads, store: store() });
+    assert.deepEqual(asked.pages, [0, 1, 2]);
+    assert.equal(outcome.nothingNewOnPage, undefined);
+    assert.equal(outcome.withoutUserId, 15);
+    assert.equal(outcome.creators.length, 30);
+  });
+
+  it('counts the results it could not read, and goes on to the next page', async () => {
+    const { reads, asked } = fakeReads({ pages: [fullPage(1).slice(0, 13), [row(20)]], unreadable: [2, 0] });
+    const outcome = await buildShortlist({ brief, pages: 2, reports: 0, reads, store: store() });
+    assert.deepEqual(asked.pages, [0, 1]);
+    assert.equal(outcome.unreadable, 2);
+    assert.equal(outcome.creators.length, 14);
+  });
+
+  it('shows a YouTube channel by its handle when the result gives one', async () => {
+    const channel: SearchRow = { userId: 'UC1', profile: { username: 'Example Channel', handle: 'example_channel', url: null, followers: 1000 } };
+    const { reads } = fakeReads({ pages: [[channel]] });
+    const outcome = await buildShortlist({ brief: { ...brief, platform: 'youtube', credibility: undefined }, pages: 1, reports: 0, reads, store: store() });
+    assert.equal(outcome.creators[0]?.username, 'example_channel');
+  });
+
+  it('stops and keeps what it spent when the results file cannot be written after a paid call', async () => {
+    const { reads } = fakeReads();
+    const s = store();
+    chmodSync(dirname(path), 0o500);
+    try {
+      const outcome = await buildShortlist({ brief, pages: 1, reports: 1, reads, store: s });
+      assert.ok(outcome.stoppedBy instanceof StoreWriteError);
+      assert.equal(outcome.pagesRead, 0);
+    } finally {
+      chmodSync(dirname(path), 0o700);
+    }
+  });
+
+  it('reads no more pages than it was asked to', async () => {
+    const { reads, asked } = fakeReads({ pages: [fullPage(1), fullPage(16), fullPage(31)] });
+    await buildShortlist({ brief, pages: 2, reports: 0, reads, store: store() });
+    assert.deepEqual(asked.pages, [0, 1]);
+  });
+
+  it('leaves out a result with no userId and a creator an earlier page returned, and counts both', async () => {
+    const first = [...fullPage(1).slice(0, 14), { profile: { username: 'example_nameless', url: null, followers: 5 } }];
+    const { reads } = fakeReads({ pages: [first, [row(1), row(20)]], total: 17 });
+    const outcome = await buildShortlist({ brief, pages: 2, reports: 0, reads, store: store() });
+    assert.equal(outcome.withoutUserId, 1);
+    assert.equal(outcome.repeated, 1);
+    assert.deepEqual(outcome.creators.map((c) => c.userId).slice(-2), ['14', '20']);
+    assert.equal(outcome.creators.at(-1)?.rank, 15);
+  });
+
+  it('buys reports for the top results only, in rank order, and puts their shares beside the search result', async () => {
+    const { reads, asked } = fakeReads();
+    const outcome = await buildShortlist({ brief, pages: 1, reports: 2, reads, store: store() });
+    assert.deepEqual(asked.reports, ['1', '2']);
+    assert.equal(outcome.reportsBought, 2);
+    assert.deepEqual(outcome.creators[0]?.report, { locations: [{ title: 'United States', share: 0.4 }], gender: 0.7, age: 0.45, credibility: 0.8 });
+    assert.equal(outcome.creators[2]?.report, null);
+  });
+
+  it('stores one line per creator, with the report on it', async () => {
+    const { reads } = fakeReads();
+    const s = store();
+    await buildShortlist({ brief, pages: 1, reports: 1, reads, store: s });
+    s.tidy();
+    assert.deepEqual(stored().map((c) => [c.userId, c.report === null]), [['1', false], ['2', true], ['3', true]]);
+  });
+
+  it('marks a creator whose report is under a floor the search asked for', async () => {
+    const { reads } = fakeReads({ report: (userId) => reportOf(userId, userId === '2' ? 0.5 : 0.7) });
+    const outcome = await buildShortlist({ brief, pages: 1, reports: 3, reads, store: store() });
+    assert.deepEqual(outcome.creators.map((c) => c.review), [[], ['the report puts the female share at 50%, under the 60% asked'], []]);
+  });
+
+  it('does not buy a report an earlier run bought, and still shows it', async () => {
+    const cache = reportCache(join(dir, 'output', 'reports'), () => {});
+    cache.set('instagram', '1', reportOf('1'));
+    const { reads, asked } = fakeReads();
+    const sources: string[] = [];
+    const outcome = await buildShortlist({ brief, pages: 1, reports: 2, reads, store: store(), cache, onReport: (c, from) => sources.push(`${c.userId} ${from}`) });
+    assert.deepEqual(asked.reports, ['2']);
+    assert.deepEqual(sources, ['1 kept', '2 bought']);
+    assert.equal(outcome.reportsKept, 1);
+    assert.equal(outcome.reportsBought, 1);
+    assert.equal(readdirSync(join(dir, 'output', 'reports')).length, 2);
+  });
+
+  it('leaves out a creator listed twice on one page, and asks for their report once', async () => {
+    const { reads, asked } = fakeReads({ pages: [[row(7), row(7), row(8)]] });
+    const outcome = await buildShortlist({ brief, pages: 1, reports: 3, reads, store: store() });
+    assert.deepEqual(asked.reports, ['7', '8']);
+    assert.equal(outcome.repeated, 1);
+    assert.deepEqual(stored().filter((c) => c.report !== null).map((c) => [c.userId, c.rank]), [['7', 1], ['8', 2]]);
+  });
+
+  it('does not send a paid report again for a creator listed twice, when the first call got no answer', async () => {
+    const noAnswer = new NoAnswerError('instagram/profile/7/report', new Error('socket hang up'));
+    const { reads, asked } = fakeReads({ pages: [[row(7), row(7), row(8)]], report: (userId) => (userId === '7' ? noAnswer : reportOf(userId)) });
+    await buildShortlist({ brief, pages: 1, reports: 3, reads, store: store() });
+    assert.deepEqual(asked.reports, ['7', '8']);
+  });
+
+  it('stops reading when every result on a page repeats a creator, so a page that repeats is not paid for again and again', async () => {
+    const { reads, asked } = fakeReads({ pages: Array.from({ length: 20 }, () => fullPage(1)), total: 300 });
+    const outcome = await buildShortlist({ brief, pages: 20, reports: 0, reads, store: store() });
+    assert.deepEqual(asked.pages, [0, 1]);
+    assert.equal(outcome.nothingNewOnPage, 1);
+    assert.equal(outcome.repeated, 15);
+    assert.equal(outcome.creators.length, 15);
+  });
+  it('keeps going after a report the API refuses, and notes the error on that creator', async () => {
+    const notReady = new ModashApiError('instagram/profile/1/report', 503, 'retry_later', 'Retry later');
+    const { reads, asked } = fakeReads({ report: (userId) => (userId === '1' ? notReady : reportOf(userId)) });
+    const s = store();
+    const outcome = await buildShortlist({ brief, pages: 1, reports: 3, reads, store: s });
+    assert.deepEqual(asked.reports, ['1', '2', '3']);
+    assert.deepEqual(outcome.reportErrors.map((error) => error.askAgain), [true]);
+    assert.match(outcome.creators[0]?.reportError ?? '', /retry_later/);
+    s.tidy();
+    assert.match(stored()[0]?.reportError ?? '', /retry_later/);
+    assert.equal(outcome.stoppedBy, undefined);
+  });
+
+  it('marks a refused report as one a later run cannot get', async () => {
+    const refused = new ModashApiError('instagram/profile/1/report', 404, 'not_found', 'Not found');
+    const { reads } = fakeReads({ report: (userId) => (userId === '1' ? refused : reportOf(userId)) });
+    const outcome = await buildShortlist({ brief, pages: 1, reports: 2, reads, store: store() });
+    assert.deepEqual(outcome.reportErrors.map((error) => error.askAgain), [false]);
+  });
+
+  it('does not read three reports that are not ready as an outage', async () => {
+    const notReady = new ModashApiError('instagram/profile/x/report', 503, 'retry_later', 'Retry later');
+    const { reads, asked } = fakeReads({ pages: [[row(1), row(2), row(3), row(4)]], report: () => notReady });
+    const outcome = await buildShortlist({ brief, pages: 1, reports: 4, reads, store: store() });
+    assert.equal(asked.reports.length, 4);
+    assert.equal(outcome.failedInARow, undefined);
+  });
+
+  it('stops after three reports in a row get no answer or a server error', async () => {
+    const failures = [new NoAnswerError('instagram/profile/1/report', new Error('timed out')), new ModashApiError('p', 500, undefined, ''), new ModashApiError('p', 429, undefined, '')];
+    const { reads, asked } = fakeReads({ pages: [[row(1), row(2), row(3), row(4)]], report: (userId) => failures[Number(userId) - 1] ?? reportOf(userId) });
+    const outcome = await buildShortlist({ brief, pages: 1, reports: 4, reads, store: store() });
+    assert.deepEqual(asked.reports, ['1', '2', '3']);
+    assert.equal(outcome.failedInARow, 3);
+    assert.ok(outcome.stoppedBy);
+  });
+
+  it('stops at once when the budget is spent or the token is refused, and keeps what was answered', async () => {
+    for (const error of [new CreditBudgetExceededError(1, 1), new ModashApiError('instagram/profile/2/report', 401, 'api_token_invalid', '')]) {
+      rmSync(path, { force: true });
+      const { reads, asked } = fakeReads({ report: (userId) => (userId === '2' ? error : reportOf(userId)) });
+      const s = store();
+      const outcome = await buildShortlist({ brief, pages: 1, reports: 3, reads, store: s });
+      assert.deepEqual(asked.reports, ['1', '2']);
+      assert.equal(outcome.stoppedBy, error);
+      assert.equal(outcome.reportsBought, 1);
+      s.tidy();
+      assert.equal(stored().length, 3);
+    }
+  });
+
+  it('ends the run when a page of results fails, buys no report, and keeps the pages already read', async () => {
+    const down = new ModashApiError('instagram/search', 500, undefined, '');
+    const { reads, asked } = fakeReads({ pages: [fullPage(1), fullPage(16)], total: 45, searchError: down });
+    const outcome = await buildShortlist({ brief, pages: 2, reports: 2, reads, store: store() });
+    assert.equal(outcome.stoppedBy, down);
+    assert.deepEqual(asked.reports, []);
+    assert.equal(stored().length, 15);
+  });
+
+  it('stops before the next call when asked to, with every answer so far stored', async () => {
+    const { reads, asked } = fakeReads();
+    let bought = 0;
+    const outcome = await buildShortlist({ brief, pages: 1, reports: 3, reads, store: store(), shouldStop: () => bought >= 1, onReport: () => (bought += 1) });
+    assert.equal(outcome.interrupted, true);
+    assert.deepEqual(asked.reports, ['1']);
+  });
+
+  it('lets an error that is not from the API through, so a bug is not reported as a failed call', async () => {
+    const { reads } = fakeReads({ report: () => new TypeError('a bug') });
+    await assert.rejects(buildShortlist({ brief, pages: 1, reports: 1, reads, store: store() }), TypeError);
+  });
+});
+
+describe('a report that cannot be kept', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'audience-unkept-'));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('is in the results file all the same, with a warning, and the run goes on', async () => {
+    writeFileSync(join(dir, 'a-file'), '');
+    const warnings: string[] = [];
+    const path = join(dir, 'output', 'results.jsonl');
+    const store = openStore<Creator>(path, { keyOf: creatorKey, rowIn: creatorIn, mode: 'resume' });
+    const cache = reportCache(join(dir, 'a-file', 'reports'), (line) => warnings.push(line));
+    const outcome = await buildShortlist({ brief, pages: 1, reports: 2, reads: fakeReads().reads, store, cache });
+    assert.equal(outcome.reportsBought, 2);
+    assert.equal(readFileSync(path, 'utf8').split('\n').filter((line) => line.includes('"report":{')).length, 2);
+    assert.match(warnings[0] ?? '', /Could not keep the report for 1 in .*another run would buy it again/);
+  });
+});
+
