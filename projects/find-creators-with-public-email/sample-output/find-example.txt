@@ -1,0 +1,59 @@
+find-example: mock mode. The creators are invented, no token is read and nothing is sent.
+$ npm run find -- instagram tiktok youtube --location "United States" --followers 10000-500000 --last-posted 30 --creators 4 --max-credits 15
+call  GET /v1/instagram/locations?query=United+States&limit=1000  (free)
+call  GET /v1/tiktok/locations?query=United+States&limit=1000  (free)
+call  GET /v1/youtube/locations?query=United+States&limit=1000  (free)
+Search: instagram, tiktok, youtube: creators who list an email, in United States, 10,000 to 500,000 followers, last post within 30 days.
+On each of 3 platforms, this run reads 1 page of 15 results (0.15 credits a full page), more if a page comes back short, and buys up to 4 reports (1 credit each): 12.45 credits if no page comes back short. Its budget is 15 credits, the most it can spend.
+Creators go to output/mock-creators-b2729c0d.jsonl, and the contact list to output/mock-contacts-b2729c0d.csv.
+
+instagram
+call  POST /v1/instagram/search {"page":0,"sort":{"field":"followers","direction":"desc"},"filter":{"influencer":{"location":[1001],"followers":{"min":10000,"max":500000},"lastposted":30,"hasContactDetails":[{"contactType":"email","filterAction":"must"}]}}}  (0.04 credits)
+The API counts 4 results for this search.
+   1  @example_baker                 300,000
+   2  @example_runner                200,000
+   3  @example_chef                  100,000
+   4  @example_painter                80,000
+call  GET /v1/instagram/profile/1000000001/report  (1 credit)
+report @example_baker: baker@example.com
+call  GET /v1/instagram/profile/1000000002/report  (1 credit)
+report @example_runner: talent@example.com
+call  GET /v1/instagram/profile/1000000003/report  (1 credit)
+report @example_chef: chef@example.com, talent@example.com
+call  GET /v1/instagram/profile/1000000004/report  (1 credit)
+report @example_painter: no email in the report
+Read 1 page: 4 creators.
+Reports: 4 read. 3 of 4 list an email.
+
+tiktok
+call  POST /v1/tiktok/search {"page":0,"sort":{"field":"followers","direction":"desc"},"filter":{"influencer":{"location":[1001],"followers":{"min":10000,"max":500000},"lastposted":30,"hasContactDetails":[{"contactType":"email","filterAction":"must"}]}}}  (0.02 credits)
+The API counts 2 results for this search.
+   1  @example_baker                 250,000
+   2  @example_dancer                 90,000
+call  GET /v1/tiktok/profile/2000000001/report  (1 credit)
+report @example_baker: baker@example.com
+call  GET /v1/tiktok/profile/2000000002/report  (1 credit)
+report @example_dancer: dancer@example.com
+Read 1 page: 2 creators.
+The API's count says no more results remain, so the search stopped with 2 creators, fewer than the 4 asked for.
+Reports: 2 read. 2 of 2 list an email.
+
+youtube
+call  POST /v1/youtube/search {"page":0,"sort":{"field":"followers","direction":"desc"},"filter":{"influencer":{"location":[1001],"followers":{"min":10000,"max":500000},"lastposted":30,"hasContactDetails":[{"contactType":"email","filterAction":"must"}]}}}  (0.01 credits)
+The API counts 1 result for this search.
+   1  @example_techreviews           150,000
+call  GET /v1/youtube/profile/UCexample0000000000000001/report  (1 credit)
+report @example_techreviews: reviews@example.com; 1 email contact that is not a clear address, left out
+Read 1 page: 1 creator.
+The API's count says no more results remain, so the search stopped with 1 creator, fewer than the 4 asked for.
+Reports: 1 read. 1 of 1 lists an email.
+
+Contact list
+  baker@example.com          instagram @example_baker; tiktok @example_baker
+  talent@example.com         instagram @example_runner; instagram @example_chef
+                             check by hand: listed by 2 instagram accounts
+  chef@example.com           instagram @example_chef
+  dancer@example.com         tiktok @example_dancer
+  reviews@example.com        youtube @example_techreviews
+5 addresses from 7 reports. 2 addresses are listed by more than one account, and are still one row each. 1 report listed no email and is not in the contact list. 1 address to check by hand. Contact list in output/mock-contacts-b2729c0d.csv.
+This was mock mode: the answers came from the invented creators, and nothing was spent. With a token, these calls would cost 7.07 credits on the invented creators. On real creators, this run plans 12.45 credits, and never more than its budget of 15.
