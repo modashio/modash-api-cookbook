@@ -2,7 +2,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 
 import type * as z from 'zod';
 
-import { CreditBudgetExceededError, MockDataMissingError, ModashApiError, NoAnswerError } from './errors.js';
+import { CreditBudgetExceededError, ModashApiError, NoAnswerError } from './errors.js';
 import { accountInfoSchema, errorBodySchema } from './responses.js';
 
 export interface ModashRequest {
@@ -19,6 +19,10 @@ export interface ModashResponse {
   retryAfterMs?: number;
 }
 
+/**
+ * Sends one request. It throws a NoAnswerError when the request went out and no answer came back. Any other error it
+ * throws is a bug, such as mock data that is missing, and the client lets it through.
+ */
 export type Transport = (request: ModashRequest) => Promise<ModashResponse>;
 
 const BASE_URL = 'https://api.modash.io/v1';
@@ -159,10 +163,10 @@ export class ModashClient {
       const info = await this.call({ method: 'GET', path: 'user/info' }, accountInfoSchema);
       return info.billing.credits;
     } catch (error) {
-      if (error instanceof MockDataMissingError) {
-        throw error;
+      if (error instanceof ModashApiError || error instanceof NoAnswerError) {
+        return undefined;
       }
-      return undefined;
+      throw error;
     }
   }
 
@@ -236,11 +240,10 @@ export class ModashClient {
       const response = await this.transport(request);
       return paid && fromAGateway(response) ? new NoAnswerError(request.path, `HTTP ${response.status} from a gateway, so the call may have run`) : response;
     } catch (error) {
-      if (error instanceof MockDataMissingError) {
-        throw error;
+      if (error instanceof NoAnswerError) {
+        return error;
       }
-      // Whatever a transport throws, the request went out and no answer came back.
-      return error instanceof NoAnswerError ? error : new NoAnswerError(request.path, error);
+      throw error;
     }
   }
 

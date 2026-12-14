@@ -23,7 +23,7 @@ const page = (n: number): ModashResponse => ({ status: 200, body: { error: false
 const report: ModashResponse = { status: 200, body: { error: false, profile: { userId: '1', audience: {} } } };
 const locations: ModashResponse = { status: 200, body: { error: false, locations: [{ id: 1001, name: 'United States', title: 'United States' }] } };
 
-/** A transport that gives the queued answers in order; an Error in the queue is thrown. */
+/** A transport that gives the queued answers in order; an Error in the queue is thrown as no answer. */
 function queued(...answers: (ModashResponse | Error)[]) {
   const requests: ModashRequest[] = [];
   const transport: Transport = async (request) => {
@@ -33,7 +33,7 @@ function queued(...answers: (ModashResponse | Error)[]) {
       throw new Error('the test queued too few answers');
     }
     if (answer instanceof Error) {
-      throw answer;
+      throw answer instanceof NoAnswerError ? answer : new NoAnswerError(request.path, answer);
     }
     return answer;
   };
@@ -94,6 +94,15 @@ describe('errors and credits', () => {
     await search(c);
     assert.equal(sent(), 2);
     assert.equal(round2(c.spent), 0.04);
+  });
+
+  it('lets through an error the transport throws that is not a NoAnswerError, because that one is a bug', async () => {
+    const transport: Transport = async () => {
+      throw new TypeError('a bug in the transport');
+    };
+    const c = client(transport);
+    await assert.rejects(search(c), TypeError);
+    await assert.rejects(c.accountCredits(), TypeError);
   });
 
   it('counts the hold as unconfirmed while the call is out', async () => {
