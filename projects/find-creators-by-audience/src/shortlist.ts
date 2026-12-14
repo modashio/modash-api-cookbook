@@ -67,7 +67,7 @@ export interface PageOutcome {
 }
 
 /** How a run ended early. Shared by the search and the reports. */
-interface Stop {
+export interface Stop {
   stoppedBy?: KnownError;
   /** The run stopped because this many reports in a row got no usable answer. */
   failedInARow?: number;

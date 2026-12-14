@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 
 import { type Creator, creatorIn, creatorKey } from '../src/shortlist.js';
-import { openStore, StoreWriteError } from '../src/store.js';
+import { openStore, readRows, StoreWriteError } from '../src/store.js';
 import { creator } from './fakes.js';
 
 describe('the results file', () => {
@@ -23,6 +23,17 @@ describe('the results file', () => {
     path = join(dir, 'results.jsonl');
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('reads one row per creator without writing to the file, the later line winning, and skips a line it cannot read', () => {
+    const text = [JSON.stringify(creator('1')), 'not json', JSON.stringify(creator('2')), JSON.stringify({ ...creator('1'), rank: 9 }), '{"cut'].join('\n');
+    writeFileSync(path, text);
+    chmodSync(path, 0o444);
+    const before = statSync(path).mtimeMs;
+    const rows = readRows<Creator>(path, { keyOf: creatorKey, rowIn: creatorIn });
+    assert.deepEqual(rows.map((c) => [c.userId, c.rank]), [['1', 9], ['2', creator('2').rank]]);
+    assert.equal(readFileSync(path, 'utf8'), text);
+    assert.equal(statSync(path).mtimeMs, before);
+  });
 
   it('moves a last line a crash cut short to a file of its own before it appends, so every line is a record', () => {
     writeFileSync(path, `${JSON.stringify(creator('1'))}\n{"platform":"instagram","userId":"2","use`);

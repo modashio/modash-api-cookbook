@@ -25,7 +25,7 @@ export interface Store<T> {
   all(): T[];
 }
 
-interface StoreOptions<T> {
+export interface StoreOptions<T> {
   keyOf: (row: T) => string;
   /** The row in a parsed line, or undefined when the line does not hold one. */
   rowIn: (value: unknown) => T | undefined;
@@ -86,6 +86,17 @@ export function openStore<T>(path: string, { keyOf, rowIn }: StoreOptions<T>): S
     get: (key) => rows.get(key),
     all: () => [...rows.values()],
   };
+}
+
+/** The rows of a results file, one per key, read without opening the file for writing. */
+export function readRows<T>(path: string, { keyOf, rowIn }: StoreOptions<T>): T[] {
+  const rows = readFileSync(path, 'utf8')
+    .split(/\r?\n/)
+    .flatMap((line) => {
+      const row = parsed(line, rowIn);
+      return row === undefined ? [] : [row];
+    });
+  return [...new Map(rows.map((row) => [keyOf(row), row])).values()];
 }
 
 function parsed<T>(line: string, rowIn: (value: unknown) => T | undefined): T | undefined {

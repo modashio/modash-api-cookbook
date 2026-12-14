@@ -6,7 +6,8 @@ import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 
 import { UsageError } from '../src/args.js';
-import { run, untilInterrupted } from '../src/run.js';
+import { untilInterrupted } from '../src/interrupt.js';
+import { run } from '../src/run.js';
 
 
 interface Sent {
@@ -172,7 +173,7 @@ describe('command line', () => {
       },
     );
     assert.match(out(), /Stopped: tiktok\/search: HTTP 401 api_token_invalid/);
-    assert.equal(lines.at(-1), 'Credits this run: 0.');
+    assert.equal(lines.at(-1), 'Credits this run: 0. Once the problem above is fixed, the same command carries on from there.');
   });
 
   it('coverage lists every problem with its options before any call', async () => {

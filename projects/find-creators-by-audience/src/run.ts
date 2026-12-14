@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 
 import { compact, sortBy } from 'lodash-es';
@@ -20,8 +20,10 @@ import {
 } from './args.js';
 import { describeBrief, type ResolvedBrief } from './audience.js';
 import { countCoverage, describeMarket, type Market } from './coverage.js';
-import { classify, isKnown, type KnownError } from './error-kind.js';
+import { isKnown, type KnownError } from './error-kind.js';
 import { reason } from './error-message.js';
+import { exitOf, type RunEnd } from './exit.js';
+import { untilInterrupted } from './interrupt.js';
 import { resolveLocations } from './locations.js';
 import { takeLock } from './lock.js';
 import { liveTransport, ModashClient, type ModashRequest } from './modash/client.js';
@@ -49,7 +51,7 @@ import {
 import { reportCache } from './report-cache.js';
 import { NO_PROGRESS, readSearch, resultsFileFor, type SearchProgress, searchFileOf, type StoredSearch, writeSearch } from './search-file.js';
 import { buyReports, type Creator, creatorIn, creatorKey, searchCreators } from './shortlist.js';
-import { openStore, type Store, StoreWriteError } from './store.js';
+import { openStore, readRows, type Store, StoreWriteError } from './store.js';
 
 interface RunOptions {
   argv: string[];
@@ -82,7 +84,9 @@ const MOCK_END = 'the answers came from the invented creators, and nothing was s
 const NO_TOKEN_NOTE = `MODASH_API_TOKEN is not set, so this is mock mode: ${MOCK_NOTE} To search real creators, set a token from https://marketer.modash.io/developer.`;
 const RERUN_FIND = 'Run the same command again to carry on: it reads on from the next page, and pays for no page twice.';
 const RERUN_REPORTS = 'Run the same command again to carry on: reports already bought are not bought again.';
-const FIX_FIRST = 'Once the problem above is fixed, the same command carries on from there.';
+const RERUN_COUNT = 'A count writes nothing: run it again.';
+/** How the tool reads and writes a results file: one row per creator. */
+const CREATOR_ROWS = { keyOf: creatorKey, rowIn: creatorIn };
 
 /** What every step of a command that sends requests uses. */
 interface Session {
@@ -190,10 +194,11 @@ async function runCommand(input: Input, problems: string[], cwd: string, print: 
     // A free lookup failed before anything was bought or written, or a count stopped: it writes nothing.
     if (isKnown(error)) {
       print(`Stopped: ${error.message}`);
+      const { code, next } = exitOf({ stoppedBy: error, interrupted: session.stop.signal.aborted }, undefined);
       const spent = source.kind === 'mock' ? `Mock mode: ${MOCK_END}` : creditsLine(session.client);
-      print(session.stop.signal.aborted ? `Stopped by Ctrl-C. ${spent}` : spent);
+      print(compact([code === 130 ? 'Stopped by Ctrl-C.' : undefined, spent, next]).join(' '));
       await printBalanceChange(session);
-      return session.stop.signal.aborted ? 130 : 1;
+      return code;
     }
     if (error instanceof UsageError && source.kind === 'mock') {
       throw new UsageError(`${error.message}\nMock mode: nothing was sent and nothing was spent.`);
@@ -225,26 +230,21 @@ async function runCoverage(session: Session, { source, platform, budget }: Cover
   print(`This run makes 2 searches and reads their totals (up to ${SEARCH_PAGE_HOLD} credits each): at most ${credits(COVERAGE_HOLD)}. Its budget is ${credits(budget)}.`);
   await readBalanceBefore(session);
   const spent = () => (source.kind === 'mock' ? `Mock mode: ${MOCK_END}` : creditsLine(client));
-  const stopLine = () => `Stopped by Ctrl-C. ${spent()} A count writes nothing: run it again.`;
+  const stopLine = () => `Stopped by Ctrl-C. ${spent()} ${RERUN_COUNT}`;
   const { value: coverage, pressed } = await untilInterrupted(stop, (shouldStop) => countCoverage(reads, market, shouldStop), {
     onFirst: () => print('\nStopping after the call in progress. Press Ctrl-C again to stop now.'),
     onSecond: () => print(`\n${stopLine()}`),
   });
+  const { code } = exitOf({ interrupted: pressed }, RERUN_COUNT);
   if (coverage === undefined) {
     print(stopLine());
-    await printBalanceChange(session);
-    return 130;
+  } else {
+    print(coverageLines(coverage, platform));
+    // When Ctrl-C came during the last call, the count is whole. The exit code still says the run was interrupted.
+    print(code === 130 ? `Stopped by Ctrl-C. ${spent()}` : doneLine(session, undefined));
   }
-  print(coverageLines(coverage, platform));
-  if (pressed) {
-    // Ctrl-C came during the last call, so the count is whole. The exit code still says the run was interrupted.
-    print(`Stopped by Ctrl-C. ${spent()}`);
-    await printBalanceChange(session);
-    return 130;
-  }
-  print(doneLine(session, undefined));
   await printBalanceChange(session);
-  return 0;
+  return code;
 }
 
 /**
@@ -331,7 +331,7 @@ async function runFind(session: Session, { source, pages, budget }: FindInput, r
   const nothingLeft = nothingLeftLine(progress, pages, shown, relative(cwd, searchFileOf(resultsFile)));
   if (nothingLeft !== undefined) {
     print(nothingLeft);
-    if (existsSync(resultsFile) && creatorsIn(resultsFile).length > 0) {
+    if (existsSync(resultsFile) && readRows(resultsFile, CREATOR_ROWS).length > 0) {
       print(reportsNextLine(shown));
     }
     print(doneLine(session, shown));
@@ -366,26 +366,8 @@ async function runFind(session: Session, { source, pages, budget }: FindInput, r
 
   tidyResults(store, print);
   printIfAny(print, searchSummary(outcome));
-  if (outcome.interrupted || pressed) {
-    if (outcome.stoppedBy) {
-      print(stopReason(outcome));
-    }
-    print(`Stopped by Ctrl-C. ${ending(session, resultsFile, outcome.stoppedBy, RERUN_FIND)}`);
-    await printBalanceChange(session);
-    return 130;
-  }
-  if (outcome.stoppedBy) {
-    print(stopReason(outcome));
-    print(ending(session, resultsFile, outcome.stoppedBy, nextStep(outcome, RERUN_FIND)));
-    await printBalanceChange(session);
-    return 1;
-  }
-  if (store.all().length > 0) {
-    print(reportsNextLine(shown));
-  }
-  print(doneLine(session, shown));
-  await printBalanceChange(session);
-  return 0;
+  const end = { ...outcome, interrupted: outcome.interrupted === true || pressed };
+  return endRun(session, resultsFile, end, RERUN_FIND, store.all().length > 0 ? [reportsNextLine(shown)] : []);
 }
 
 const reportsNextLine = (shown: string): string =>
@@ -443,25 +425,12 @@ function readResultsFile({ resultsFile, count: asked, source }: ReportsInput, cw
   if (!search.mock && source.kind === 'mock') {
     problems.push(`${shown} holds real creators, and this is mock mode. Set MODASH_API_TOKEN and leave out --mock to buy their reports.`);
   }
-  const creators = new Set(creatorsIn(path).map(creatorKey)).size;
+  const creators = readRows(path, CREATOR_ROWS).length;
   if (asked > creators) {
     problems.push(`${shown} holds ${count(creators, 'creator')}, so reports can buy at most ${number(creators)}, got ${asked}.`);
   }
   return { path, shown, brief: search.brief };
 }
-
-/** The creators in a results file, read without opening it for writing. */
-const creatorsIn = (path: string): Creator[] =>
-  readFileSync(path, 'utf8')
-    .split(/\r?\n/)
-    .flatMap((line) => {
-      try {
-        const creator = creatorIn(JSON.parse(line));
-        return creator === undefined ? [] : [creator];
-      } catch {
-        return [];
-      }
-    });
 
 async function runReports(session: Session, { count: asked, budget }: ReportsInput, { path, shown, brief }: ResultsFile): Promise<number> {
   const { reads, stop, print } = session;
@@ -485,24 +454,26 @@ async function runReports(session: Session, { count: asked, budget }: ReportsInp
 
   tidyResults(store, print);
   printIfAny(print, reportsSummary(outcome));
-  if (outcome.interrupted || pressed) {
-    if (outcome.stoppedBy) {
-      print(stopReason(outcome));
-    }
-    print(`Stopped by Ctrl-C. ${ending(session, path, outcome.stoppedBy, RERUN_REPORTS)}`);
-    await printBalanceChange(session);
-    return 130;
+  // A report that a rerun cannot get leaves nothing to do, so only one a rerun can get is an item left.
+  const end = { ...outcome, interrupted: outcome.interrupted === true || pressed, itemsLeft: outcome.reportErrors.some((error) => error.askAgain) };
+  return endRun(session, path, end, RERUN_REPORTS, []);
+}
+
+/** Prints how a find or reports run ended and gives its exit code. `done` holds the lines a run that is done prints first. */
+async function endRun(session: Session, resultsFile: string, end: RunEnd, rerun: string, done: string[]): Promise<number> {
+  const { print, cwd } = session;
+  const { code, next } = exitOf(end, rerun);
+  if (end.stoppedBy !== undefined) {
+    print(stopReason(end));
   }
-  if (outcome.stoppedBy) {
-    print(stopReason(outcome));
-    print(ending(session, path, outcome.stoppedBy, nextStep(outcome, RERUN_REPORTS)));
-    await printBalanceChange(session);
-    return 1;
+  if (code === 130 || end.stoppedBy !== undefined) {
+    print(`${code === 130 ? 'Stopped by Ctrl-C. ' : ''}${ending(session, resultsFile, end.stoppedBy, next)}`);
+  } else {
+    done.forEach((line) => print(line));
+    print(doneLine(session, relative(cwd, resultsFile)));
   }
-  print(doneLine(session, shown));
   await printBalanceChange(session);
-  // Exit 1 says a rerun has more to do. A report that a rerun cannot get leaves nothing to do.
-  return outcome.reportErrors.some((error) => error.askAgain) ? 1 : 0;
+  return code;
 }
 
 /** The last line of a run that ended: where the results are, and what it spent. */
@@ -524,19 +495,6 @@ function ending({ input, client, cwd }: Session, resultsFile: string, stoppedBy:
   return compact([spent, where, next]).join(' ');
 }
 
-/**
- * What to do after a stop. A rerun helps after an outage or a file that could not be written. After a refused token,
- * an empty balance or a plan without the endpoint, every rerun stops the same way until that is fixed. After an
- * answer the tool cannot read, or the budget, the stop line already says all there is.
- */
-function nextStep({ stoppedBy, failedInARow }: { stoppedBy?: KnownError; failedInARow?: number }, rerun: string): string | undefined {
-  const verdict = classify(stoppedBy);
-  if (failedInARow !== undefined || verdict?.rerunHelps === true) {
-    return rerun;
-  }
-  return verdict?.action === 'fix-first' ? FIX_FIRST : undefined;
-}
-
 /** A results file that cannot be tidied still holds every answer, with a creator perhaps on two lines. */
 function tidyResults(store: Store<Creator>, print: Print): void {
   try {
@@ -556,45 +514,8 @@ function tidyResults(store: Store<Creator>, print: Print): void {
 function writableStore(resultsFile: string, shown: string, prepare: () => void): Store<Creator> {
   try {
     prepare();
-    return openStore<Creator>(resultsFile, { keyOf: creatorKey, rowIn: creatorIn });
+    return openStore<Creator>(resultsFile, CREATOR_ROWS);
   } catch (error) {
     throw new UsageError(`The run did not start: the tool cannot write its results to ${dirname(shown)}/. Nothing was spent. ${reason(error)}`);
-  }
-}
-
-/** npm passes Ctrl-C on to the tool as well as the terminal does, so two signals this close together are one press. */
-const SAME_PRESS_MS = 1000;
-
-interface InterruptLines {
-  onFirst: () => void;
-  onSecond: () => void;
-}
-
-/**
- * Runs `work`. The first Ctrl-C asks it to stop after the call in progress, so that call is stored and not paid for
- * twice. A second Ctrl-C ends the run at once. `pressed` says whether Ctrl-C came at all, also during the last call.
- */
-export async function untilInterrupted<T>(
-  stop: AbortController,
-  work: (shouldStop: () => boolean) => Promise<T>,
-  { onFirst, onSecond }: InterruptLines,
-): Promise<{ value: T; pressed: boolean }> {
-  let firstAt: number | undefined;
-  const onSignal = () => {
-    if (firstAt === undefined) {
-      firstAt = Date.now();
-      stop.abort();
-      onFirst();
-    } else if (Date.now() - firstAt > SAME_PRESS_MS) {
-      onSecond();
-      process.exit(130);
-    }
-  };
-  process.on('SIGINT', onSignal);
-  try {
-    const value = await work(() => stop.signal.aborted);
-    return { value, pressed: stop.signal.aborted };
-  } finally {
-    process.off('SIGINT', onSignal);
   }
 }
