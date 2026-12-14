@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -11,7 +11,7 @@ import { creator } from './fakes.js';
 describe('the results file', () => {
   let dir: string;
   let path: string;
-  const open = (mode: 'fresh' | 'resume' = 'resume') => openStore<Creator>(path, { keyOf: creatorKey, rowIn: creatorIn, mode });
+  const open = () => openStore<Creator>(path, { keyOf: creatorKey, rowIn: creatorIn });
   const fileRows = () =>
     readFileSync(path, 'utf8')
       .trimEnd()
@@ -58,13 +58,14 @@ describe('the results file', () => {
     assert.deepEqual(fileRows().map((c) => [c.userId, c.rank]), [['1', 9], ['2', 1]]);
   });
 
-  it('keeps creators an earlier search found, and starts over only in fresh mode', () => {
+  it('keeps creators an earlier search found, and gives each stored row by its key', () => {
     open().put([creator('1')]);
     open().put([creator('2')]);
-    open();
+    const store = open();
     assert.deepEqual(fileRows().map((c) => c.userId), ['1', '2']);
-    open('fresh');
-    assert.equal(existsSync(path), false);
+    assert.deepEqual(store.all().map((c) => c.userId), ['1', '2']);
+    assert.equal(store.get(creatorKey(creator('2')))?.userId, '2');
+    assert.equal(store.get('instagram:nobody'), undefined);
   });
 });
 

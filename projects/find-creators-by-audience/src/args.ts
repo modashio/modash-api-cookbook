@@ -16,7 +16,7 @@ import {
   SORTS,
   type SortBy,
 } from './audience.js';
-import { type Config, creditBudgetSchema, DEFAULT_CREDIT_BUDGET, loadConfig } from './config.js';
+import { type Config, creditBudgetSchema, DEFAULT_CREDIT_BUDGET, loadBudget, loadConfig } from './config.js';
 import { type FollowerRange, followersFrom } from './coverage.js';
 import { reason } from './error-message.js';
 import { type Fixtures, loadFixtures } from './modash/mock.js';
@@ -24,17 +24,24 @@ import { MAX_SEARCH_PAGES, REPORT_COST, SEARCH_PAGE_HOLD, SEARCH_PAGE_SIZE } fro
 import { isDecimal, round2 } from './numbers.js';
 
 const DEFAULT_PAGES = 1;
-const DEFAULT_REPORTS = 0;
+/** estimate prices this many reports when --reports is not given: the cost of one. */
+const DEFAULT_ESTIMATE_REPORTS = 1;
 
 /** The count makes two searches, each a page that can hold 15 results. */
 export const COVERAGE_HOLD = round2(2 * SEARCH_PAGE_HOLD);
 
 export const USAGE = `Usage:
-  npm run find-example                     no token, no credits: a count and a search of the invented creators, with each API call and what it costs
-  npm run locations -- <platform> <text>   free: lists the locations that match the text, with the title --location takes
-  npm run coverage -- <platform> [options] counts the creators in a market with audience data and without, with two searches
-  npm run find -- <platform> [options]     searches creators by their audience, and buys reports for the top results
+  npm run find-example                      no token, no credits: estimate, coverage, find and reports on the invented creators, with each API call and what it costs
+  npm run estimate -- [options]             free, and sends nothing: the most each paid command can cost, and what the budget covers
+  npm run locations -- <platform> <text>    free: lists the locations that match the text, with the title --location takes
+  npm run coverage -- <platform> [options]  counts the creators in a market with audience data and without, with two searches
+  npm run find -- <platform> [options]      searches creators by their audience, and writes them to a results file
+  npm run reports -- <results file> <n>     buys a full report for each of the top n creators in a results file that find wrote
 Platforms: ${PLATFORMS.join(', ')}
+Options for estimate:
+  --pages <n>                    the pages of results find would read (default: ${DEFAULT_PAGES})
+  --reports <n>                  the reports the reports command would buy (default: ${DEFAULT_ESTIMATE_REPORTS})
+  --max-credits <n>              the budget to compare with (default: MODASH_CREDIT_BUDGET, or 10)
 Options for find. Give at least one of --location, --gender and --age. A share is a percentage: 60 means at least 60% of the audience.
   --location <title>=<share>     the audience share in a location, by its title in the locations dictionary, such as "United States=25".
                                  Give it again for a second location: a creator then needs one of them, not both
@@ -44,18 +51,19 @@ Options for find. Give at least one of --location, --gender and --age. A share i
   --credibility <share>          instagram only: the least audience credibility, such as 75
   --sort <${SORTS.join('|')}>   the share the results are ranked by, largest first (default: the first of these three you gave)
   --pages <n>                    pages of ${SEARCH_PAGE_SIZE} results to read (default: ${DEFAULT_PAGES})
-  --reports <n>                  buy a full report for each of the top n results, ${REPORT_COST} credit each (default: ${DEFAULT_REPORTS})
   --max-credits <n>              stop before this run could spend more than n credits (default: MODASH_CREDIT_BUDGET, or 10)
 Options for coverage. Give at least one of the first two.
   --creator-location <title>     where the creators are, by its title in the locations dictionary, such as "United States"
   --followers <range>            the creators' follower range, such as 10000-100000, or 10000+
   --max-credits <n>              as for find. Must be ${COVERAGE_HOLD} or more
-Options for every command but find-example:
+Options for reports. A report costs ${REPORT_COST} credit. A report an earlier run bought is used again, for free.
+  --max-credits <n>              as for find. Must be ${REPORT_COST} or more
+Options for locations, coverage, find and reports:
   --mock                         answer from the invented fixtures, with no network (default: on when no token is set)
   -h, --help                     print this text
 Exit codes: 0 done, 1 stopped early or a report failed (the last lines say whether to run it again), 2 the run did not start, 130 Ctrl-C.`;
 
-const COMMANDS = ['find-example', 'locations', 'coverage', 'find'] as const;
+const COMMANDS = ['find-example', 'estimate', 'locations', 'coverage', 'find', 'reports'] as const;
 export type Command = (typeof COMMANDS)[number];
 
 const COVERAGE_OPTIONS = ['creator-location', 'followers'];
@@ -64,9 +72,11 @@ const AUDIENCE_OPTIONS = ['location', 'gender', 'age'];
 /** The options each command reads. Any other one given to it is a mistake, and the run says so. */
 const takesOption: Record<Command, (name: string) => boolean> = {
   'find-example': () => false,
+  estimate: (name) => ['pages', 'reports', 'max-credits'].includes(name),
   locations: (name) => name === 'mock',
   coverage: (name) => [...COVERAGE_OPTIONS, 'max-credits', 'mock'].includes(name),
-  find: (name) => !COVERAGE_OPTIONS.includes(name),
+  find: (name) => [...AUDIENCE_OPTIONS, 'credibility', 'sort', 'pages', 'max-credits', 'mock'].includes(name),
+  reports: (name) => ['max-credits', 'mock'].includes(name),
 };
 
 export class UsageError extends Error {}
@@ -74,30 +84,59 @@ export class UsageError extends Error {}
 /** Where the answers come from: the API with a token, else the fixtures (mock mode). */
 export type Source = { kind: 'mock'; fixtures: Fixtures; byDefault: boolean } | { kind: 'live'; apiToken: string };
 
-export interface Search {
-  brief: Brief;
-  pages: number;
-  reports: number;
-}
-
 /** The market `coverage` counts, as typed. */
 export interface MarketAsk {
   location: string | undefined;
   followers: FollowerRange | undefined;
 }
 
-export interface Input {
+/** A command that sends requests, to the API or to the fixtures. */
+interface Sends {
   source: Source;
-  command: Command;
   /** True for a run find-example makes: mock mode, with each API call printed. */
   example: boolean;
+}
+
+export interface EstimateInput {
+  command: 'estimate';
+  pages: number;
+  reports: number;
+  budget: number;
+}
+
+export interface LocationsInput extends Sends {
+  command: 'locations';
   platform: Platform;
-  /** The text `locations` looks up. Empty for the other commands. */
+  /** The text to look up. */
   text: string;
-  search: Search;
+}
+
+export interface CoverageInput extends Sends {
+  command: 'coverage';
+  platform: Platform;
   market: MarketAsk;
   budget: number;
 }
+
+export interface FindInput extends Sends {
+  command: 'find';
+  brief: Brief;
+  pages: number;
+  budget: number;
+}
+
+export interface ReportsInput extends Sends {
+  command: 'reports';
+  /** The results file find wrote, as typed. */
+  resultsFile: string;
+  /** How many of the top creators get a report. */
+  count: number;
+  budget: number;
+}
+
+export type SendingInput = LocationsInput | CoverageInput | FindInput | ReportsInput;
+/** What one command runs with, after every check of the arguments and the environment passed. */
+export type Input = EstimateInput | SendingInput;
 
 export const problemsMessage = (problems: string[]): string =>
   problems.length === 1 ? (problems[0] ?? '') : `The run did not start:\n${problems.map((p) => `  - ${p}`).join('\n')}`;
@@ -105,30 +144,82 @@ export const problemsMessage = (problems: string[]): string =>
 /**
  * Nothing is written and no call is made before the arguments and the environment pass. Their problems are listed
  * together, and the free location lookups add theirs to the same list. `input` is undefined when there is no source of
- * answers or no platform, so nothing more can be checked.
+ * answers, or no platform or results file, so nothing more can be checked.
  */
 export function parseInput(args: Args, env: NodeJS.ProcessEnv, example: boolean): { input: Input | undefined; problems: string[]; showUsage: boolean } {
   const problems: string[] = [...args.problems];
-  const config = readConfig(env, problems);
-  const source = sourceFor(args, config, example, problems);
-  const { platform, text, filters, market, sortBy, pages, reports, budget, showUsage } = checkCommand(args, config, problems);
-  if (source === undefined || platform === undefined) {
-    return { input: undefined, problems, showUsage };
+  const { command, given } = args;
+  problems.push(...uniq(given).filter((name) => !takesOption[command](name)).map((name) => refusedOption(command, name)));
+  const option = optionReader(problems);
+  if (command === 'find-example') {
+    throw new UsageError('find-example runs its own commands.');
   }
-  const input = { source, command: args.command, example, platform, text, search: { brief: { ...filters, platform, sortBy }, pages, reports }, market, budget };
+  if (command === 'estimate') {
+    return checkEstimate(args, readEnv(() => loadBudget(env), DEFAULT_CREDIT_BUDGET, problems), option, problems);
+  }
+  const config = readEnv(() => loadConfig(env), DEFAULT_CONFIG, problems);
+  const source = sourceFor(args, config, example, problems);
+  const budget = budgetOf(args, config.creditBudget, option);
+  if (command === 'reports') {
+    const { resultsFile, count, showUsage } = readReportsPositionals(args.values, problems);
+    if (budget + 1e-9 < REPORT_COST) {
+      problems.push(`reports buys reports of ${REPORT_COST} credit each, so --max-credits must be ${REPORT_COST} or more, got ${budget}.`);
+    }
+    const input = source === undefined || resultsFile === undefined ? undefined : { command, source, example, resultsFile, count, budget };
+    return { input, problems, showUsage };
+  }
+  const { platform, text, showUsage } = readPositionals(command, args.values, problems);
+  if (command === 'locations') {
+    const input = source === undefined || platform === undefined ? undefined : { command, source, example, platform, text };
+    return { input, problems, showUsage };
+  }
+  if (command === 'coverage') {
+    const market = checkCoverage(args, budget, option, problems);
+    const input = source === undefined || platform === undefined ? undefined : { command, source, example, platform, market, budget };
+    return { input, problems, showUsage };
+  }
+  const { filters, sortBy, pages } = checkFind(args, platform, option, problems);
+  const input = source === undefined || platform === undefined ? undefined : { command, source, example, brief: { ...filters, platform, sortBy }, pages, budget };
   return { input, problems, showUsage };
+}
+
+/** Says what is wrong with an option the command does not read. --reports on find gets the command that does it. */
+function refusedOption(command: Command, name: string): string {
+  if (command === 'find' && name === 'reports') {
+    return 'find does not take --reports. find writes the results file, then "npm run reports -- <results file> <n>" buys the reports.';
+  }
+  return `${command} does not take --${name}.`;
 }
 
 const DEFAULT_CONFIG: Config = { apiToken: undefined, creditBudget: DEFAULT_CREDIT_BUDGET };
 
-function readConfig(env: NodeJS.ProcessEnv, problems: string[]): Config {
+/** The settings from the environment, or `fallback` with the problem listed, so the other checks still run. */
+function readEnv<T>(load: () => T, fallback: T, problems: string[]): T {
   try {
-    return loadConfig(env);
+    return load();
   } catch (error) {
     problems.push(reason(error));
-    return DEFAULT_CONFIG;
+    return fallback;
   }
 }
+
+/** Reads one option. */
+type OptionReader = <T>(raw: string | undefined, read: (text: string) => T, fallback: T) => T;
+
+/** The option's value read by `read`, or `fallback` when it was not given. A value `read` refuses becomes a problem. */
+const optionReader =
+  (problems: string[]): OptionReader =>
+  (raw, read, fallback) => {
+    if (raw === undefined) {
+      return fallback;
+    }
+    try {
+      return read(raw);
+    } catch (error) {
+      problems.push(`${reason(error)}.`);
+      return fallback;
+    }
+  };
 
 /** The options that take one value each. `--location` takes several, and `--mock` and `-h` none. */
 const ONE_VALUE_OPTIONS = ['creator-location', 'followers', 'gender', 'age', 'credibility', 'sort', 'pages', 'reports', 'max-credits'] as const;
@@ -259,68 +350,62 @@ function sourceFor({ options }: Args, config: Config, example: boolean, problems
 /** The audience filters of a search, before the platform and the sort are known to be usable. */
 type Filters = Omit<Brief, 'sortBy' | 'platform'>;
 
-interface Checked {
-  /** Undefined when the platform was missing or not one of the three. */
-  platform: Platform | undefined;
-  text: string;
-  filters: Filters;
-  market: MarketAsk;
-  sortBy: SortBy;
-  pages: number;
-  reports: number;
-  budget: number;
-  showUsage: boolean;
-}
-
 /** Plain digits only: Number() alone would read "0x10" as 16 and "" as 0. */
 const digits = z.string().refine(isDecimal).transform(Number);
 const pagesSchema = digits.pipe(z.number().int().min(1).max(MAX_SEARCH_PAGES));
-const reportsSchema = digits.pipe(z.number().int().min(0));
+const countSchema = digits.pipe(z.number().int().min(1));
 
-function checkCommand({ command, values, options, given }: Args, config: Config, problems: string[]): Checked {
-  /** The option's value read by `read`, or `fallback` when it was not given. A value `read` refuses becomes a problem. */
-  const option = <T>(raw: string | undefined, read: (text: string) => T, fallback: T): T => {
-    if (raw === undefined) {
-      return fallback;
-    }
-    try {
-      return read(raw);
-    } catch (error) {
-      problems.push(`${reason(error)}.`);
-      return fallback;
-    }
+const pagesOf = ({ options }: Args, option: OptionReader): number =>
+  option(options.pages, numberOption('pages', pagesSchema, `a whole number from 1 to ${MAX_SEARCH_PAGES}`), DEFAULT_PAGES);
+
+const budgetOf = ({ options }: Args, fallback: number, option: OptionReader): number =>
+  option(options['max-credits'], numberOption('max-credits', creditBudgetSchema, `a number of ${SEARCH_PAGE_HOLD} or more, the hold of one page of results`), fallback);
+
+function checkEstimate(args: Args, envBudget: number, option: OptionReader, problems: string[]): { input: EstimateInput; problems: string[]; showUsage: boolean } {
+  if (args.values.length > 0) {
+    problems.push(`estimate takes no arguments, only options, got ${args.values.map((v) => `"${v}"`).join(' ')}.`);
+  }
+  const pages = pagesOf(args, option);
+  const reports = option(args.options.reports, numberOption('reports', countSchema, 'a whole number, 1 or more'), DEFAULT_ESTIMATE_REPORTS);
+  return { input: { command: 'estimate', pages, reports, budget: budgetOf(args, envBudget, option) }, problems, showUsage: args.values.length > 0 };
+}
+
+function checkCoverage({ options, given }: Args, budget: number, option: OptionReader, problems: string[]): MarketAsk {
+  const creatorLocation = options['creator-location']?.trim();
+  const market: MarketAsk = {
+    location: creatorLocation === '' ? undefined : creatorLocation,
+    followers: option(options.followers, followersFrom, undefined),
   };
-  const { platform, text, showUsage } = readPositionals(command, values, problems);
+  const blankLocation = creatorLocation === '';
+  const marketGiven = market.location !== undefined || given.includes('followers');
+  problems.push(
+    ...compact([
+      blankLocation && '--creator-location takes the title of a location, got nothing.',
+      !blankLocation && !marketGiven && 'Give at least one of --creator-location and --followers.',
+      budget + 1e-9 < COVERAGE_HOLD && `coverage makes 2 searches, so --max-credits must be ${COVERAGE_HOLD} or more, got ${budget}.`,
+    ]),
+  );
+  return market;
+}
+
+function checkFind(args: Args, platform: Platform | undefined, option: OptionReader, problems: string[]): { filters: Filters; sortBy: SortBy; pages: number } {
+  const { options, given } = args;
   const filters: Filters = {
     locations: (options.location ?? []).flatMap((raw) => option<Brief['locations']>(raw, (typed) => [locationFrom(typed)], [])),
     gender: option(options.gender, genderFrom, undefined),
     age: option(options.age, ageFrom, undefined),
     credibility: option(options.credibility, credibilityFrom, undefined),
   };
-  const pages = option(options.pages, numberOption('pages', pagesSchema, `a whole number from 1 to ${MAX_SEARCH_PAGES}`), DEFAULT_PAGES);
-  const reports = option(options.reports, numberOption('reports', reportsSchema, 'a whole number, 0 or more'), DEFAULT_REPORTS);
-  const budget = option(
-    options['max-credits'],
-    numberOption('max-credits', creditBudgetSchema, `a number of ${SEARCH_PAGE_HOLD} or more, the hold of one page of results`),
-    config.creditBudget,
-  );
-  const creatorLocation = options['creator-location']?.trim();
-  const market: MarketAsk = {
-    location: creatorLocation === '' ? undefined : creatorLocation,
-    followers: option(options.followers, followersFrom, undefined),
-  };
-  const refused = uniq(given).filter((name) => !takesOption[command](name));
-  problems.push(...refused.map((name) => `${command} does not take --${name}.`));
-  if (command !== 'find') {
-    if (command === 'coverage') {
-      problems.push(...coverageProblems(creatorLocation === '', market.location !== undefined || given.includes('followers'), budget));
-    }
-    return { platform, text, filters, market, sortBy: 'location', pages, reports, budget, showUsage };
-  }
   const sortBy = sortOf(options.sort, filters, problems);
-  const audienceGiven = AUDIENCE_OPTIONS.some((name) => given.includes(name));
-  problems.push(...searchProblems(platform, filters, options.credibility !== undefined, audienceGiven, pages, reports));
-  return { platform, text, filters, market, sortBy, pages, reports, budget, showUsage };
+  const titles = filters.locations.map(({ title }) => title.toLowerCase());
+  problems.push(
+    ...compact([
+      !AUDIENCE_OPTIONS.some((name) => given.includes(name)) && 'Give at least one of --location, --gender and --age.',
+      options.credibility !== undefined && platform !== undefined && platform !== 'instagram' && `--credibility works on instagram only: the ${platform} search has no credibility filter.`,
+      new Set(titles).size < titles.length && 'The same --location is given twice.',
+    ]),
+  );
+  return { filters, sortBy, pages: pagesOf(args, option) };
 }
 
 /** Reads an option that is a number, by the schema that says which numbers it takes. */
@@ -334,13 +419,14 @@ const numberOption =
     return parsed.data;
   };
 
+const gotText = (values: string[]): string => (values.length === 0 ? 'nothing' : values.map((v) => `"${v}"`).join(' '));
+
 /** The first argument is the platform. `locations` takes the text to look up after it. */
-function readPositionals(command: Command, values: string[], problems: string[]): Pick<Checked, 'platform' | 'text' | 'showUsage'> {
+function readPositionals(command: 'locations' | 'coverage' | 'find', values: string[], problems: string[]): { platform: Platform | undefined; text: string; showUsage: boolean } {
   const takes = command === 'locations' ? 'a platform and the text to look up' : 'a platform';
   const [first = '', text = ''] = values;
   if (values.length !== (command === 'locations' ? 2 : 1)) {
-    const got = values.length === 0 ? 'nothing' : values.map((v) => `"${v}"`).join(' ');
-    problems.push(`${command} takes ${takes}, got ${got}.`);
+    problems.push(`${command} takes ${takes}, got ${gotText(values)}.`);
     return { platform: undefined, text, showUsage: true };
   }
   const platform = first.trim().toLowerCase();
@@ -352,6 +438,24 @@ function readPositionals(command: Command, values: string[], problems: string[])
     problems.push('locations takes the text to look up, such as "united".');
   }
   return { platform, text: text.trim(), showUsage: false };
+}
+
+/** `reports` takes the results file find wrote, then how many of its top creators get a report. */
+function readReportsPositionals(values: string[], problems: string[]): { resultsFile: string | undefined; count: number; showUsage: boolean } {
+  const [file = '', n = ''] = values;
+  if (values.length !== 2) {
+    problems.push(`reports takes a results file and a number of reports, got ${gotText(values)}.`);
+    return { resultsFile: undefined, count: 0, showUsage: true };
+  }
+  const parsed = countSchema.safeParse(n);
+  if (!parsed.success) {
+    problems.push(`reports takes a whole number of reports, 1 or more, after the results file, got "${n}".`);
+  }
+  if (file.trim() === '') {
+    problems.push('reports takes the results file find wrote, such as output/results-instagram-1a2b3c4d.jsonl, got nothing.');
+    return { resultsFile: undefined, count: 0, showUsage: false };
+  }
+  return { resultsFile: file.trim(), count: parsed.data ?? 0, showUsage: false };
 }
 
 const filterGiven: Record<SortBy, (filters: Filters) => boolean> = {
@@ -375,22 +479,4 @@ function sortOf(raw: string | undefined, filters: Filters, problems: string[]): 
     return fallback;
   }
   return raw;
-}
-
-function coverageProblems(blankLocation: boolean, marketGiven: boolean, budget: number): string[] {
-  return compact([
-    blankLocation && '--creator-location takes the title of a location, got nothing.',
-    !blankLocation && !marketGiven && 'Give at least one of --creator-location and --followers.',
-    budget + 1e-9 < COVERAGE_HOLD && `coverage makes 2 searches, so --max-credits must be ${COVERAGE_HOLD} or more, got ${budget}.`,
-  ]);
-}
-
-function searchProblems(platform: Platform | undefined, filters: Filters, credibilityGiven: boolean, audienceGiven: boolean, pages: number, reports: number): string[] {
-  const titles = filters.locations.map(({ title }) => title.toLowerCase());
-  return compact([
-    !audienceGiven && 'Give at least one of --location, --gender and --age.',
-    credibilityGiven && platform !== undefined && platform !== 'instagram' && `--credibility works on instagram only: the ${platform} search has no credibility filter.`,
-    new Set(titles).size < titles.length && 'The same --location is given twice.',
-    reports > pages * SEARCH_PAGE_SIZE && `--reports ${reports} is more than the ${pages * SEARCH_PAGE_SIZE} results --pages ${pages} can return.`,
-  ]);
 }

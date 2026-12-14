@@ -1,9 +1,6 @@
 import { reason } from '../error-message.js';
 import { round2 } from '../numbers.js';
 
-/** Codes after which every later call fails too, so a run should stop rather than log each one. */
-const FATAL_CODES = new Set(['api_token_invalid', 'not_enough_credits', 'feature_not_available', 'unexpected_response']);
-
 export class ModashApiError extends Error {
   constructor(
     path: string,
@@ -14,10 +11,6 @@ export class ModashApiError extends Error {
   ) {
     super(`${path}: HTTP ${status}${code ? ` ${code}` : ''}${detail ? ` ${detail}` : ''}`);
     this.name = 'ModashApiError';
-  }
-
-  get isFatal(): boolean {
-    return this.status === 401 || this.status === 403 || (this.code !== undefined && FATAL_CODES.has(this.code));
   }
 }
 
@@ -45,8 +38,4 @@ export class MockDataMissingError extends Error {
     super(`the mock data has no answer for "${call}"`);
     this.name = 'MockDataMissingError';
   }
-}
-
-export function stopsTheRun(error: unknown): error is CreditBudgetExceededError | ModashApiError {
-  return error instanceof CreditBudgetExceededError || (error instanceof ModashApiError && error.isFatal);
 }

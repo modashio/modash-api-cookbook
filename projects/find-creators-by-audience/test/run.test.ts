@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 
 import { UsageError } from '../src/args.js';
@@ -71,13 +71,18 @@ describe('command line', () => {
   const go = (...argv: string[]) => run({ argv, env: {}, cwd: dir, print });
   const live = (...argv: string[]) => run({ argv: [...argv, '--max-credits', '5'], env: { MODASH_API_TOKEN: 'test-token' }, cwd: dir, print });
   const out = () => lines.join('\n');
-  /** The one results file the runs so far wrote, by its name in output/. */
-  const resultsName = () => {
-    const names = readdirSync(join(dir, 'output')).filter((name) => name.endsWith('.jsonl'));
+  /** The one results file the runs so far wrote, by its path from the working folder, such as output/mock/results-….jsonl. */
+  const resultsPath = () => {
+    const names = readdirSync(join(dir, 'output'), { recursive: true, encoding: 'utf8' }).filter((name) => name.endsWith('.jsonl'));
     assert.equal(names.length, 1);
-    return names[0] ?? '';
+    return join('output', names[0] ?? '');
   };
-  const resultLines = () => readFileSync(join(dir, 'output', resultsName()), 'utf8').trimEnd().split('\n');
+  const resultLines = () => readFileSync(join(dir, resultsPath()), 'utf8').trimEnd().split('\n');
+  /** find, then reports for its top `n`, as a user runs the two commands. */
+  const findThenReports = async (runner: (...argv: string[]) => Promise<number>, n: number, ...findArgv: string[]): Promise<number> => {
+    const found = await runner('find', ...findArgv);
+    return found === 0 ? runner('reports', resultsPath(), String(n)) : found;
+  };
   const problems = (...expected: RegExp[]) => (error: unknown) => {
     assert.ok(error instanceof UsageError);
     for (const pattern of expected) {
@@ -96,8 +101,8 @@ describe('command line', () => {
     const sample = (name: string) => readFileSync(new URL(`../sample-output/${name}`, import.meta.url), 'utf8');
     assert.equal(await go('find-example'), 0);
     assert.equal(`${out()}\n`, sample('find-example.txt'));
-    assert.match(resultsName(), /^mock-results-instagram-[0-9a-f]{8}\.jsonl$/);
-    assert.equal(readFileSync(join(dir, 'output', resultsName()), 'utf8'), sample('results.jsonl'));
+    assert.match(resultsPath(), /^output\/example\/results-instagram-[0-9a-f]{8}\.jsonl$/);
+    assert.equal(readFileSync(join(dir, resultsPath()), 'utf8'), sample('results.jsonl'));
   });
 
   it('find-example prints one call line per API call, each with its cost', async () => {
@@ -113,11 +118,12 @@ describe('command line', () => {
         'call  GET /v1/instagram/locations?query=United+States&limit=1000  (free)',
         'call  GET /v1/user/info  (free)',
         'call  POST /v1/instagram/search  (0.03 credits)',
+        'call  GET /v1/user/info  (free)',
         'call  GET /v1/instagram/profile/1000000001/report  (1 credit)',
         'call  GET /v1/instagram/profile/1000000002/report  (1 credit)',
       ],
     );
-    assert.match(lines.at(-1) ?? '', /A run with a token costs 2\.03 credits for this\.$/);
+    assert.match(lines.at(-1) ?? '', /A run with a token costs 2 credits for this\.$/);
   });
 
   it('coverage counts a market in mock mode, and says what the run costs with a token', async () => {
@@ -219,7 +225,7 @@ describe('command line', () => {
 
   it('takes numbers typed in plain digits only', async () => {
     await assert.rejects(go('find', 'instagram', '--gender', 'female=60', '--max-credits', '0x10'), problems(/--max-credits must be a number of 0\.15 or more.*got "0x10"/));
-    await assert.rejects(go('find', 'instagram', '--gender', 'female=60', '--reports', ''), problems(/--reports must be a whole number, 0 or more, got ""/));
+    await assert.rejects(go('estimate', '--reports', ''), problems(/--reports must be a whole number, 1 or more, got ""/));
     await assert.rejects(go('find', 'instagram', '--gender', 'female=60', '--pages', '1e1'), problems(/--pages must be a whole number/));
     await assert.rejects(
       run({ argv: ['find', 'instagram', '--gender', 'female=60'], env: { MODASH_CREDIT_BUDGET: '0x10' }, cwd: dir, print }),
@@ -230,14 +236,14 @@ describe('command line', () => {
   it('does not start, and pays for nothing, when it cannot write to the output folder', async () => {
     writeFileSync(join(dir, 'output'), 'a file where the folder should be');
     const requests = await withApi(exampleApi, async () => {
-      await assert.rejects(live('find', 'instagram', '--gender', 'female=60', '--reports', '1'), problems(/the tool cannot write its results to output\/\. Nothing was spent\./));
+      await assert.rejects(live('find', 'instagram', '--gender', 'female=60'), problems(/the tool cannot write its results to output\/\. Nothing was spent\./));
     });
     assert.deepEqual(requests, []);
   });
 
   it('ends a mock run that stops early by saying it was mock mode', async () => {
     await assert.rejects(go('find', 'instagram', '--location', 'Atlantis=20'), problems(/no location titled "Atlantis"/, /\nMock mode: nothing was sent and nothing was spent\.$/));
-    assert.equal(await go('find', 'instagram', '--gender', 'female=60', '--reports', '2', '--max-credits', '1.5'), 1);
+    assert.equal(await findThenReports((...argv) => go(...argv, '--max-credits', '1.5'), 2, 'instagram', '--gender', 'female=60'), 1);
     assert.match(lines.at(-1) ?? '', /^Mock mode: the answers came from the invented creators, and nothing was spent\./);
     lines = [];
     assert.equal(await go('coverage', 'instagram', '--followers', '10000+', '--max-credits', '0.3'), 0);
@@ -268,9 +274,10 @@ describe('command line', () => {
       lines[0],
       'MODASH_API_TOKEN is not set, so this is mock mode: the answers come from the invented creators in fixtures/, and nothing is sent. To search real creators, set a token from https://marketer.modash.io/developer.',
     );
-    assert.equal(lines.at(-1), `Results in output/${resultsName()}. This was mock mode, because no token is set: the answers came from the invented creators, and nothing was spent. A run with a token costs 0.05 credits for this.`);
+    assert.equal(lines.at(-1), `Results in ${resultsPath()}. This was mock mode, because no token is set: the answers came from the invented creators, and nothing was spent. A run with a token costs 0.05 credits for this.`);
     assert.doesNotMatch(out(), /^call /m);
-    assert.equal(existsSync(join(dir, 'output', 'reports')), false);
+    assert.match(resultsPath(), /^output\/mock\//);
+    assert.equal(existsSync(join(dir, 'output', 'mock', 'reports')), false);
   });
 
   it('--mock keeps a run with a token off the network', async () => {
@@ -317,7 +324,7 @@ describe('command line', () => {
           /--credibility takes a share as a percentage from 1 to 100, such as 60 for 60%, got "0\.6"\./,
           /--sort takes location, gender, age, got "views"\./,
           /--pages must be a whole number from 1 to 666, got "0"\./,
-          /--reports must be a whole number, 0 or more, got "two"\./,
+          /find does not take --reports\. find writes the results file, then "npm run reports -- <results file> <n>" buys the reports\./,
         ),
       );
     });
@@ -334,7 +341,8 @@ describe('command line', () => {
 
   it('refuses a sort with no filter behind it, more reports than results, and the same location twice', async () => {
     await assert.rejects(go('find', 'instagram', '--gender', 'female=60', '--sort', 'age'), problems(/--sort age needs --age/));
-    await assert.rejects(go('find', 'instagram', '--gender', 'female=60', '--reports', '16'), problems(/--reports 16 is more than the 15 results --pages 1 can return\./));
+    assert.equal(await go('find', 'instagram', '--gender', 'female=60'), 0);
+    await assert.rejects(go('reports', resultsPath(), '16'), problems(/output\/mock\/results-instagram-[0-9a-f]{8}\.jsonl holds 5 creators, so reports can buy at most 5, got 16\./));
     await assert.rejects(go('find', 'instagram', '--location', 'Germany=20', '--location', 'germany=30'), problems(/The same --location is given twice\./));
     await assert.rejects(go('find', 'instagram', '--credibility', '75'), problems(/Give at least one of --location, --gender and --age\./));
   });
@@ -356,7 +364,7 @@ describe('command line', () => {
       ({ url }) => ({ status: 200, body: { error: false, locations: url.includes('query=Germany') ? [{ id: 1003, name: 'Germany', title: 'Germany' }] : [] } }),
       async () => {
         await assert.rejects(
-          live('find', 'instagram', '--location', 'Germany=20', '--location', 'Atlantis=20', '--location', 'Mu=20', '--reports', '2'),
+          live('find', 'instagram', '--location', 'Germany=20', '--location', 'Atlantis=20', '--location', 'Mu=20'),
           problems(/The run did not start:/, /no location titled "Atlantis"/, /no location titled "Mu"/),
         );
       },
@@ -367,7 +375,7 @@ describe('command line', () => {
 
   it('with a token: looks up the location, searches, buys the reports asked for, and says what it spent', async () => {
     const requests = await withApi(exampleApi, async () => {
-      assert.equal(await live('find', 'instagram', '--location', 'united states=25', '--gender', 'female=60', '--sort', 'gender', '--reports', '1'), 0);
+      assert.equal(await findThenReports(live, 1, 'instagram', '--location', 'united states=25', '--gender', 'female=60', '--sort', 'gender'), 0);
     });
     assert.deepEqual(
       requests.map((r) => `${r.method} ${r.url}`),
@@ -381,40 +389,49 @@ describe('command line', () => {
     assert.doesNotMatch(out(), /mock mode/i);
     assert.match(out(), /check by hand: the report puts the female share at 50%, under the 60% asked/);
     assert.match(out(), /check by hand: the report gives no figure for the share in United States/);
-    assert.equal(lines.at(-1), `Results in output/${resultsName()}. Credits this run: 1.02.`);
-    assert.match(resultsName(), /^results-instagram-[0-9a-f]{8}\.jsonl$/);
+    assert.ok(lines.includes(`Next: npm run reports -- ${resultsPath()} <n> buys a full report for each of the top n, 1 credit each.`));
+    assert.equal(lines.at(-1), `Results in ${resultsPath()}. Credits this run: 1.`);
+    assert.match(resultsPath(), /^output\/results-instagram-[0-9a-f]{8}\.jsonl$/);
     assert.equal(resultLines().length, 2);
   });
 
-  it('a rerun reads the page again and does not buy the report again', async () => {
+  it('a rerun reads the page again, keeps the report on the results file, and does not buy it again', async () => {
     await withApi(exampleApi, async () => {
-      await live('find', 'instagram', '--gender', 'female=60', '--reports', '1');
+      await findThenReports(live, 1, 'instagram', '--gender', 'female=60');
     });
     lines = [];
     const requests = await withApi(exampleApi, async () => {
-      assert.equal(await live('find', 'instagram', '--gender', 'female=60', '--reports', '1'), 0);
+      assert.equal(await findThenReports(live, 1, 'instagram', '--gender', 'female=60'), 0);
     });
     assert.deepEqual(requests.map((r) => r.method), ['POST']);
     assert.match(out(), /report @example_1 \(bought by an earlier run, so free now\)/);
-    assert.equal(lines.at(-1), `Results in output/${resultsName()}. Credits this run: 0.02.`);
+    assert.match(out(), /This run buys up to 0 reports \(1 credit each\): at most 0 credits\. Its budget is 5 credits\. 1 report was bought by an earlier run, so it is free\./);
+    assert.equal(lines.at(-1), `Results in ${resultsPath()}. Credits this run: 0.`);
     assert.equal(resultLines().length, 2);
+    assert.match(resultLines()[0] ?? '', /"report":\{/);
   });
 
-  it('stops before the report the budget cannot cover, keeps the search results, and exits 1', async () => {
+  it('stops before the report the budget cannot cover, keeps the reports bought, and exits 1', async () => {
+    const withBudget = (...argv: string[]) => run({ argv: [...argv, '--max-credits', '1.5'], env: { MODASH_API_TOKEN: 'test-token' }, cwd: dir, print });
     const requests = await withApi(exampleApi, async () => {
-      assert.equal(await run({ argv: ['find', 'instagram', '--gender', 'female=60', '--reports', '2', '--max-credits', '1.5'], env: { MODASH_API_TOKEN: 'test-token' }, cwd: dir, print }), 1);
+      assert.equal(await findThenReports(withBudget, 2, 'instagram', '--gender', 'female=60'), 1);
     });
     assert.equal(requests.length, 2);
-    assert.match(out(), /at most 2\.15 credits\. Its budget is 1\.5 credits\. The run stops before the call that would go over\./);
-    assert.match(out(), /Stopped: the next call could take this run over its budget of 1\.5 credits \(spent or held 1\.02\)/);
-    assert.match(lines.at(-1) ?? '', /^Credits this run: 1\.02\. Every result answered so far is in output\/results-instagram-[0-9a-f]{8}\.jsonl\.$/);
+    assert.match(out(), /at most 2 credits\. Its budget is 1\.5 credits\. The run stops before the call that would go over\./);
+    assert.match(out(), /Stopped: the next call could take this run over its budget of 1\.5 credits \(spent or held 1\)/);
+    assert.match(lines.at(-1) ?? '', /^Credits this run: 1\. Every result answered so far is in output\/results-instagram-[0-9a-f]{8}\.jsonl\.$/);
     assert.doesNotMatch(out(), /Run the same command again/);
   });
 
-  it('a mock run the budget stops says nothing was spent and that a rerun starts over', async () => {
-    assert.equal(await go('find', 'instagram', '--gender', 'female=60', '--reports', '2', '--max-credits', '1.5'), 1);
-    assert.equal(lines.at(-1), `Mock mode: the answers came from the invented creators, and nothing was spent. A mock run starts over each time, so a rerun does not carry on from output/${resultsName()}.`);
+  it('a mock run the budget stops says nothing was spent, and carries on from its results file as a run with a token does', async () => {
+    const withBudget = (...argv: string[]) => go(...argv, '--max-credits', '1.5');
+    assert.equal(await findThenReports(withBudget, 2, 'instagram', '--gender', 'female=60'), 1);
+    assert.equal(lines.at(-1), `Mock mode: the answers came from the invented creators, and nothing was spent. Every result answered so far is in ${resultsPath()}.`);
     assert.doesNotMatch(out(), /Credits this run|Run the same command again/);
+    lines = [];
+    assert.equal(await go('reports', resultsPath(), '2'), 0);
+    assert.deepEqual(lines.filter((line) => line.startsWith('report @')).map((line) => line.split('\n')[0]), ['report @example_dancer (bought by an earlier run, so free now)', 'report @example_runner']);
+    assert.match(out(), /Reports: 1 bought, 1 kept from an earlier run\./);
   });
 
   it('stops when the API refuses the token, without printing it', async () => {
@@ -445,18 +462,18 @@ describe('command line', () => {
     await withApi(
       (sent) => (sent.url.endsWith('/report') ? { status: 503, body: { error: true, code: 'retry_later', message: 'Retry later' } } : exampleApi(sent)),
       async () => {
-        assert.equal(await live('find', 'instagram', '--gender', 'female=60', '--reports', '1'), 1);
+        assert.equal(await findThenReports(live, 1, 'instagram', '--gender', 'female=60'), 1);
       },
     );
     assert.match(out(), /1 report failed\. Run the same command again to ask for it\.\n {2}error: @example_1: instagram\/profile\/1\/report: HTTP 503 retry_later/);
-    assert.equal(lines.at(-1), `Results in output/${resultsName()}. Credits this run: 0.02.`);
+    assert.equal(lines.at(-1), `Results in ${resultsPath()}. Credits this run: 0.`);
   });
 
   it('does not say to run again when the API refused the report', async () => {
     await withApi(
       (sent) => (sent.url.endsWith('/report') ? { status: 404, body: { error: true, code: 'not_found', message: 'Not found' } } : exampleApi(sent)),
       async () => {
-        assert.equal(await live('find', 'instagram', '--gender', 'female=60', '--reports', '1'), 1);
+        assert.equal(await findThenReports(live, 1, 'instagram', '--gender', 'female=60'), 1);
       },
     );
     assert.match(out(), /1 report failed\.\n {2}error: @example_1:/);
@@ -464,7 +481,7 @@ describe('command line', () => {
   });
 
   it('shows no shares for a result that carries none, as the reference lists for YouTube', async () => {
-    assert.equal(await go('find', 'youtube', '--location', 'United Kingdom=40', '--reports', '1'), 0);
+    assert.equal(await findThenReports(go, 1, 'youtube', '--location', 'United Kingdom=40'), 0);
     assert.match(out(), / {3}1 {2}@example_gardener +150,000 {3}no shares on the search result/);
     assert.match(out(), /report @example_gardener\n {4}United Kingdom 50%/);
   });
@@ -530,7 +547,7 @@ describe('command line', () => {
   it('prints the usage for -h and for an unknown command', async () => {
     assert.equal(await go('-h'), 0);
     assert.match(out(), /npm run find-example/);
-    await assert.rejects(go('search'), /Unknown command "search"\. Use find-example, locations, coverage, find\./);
+    await assert.rejects(go('search'), /Unknown command "search"\. Use find-example, estimate, locations, coverage, find, reports\./);
   });
 
   it('names an unknown option without the full usage, and reads the word after it as its value', async () => {
@@ -552,10 +569,10 @@ describe('command line', () => {
 
   it('names an option with no value, and a value that starts with a dash, with the other problems', async () => {
     await assert.rejects(
-      go('find', 'instagram', '--reports', '-3', '--gender', 'other=60', '--max-credits'),
-      problems(/--reports is followed by "-3", which starts with a dash\. If that is its value, write --reports=-3\./, /--gender takes female or male, got "other"/, /--max-credits takes a value\./),
+      go('find', 'instagram', '--pages', '-3', '--gender', 'other=60', '--max-credits'),
+      problems(/--pages is followed by "-3", which starts with a dash\. If that is its value, write --pages=-3\./, /--gender takes female or male, got "other"/, /--max-credits takes a value\./),
     );
-    await assert.rejects(go('find', 'instagram', '--gender', 'female=60', '--reports=-3'), problems(/--reports must be a whole number, 0 or more, got "-3"/));
+    await assert.rejects(go('estimate', '--reports=-3'), problems(/--reports must be a whole number, 1 or more, got "-3"/));
   });
 
   it('says --credibility is for Instagram only even when its value is also wrong', async () => {
@@ -578,7 +595,7 @@ describe('command line', () => {
   it('keeps two searches in two results files, so their results do not mix', async () => {
     assert.equal(await go('find', 'instagram', '--gender', 'female=60', '--mock'), 0);
     assert.equal(await go('find', 'instagram', '--gender', 'male=30', '--mock'), 0);
-    const names = readdirSync(join(dir, 'output')).filter((name) => name.endsWith('.jsonl'));
+    const names = readdirSync(join(dir, 'output', 'mock')).filter((name) => name.endsWith('.jsonl'));
     assert.equal(names.length, 2);
   });
 
@@ -586,9 +603,9 @@ describe('command line', () => {
     await withApi(exampleApi, async () => {
       await live('find', 'instagram', '--gender', 'female=60');
     });
-    const start = lines.findIndex((line) => line === `Results go to output/${resultsName()}.`);
+    const start = lines.findIndex((line) => line === `Results go to ${resultsPath()}.`);
     assert.ok(start >= 0 && start < lines.findIndex((line) => line.includes('@example_1')));
-    assert.match(lines.at(-1) ?? '', new RegExp(`^Results in output/${resultsName()}\\.`));
+    assert.match(lines.at(-1) ?? '', new RegExp(`^Results in ${resultsPath()}\\.`));
   });
 
   it('reads on past a short page when the total says more results remain, and prints no blank line', async () => {
@@ -664,9 +681,55 @@ describe('command line', () => {
     assert.equal(await go('find', 'instagram', '--location', 'united states=25'), 0);
     assert.match(out(), /^Search: instagram, audience at least 25% in United States; sorted by the share in United States\.$/m);
     assert.doesNotMatch(out(), /united states/);
-    const results = readFileSync(join(dir, 'output', resultsName()), 'utf8');
+    const results = readFileSync(join(dir, resultsPath()), 'utf8');
     assert.match(results, /"search":"instagram, audience at least 25% in United States; sorted by the share in United States"/);
     assert.doesNotMatch(results, /united states/);
+  });
+
+  it('estimate sends nothing, reads no token, and says what each command can cost against the budget', async () => {
+    const requests = await withApi(exampleApi, async () => {
+      const env = { MODASH_API_TOKEN: 'a token\nwith a line break', MODASH_CREDIT_BUDGET: '1.5' };
+      assert.equal(await run({ argv: ['estimate', '--pages', '20', '--reports', '2'], env, cwd: dir, print }), 0);
+    });
+    assert.deepEqual(requests, []);
+    assert.equal(accountReads, 0);
+    assert.match(out(), /^Nothing is sent: these are the most each command can cost\. The budget is 1\.5 credits\.$/m);
+    assert.match(out(), /coverage +2 searches +at most 0\.3 credits, fits the budget/);
+    assert.match(out(), /find --pages 20 +20 pages of 15 results +at most 3 credits, over the budget: the run stops before the call that would go over/);
+    assert.match(out(), /reports <file> 2 +2 reports +at most 2 credits, over the budget: the run stops before the call that would go over/);
+    assert.match(lines.at(-1) ?? '', /find can read up to 10 pages and reports can buy up to 1 report\.$/);
+    assert.equal(existsSync(join(dir, 'output')), false);
+  });
+
+  it('estimate says when a command would not start on the budget, and takes only its own options', async () => {
+    assert.equal(await go('estimate', '--max-credits', '0.2'), 0);
+    assert.match(out(), /coverage .* over the budget: the command does not start/);
+    assert.match(out(), /reports <file> 1 .* over the budget: the command does not start/);
+    await assert.rejects(go('estimate', 'instagram', '--mock', '--gender', 'female=60'), problems(/estimate takes no arguments, only options, got "instagram"\./, /estimate does not take --mock\./, /estimate does not take --gender\./));
+  });
+
+  it('reports refuses, before anything is sent, a missing file, a count it cannot fill, a budget under one report, and data from the other mode', async () => {
+    assert.equal(await go('find', 'instagram', '--gender', 'female=60'), 0);
+    const mockFile = resultsPath();
+    const requests = await withApi(exampleApi, async () => {
+      await assert.rejects(go('reports', 'output/nothing.jsonl', '1'), problems(/output\/nothing\.jsonl is not there\. Give the results file find wrote/));
+      await assert.rejects(go('reports', mockFile, 'two', '--max-credits', '0.5'), problems(/reports takes a whole number of reports, 1 or more, after the results file, got "two"\./, /--max-credits must be 1 or more, got 0\.5\./));
+      await assert.rejects(go('reports', mockFile), problems(/reports takes a results file and a number of reports, got ".*"\./, /Usage:/));
+      await assert.rejects(live('reports', mockFile, '1'), problems(/holds the invented creators of a mock run, and they have no reports to buy\./));
+    });
+    assert.deepEqual(requests, []);
+    assert.equal(accountReads, 0);
+    await withApi(exampleApi, async () => {
+      assert.equal(await live('find', 'instagram', '--gender', 'female=60'), 0);
+    });
+    const liveFile = readdirSync(join(dir, 'output')).find((name) => name.endsWith('.jsonl')) ?? '';
+    await assert.rejects(go('reports', join('output', liveFile), '1'), problems(/holds real creators, and this is mock mode\./));
+  });
+
+  it('reports refuses a results file with no search file beside it', async () => {
+    assert.equal(await go('find', 'instagram', '--gender', 'female=60'), 0);
+    rmSync(join(dir, resultsPath().replace(/\.jsonl$/, '.search.json')));
+    await assert.rejects(go('reports', resultsPath(), '1'), problems(/\.search\.json is not there\. reports takes a results file that find wrote/));
   });
 
   it('ends every mock command by saying the data is invented, as its first line does', async () => {
@@ -693,10 +756,10 @@ describe('one find at a time', () => {
   const live = (...argv: string[]) => run({ argv: [...argv, '--max-credits', '5'], env: { MODASH_API_TOKEN: 'test-token' }, cwd: dir, print });
   const lockIn = (name: string) => join(dir, 'output', name);
   const holdLock = (name: string, pid: number) => {
-    mkdirSync(join(dir, 'output'), { recursive: true });
+    mkdirSync(dirname(lockIn(name)), { recursive: true });
     writeFileSync(lockIn(name), JSON.stringify({ pid, startedAt: '2026-01-10T09:00:00.000Z' }));
   };
-  const jsonlFiles = () => (existsSync(join(dir, 'output')) ? readdirSync(join(dir, 'output')).filter((name) => name.endsWith('.jsonl')) : []);
+  const jsonlFiles = () => (existsSync(join(dir, 'output')) ? readdirSync(join(dir, 'output'), { recursive: true, encoding: 'utf8' }).filter((name) => name.endsWith('.jsonl')) : []);
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'audience-lock-'));
@@ -705,20 +768,24 @@ describe('one find at a time', () => {
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
   it('refuses a second run while the first holds the lock, names the file, and writes nothing', async () => {
-    holdLock('mock-run.lock', process.pid);
+    holdLock('mock/run.lock', process.pid);
     await assert.rejects(go('find', 'instagram', '--gender', 'female=60'), (error: unknown) => {
       assert.ok(error instanceof UsageError);
-      assert.match(error.message, new RegExp(`^Another run \\(process ${process.pid}, started 2026-01-10T09:00:00\\.000Z\\) is using the output files: output/mock-run\\.lock is there\\.`));
-      assert.match(error.message, /If no run is going, delete output\/mock-run\.lock and run the same command again\./);
+      assert.match(error.message, new RegExp(`^Another run \\(process ${process.pid}, started 2026-01-10T09:00:00\\.000Z\\) is using the output files: output/mock/run\\.lock is there\\.`));
+      assert.match(error.message, /If no run is going, delete output\/mock\/run\.lock and run the same command again\./);
       return true;
     });
-    assert.ok(existsSync(lockIn('mock-run.lock')));
+    assert.ok(existsSync(lockIn('mock/run.lock')));
     assert.deepEqual(jsonlFiles(), []);
   });
 
-  it('lets only one of two runs of the same search go, so a report is bought once', async () => {
+  it('lets only one of two reports runs on the same results go, so a report is bought once', async () => {
+    await withApi(exampleApi, async () => {
+      assert.equal(await live('find', 'instagram', '--gender', 'female=60'), 0);
+    });
+    const [file = ''] = jsonlFiles();
     const requests = await withApi(exampleApi, async () => {
-      const [first, second] = await Promise.allSettled([live('find', 'instagram', '--gender', 'female=60', '--reports', '1'), live('find', 'instagram', '--gender', 'female=60', '--reports', '1')]);
+      const [first, second] = await Promise.allSettled([live('reports', join('output', file), '1'), live('reports', join('output', file), '1')]);
       assert.deepEqual(first, { status: 'fulfilled', value: 0 });
       assert.equal(second?.status, 'rejected');
       assert.ok(second?.status === 'rejected' && second.reason instanceof UsageError && /Another run \(process/.test(second.reason.message));
@@ -729,16 +796,16 @@ describe('one find at a time', () => {
 
   it('takes over a lock whose run is no longer alive, says so, and removes it at the end', async () => {
     const ended = spawnSync(process.execPath, ['-e', '']).pid ?? 0;
-    holdLock('mock-run.lock', ended);
+    holdLock('mock/run.lock', ended);
     assert.equal(await go('find', 'instagram', '--gender', 'female=60'), 0);
-    assert.ok(lines.includes(`Took over output/mock-run.lock from process ${ended}, started 2026-01-10T09:00:00.000Z, which is no longer running.`));
-    assert.ok(!existsSync(lockIn('mock-run.lock')));
+    assert.ok(lines.includes(`Took over output/mock/run.lock from process ${ended}, started 2026-01-10T09:00:00.000Z, which is no longer running.`));
+    assert.ok(!existsSync(lockIn('mock/run.lock')));
   });
 
   it('refuses a lock file that does not say which run holds it', async () => {
-    mkdirSync(join(dir, 'output'));
-    writeFileSync(lockIn('mock-run.lock'), '');
-    await assert.rejects(go('find', 'instagram', '--gender', 'female=60'), (error: unknown) => error instanceof UsageError && error.message.startsWith('Another run may be using the output files: output/mock-run.lock is there.'));
+    mkdirSync(join(dir, 'output', 'mock'), { recursive: true });
+    writeFileSync(lockIn('mock/run.lock'), '');
+    await assert.rejects(go('find', 'instagram', '--gender', 'female=60'), (error: unknown) => error instanceof UsageError && error.message.startsWith('Another run may be using the output files: output/mock/run.lock is there.'));
   });
 
   it('locks mock runs and runs with a token apart', async () => {
@@ -768,7 +835,7 @@ describe('one find at a time', () => {
   });
 
   it('takes no lock for coverage and locations, which write nothing', async () => {
-    holdLock('mock-run.lock', process.pid);
+    holdLock('mock/run.lock', process.pid);
     assert.equal(await go('coverage', 'instagram', '--followers', '10000+'), 0);
     assert.equal(await go('locations', 'instagram', 'united'), 0);
   });
@@ -780,6 +847,7 @@ describe('what a run says after it stops', () => {
   const print = (line: string) => lines.push(line);
   const live = (...argv: string[]) => run({ argv: [...argv, '--max-credits', '5'], env: { MODASH_API_TOKEN: 'test-token' }, cwd: dir, print });
   const out = () => lines.join('\n');
+  const resultsFile = () => join('output', readdirSync(join(dir, 'output')).find((name) => name.endsWith('.jsonl')) ?? '');
   const noAnswerOn = (ending: string) => (sent: Sent) => {
     if (sent.url.endsWith(ending)) {
       throw new TypeError('fetch failed');
@@ -795,23 +863,30 @@ describe('what a run says after it stops', () => {
 
   it('reads the balance once, before the first paid call, when every call is answered', async () => {
     await withApi(exampleApi, async () => {
-      assert.equal(await live('find', 'instagram', '--gender', 'female=60', '--reports', '1'), 0);
+      assert.equal(await live('find', 'instagram', '--gender', 'female=60'), 0);
+    });
+    assert.equal(accountReads, 1);
+    await withApi(exampleApi, async () => {
+      assert.equal(await live('reports', resultsFile(), '1'), 0);
     });
     assert.equal(accountReads, 1);
     assert.doesNotMatch(out(), /billing\.credits/);
   });
 
   it('after a paid call with no answer, prints what the balance says the run used', async () => {
+    await withApi(exampleApi, async () => {
+      assert.equal(await live('find', 'instagram', '--gender', 'female=60'), 0);
+    });
     await withApi(
       noAnswerOn('/report'),
       async () => {
-        assert.equal(await live('find', 'instagram', '--gender', 'female=60', '--reports', '1'), 1);
+        assert.equal(await live('reports', resultsFile(), '1'), 1);
       },
-      [1000, 998.98],
+      [1000, 999],
     );
     assert.equal(accountReads, 2);
-    assert.match(out(), /Credits this run: 0\.02, and up to 1 more for calls that got no clear answer\./);
-    assert.equal(lines.at(-1), 'billing.credits went from 1000 to 998.98 during this run: 1.02 credits used. Calls made with the same token by anything else in that time count too.');
+    assert.match(out(), /Credits this run: 0, and up to 1 more for calls that got no clear answer\./);
+    assert.equal(lines.at(-1), 'billing.credits went from 1000 to 999 during this run: 1 credit used. Calls made with the same token by anything else in that time count too.');
   });
 
   it('says to check the balance when it cannot be read', async () => {
@@ -829,7 +904,7 @@ describe('what a run says after it stops', () => {
     await withApi(noAnswerOn('/search'), async () => {
       assert.equal(await live('find', 'instagram', '--gender', 'female=60'), 1);
     });
-    assert.match(out(), /Run the same command again to carry on: pages are read again, and reports already bought are not\./);
+    assert.match(out(), /Run the same command again to carry on: it reads the pages again, and keeps the reports already on the results\./);
   });
 
   it('does not say to run again after an answer the tool cannot read, or a plan without the endpoint', async () => {

@@ -1,4 +1,4 @@
-import { accessSync, appendFileSync, constants, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, appendFileSync, constants, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 import { partition } from 'lodash-es';
@@ -19,25 +19,24 @@ export interface Store<T> {
   put(rows: T[]): void;
   /** Rewrites the file to one line per key, so a row that `put` replaced is not left in it twice. Throws a StoreWriteError. */
   tidy(): void;
+  /** The stored row for the key, or undefined. */
+  get(key: string): T | undefined;
+  /** Every stored row, in the order they were first stored. */
+  all(): T[];
 }
 
 interface StoreOptions<T> {
   keyOf: (row: T) => string;
   /** The row in a parsed line, or undefined when the line does not hold one. */
   rowIn: (value: unknown) => T | undefined;
-  /** `fresh` starts the file over (mock mode); `resume` keeps what is there. */
-  mode: 'fresh' | 'resume';
 }
 
 /** Throws when the file's folder cannot be created or written to, so a run finds out before it pays for anything. */
-export function openStore<T>(path: string, { keyOf, rowIn, mode }: StoreOptions<T>): Store<T> {
+export function openStore<T>(path: string, { keyOf, rowIn }: StoreOptions<T>): Store<T> {
   mkdirSync(dirname(path), { recursive: true });
   accessSync(dirname(path), constants.W_OK);
   if (existsSync(path)) {
     accessSync(path, constants.W_OK);
-  }
-  if (mode === 'fresh' && existsSync(path)) {
-    unlinkSync(path);
   }
   const text = existsSync(path) ? readFileSync(path, 'utf8') : '';
   const lines = text
@@ -84,6 +83,8 @@ export function openStore<T>(path: string, { keyOf, rowIn, mode }: StoreOptions<
       }
     },
     tidy,
+    get: (key) => rows.get(key),
+    all: () => [...rows.values()],
   };
 }
 

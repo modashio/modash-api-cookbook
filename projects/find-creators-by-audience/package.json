@@ -10,9 +10,11 @@
   "scripts": {
     "dev": "npm run find-example",
     "find-example": "tsx src/cli.ts find-example",
+    "estimate": "tsx src/cli.ts estimate",
     "locations": "tsx src/cli.ts locations",
     "coverage": "tsx src/cli.ts coverage",
     "find": "tsx src/cli.ts find",
+    "reports": "tsx src/cli.ts reports",
     "typecheck": "tsgo --noEmit",
     "test": "node --import tsx --test test/*.test.ts",
     "build": "npm run typecheck"

@@ -1,4 +1,11 @@
 find-example: mock mode. The creators are invented, no token is read and nothing is sent.
+$ npm run estimate -- --pages 1 --reports 2
+Nothing is sent: these are the most each command can cost. The budget is 10 credits.
+  coverage                 2 searches                  at most 0.3 credits, fits the budget
+  find --pages 1           1 page of 15 results        at most 0.15 credits, fits the budget
+  reports <file> 2         2 reports                   at most 2 credits, fits the budget
+A search page costs 0.01 credits a result, so a short last page costs less. A report bought by an earlier run is free.
+With a budget of 10 credits, find can read up to 66 pages and reports can buy up to 10 reports.
 $ npm run coverage -- instagram --creator-location "United States" --followers 10000-500000
 call  GET /v1/instagram/locations?query=United+States&limit=1000  (free)
 Market: instagram, creators in United States, 10,000 to 500,000 followers.
@@ -11,17 +18,25 @@ All creators:                            7
 Without audience data:                   2   (28.57% of all creators)
 A search on instagram that leaves hasAudienceData out, as find does, returns only the 5 with audience data.
 This was mock mode: the answers came from the invented creators, and nothing was spent. A run with a token costs 0.12 credits for this.
-$ npm run find -- instagram --location "United States=25" --gender female=60 --age 18-34=30 --credibility 75 --reports 2
+$ npm run find -- instagram --location "United States=25" --gender female=60 --age 18-34=30 --credibility 75
 call  GET /v1/instagram/locations?query=United+States&limit=1000  (free)
 Search: instagram, audience at least 25% in United States, 60% female, 30% aged 18-34, 75% credibility; sorted by the share in United States.
-This run reads up to 1 page of 15 results (0.15 credits a full page) and buys up to 2 reports (1 credit each): at most 2.15 credits. Its budget is 10 credits.
-Results go to output/mock-results-instagram-d880abea.jsonl.
+This run reads up to 1 page of 15 results (0.15 credits a full page): at most 0.15 credits. Its budget is 10 credits.
+Results go to output/example/results-instagram-d880abea.jsonl.
 call  GET /v1/user/info  (free)
 call  POST /v1/instagram/search {"page":0,"sort":{"field":"audienceGeo","value":1001,"direction":"desc"},"filter":{"audience":{"location":[{"id":1001,"weight":0.25}],"gender":{"id":"FEMALE","weight":0.6},"ageRange":{"min":"18","max":"34","weight":0.3},"credibility":0.75}}}  (0.03 credits)
 The API counts 3 results for this search.
    1  @example_runner                300,000   United States 60%, female 70%, aged 18-34 65%, credibility 90%
    2  @example_baker                 100,000   United States 45%, female 60%, aged 18-34 50%, credibility 85%
    3  @example_chef                   40,000   United States 30%, female 65%, aged 18-34 40%, credibility 80%
+Read 1 page: 3 creators.
+Next: npm run reports -- output/example/results-instagram-d880abea.jsonl <n> buys a full report for each of the top n, 1 credit each.
+Results in output/example/results-instagram-d880abea.jsonl. This was mock mode: the answers came from the invented creators, and nothing was spent. A run with a token costs 0.03 credits for this.
+$ npm run reports -- output/example/results-instagram-d880abea.jsonl 2
+Search: instagram, audience at least 25% in United States, 60% female, 30% aged 18-34, 75% credibility; sorted by the share in United States.
+Reports for the top 2 creators in output/example/results-instagram-d880abea.jsonl.
+This run buys up to 2 reports (1 credit each): at most 2 credits. Its budget is 10 credits.
+call  GET /v1/user/info  (free)
 call  GET /v1/instagram/profile/1000000001/report  (1 credit)
 report @example_runner
     United States 60%, female 70%, aged 18-34 65%, credibility 90%
@@ -29,6 +44,5 @@ call  GET /v1/instagram/profile/1000000002/report  (1 credit)
 report @example_baker
     United States 45%, female 55%, aged 18-34 50%, credibility 85%
     check by hand: the report puts the female share at 55%, under the 60% asked
-Read 1 page: 3 creators.
 Reports: 2 bought. 1 creator to check by hand.
-Results in output/mock-results-instagram-d880abea.jsonl. This was mock mode: the answers came from the invented creators, and nothing was spent. A run with a token costs 2.03 credits for this.
+Results in output/example/results-instagram-d880abea.jsonl. This was mock mode: the answers came from the invented creators, and nothing was spent. A run with a token costs 2 credits for this.

@@ -1,25 +1,56 @@
-import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
 
-import { compact } from 'lodash-es';
+import { compact, sortBy } from 'lodash-es';
 
-import { type Args, COVERAGE_HOLD, type Input, parseInput, problemsMessage, readArgs, USAGE, UsageError } from './args.js';
+import {
+  type Args,
+  COVERAGE_HOLD,
+  type CoverageInput,
+  type FindInput,
+  type Input,
+  type LocationsInput,
+  parseInput,
+  problemsMessage,
+  readArgs,
+  type ReportsInput,
+  type SendingInput,
+  USAGE,
+  UsageError,
+} from './args.js';
 import { describeBrief, type ResolvedBrief } from './audience.js';
 import { countCoverage, describeMarket, type Market } from './coverage.js';
+import { classify, isKnown, type KnownError, rerunHelps } from './error-kind.js';
 import { reason } from './error-message.js';
 import { resolveLocations } from './locations.js';
 import { takeLock } from './lock.js';
 import { liveTransport, ModashClient, type ModashRequest } from './modash/client.js';
-import { CreditBudgetExceededError, ModashApiError, NoAnswerError } from './modash/errors.js';
+import { ModashApiError, NoAnswerError } from './modash/errors.js';
 import { mockTransport } from './modash/mock.js';
-import { LOCATIONS_LIMIT, modashReads, type ModashReads, SEARCH_PAGE_HOLD } from './modash/reads.js';
+import { LOCATIONS_LIMIT, modashReads, type ModashReads, REPORT_COST, SEARCH_PAGE_HOLD } from './modash/reads.js';
 import { number, round2 } from './numbers.js';
-import { balanceLine, callLine, count, coverageLines, credits, creditsLine, outcomeSummary, pageLines, planLine, type Print, printIfAny, reportLines, stopReason } from './print.js';
-import { type ReportCache, reportCache } from './report-cache.js';
-import { buildShortlist, type Creator, creatorIn, creatorKey, isOutage, type ShortlistOutcome } from './shortlist.js';
+import {
+  balanceLine,
+  callLine,
+  count,
+  coverageLines,
+  credits,
+  creditsLine,
+  estimateLines,
+  findPlanLine,
+  pageLines,
+  type Print,
+  printIfAny,
+  reportLines,
+  reportsPlanLine,
+  reportsSummary,
+  searchSummary,
+  stopReason,
+} from './print.js';
+import { reportCache } from './report-cache.js';
+import { readSearch, resultsFileFor, writeSearch } from './search-file.js';
+import { buyReports, type Creator, creatorIn, creatorKey, searchCreators } from './shortlist.js';
 import { openStore, type Store, StoreWriteError } from './store.js';
-
 
 interface RunOptions {
   argv: string[];
@@ -28,21 +59,35 @@ interface RunOptions {
   print?: Print;
 }
 
-/** What find-example runs, each written as the arguments a user types. */
-const EXAMPLE_RUNS = [
-  ['coverage', 'instagram', '--creator-location', 'United States', '--followers', '10000-500000'],
-  ['find', 'instagram', '--location', 'United States=25', '--gender', 'female=60', '--age', '18-34=30', '--credibility', '75', '--reports', '2'],
+/** Where a run with a token writes. Mock runs write to `mock/` in it, and find-example to `example/`. */
+const OUTPUT = 'output';
+const EXAMPLE_FOLDER = join(OUTPUT, 'example');
+
+/** The results file the example's find wrote. Its name holds a hash of the search, so the folder is listed for it. */
+const exampleResultsFile = (cwd: string): string => {
+  const folder = join(cwd, EXAMPLE_FOLDER);
+  const name = existsSync(folder) ? readdirSync(folder).find((file) => /^results-.*\.jsonl$/.test(file)) : undefined;
+  return join(EXAMPLE_FOLDER, name ?? 'results.jsonl');
+};
+
+/** What find-example runs, each written as the arguments a user types. The reports step takes the file the find step wrote. */
+const EXAMPLE_RUNS: ((cwd: string) => string[])[] = [
+  () => ['estimate', '--pages', '1', '--reports', '2'],
+  () => ['coverage', 'instagram', '--creator-location', 'United States', '--followers', '10000-500000'],
+  () => ['find', 'instagram', '--location', 'United States=25', '--gender', 'female=60', '--age', '18-34=30', '--credibility', '75'],
+  (cwd) => ['reports', exampleResultsFile(cwd), '2'],
 ];
 
 const MOCK_NOTE = 'the answers come from the invented creators in fixtures/, and nothing is sent.';
 const MOCK_END = 'the answers came from the invented creators, and nothing was spent.';
 const NO_TOKEN_NOTE = `MODASH_API_TOKEN is not set, so this is mock mode: ${MOCK_NOTE} To search real creators, set a token from https://marketer.modash.io/developer.`;
-const RERUN = 'Run the same command again to carry on: pages are read again, and reports already bought are not.';
+const RERUN_FIND = 'Run the same command again to carry on: it reads the pages again, and keeps the reports already on the results.';
+const RERUN_REPORTS = 'Run the same command again to carry on: reports already bought are not bought again.';
 const FIX_FIRST = 'Once the problem above is fixed, the same command carries on from there.';
 
-/** What every step of a command uses. */
+/** What every step of a command that sends requests uses. */
 interface Session {
-  input: Input;
+  input: SendingInput;
   client: ModashClient;
   reads: ModashReads;
   /** Aborted by the first Ctrl-C: the call in progress then gets no more retries. */
@@ -63,16 +108,19 @@ export async function run({ argv, env = process.env, cwd = process.cwd(), print 
     return startCommand(args, env, false, cwd, print);
   }
   print('find-example: mock mode. The creators are invented, no token is read and nothing is sent.');
-  let exitCode = 0;
-  for (const [command = '', ...typed] of EXAMPLE_RUNS) {
+  // The example starts from an empty folder each time, so it prints the same lines on every run.
+  rmSync(join(cwd, EXAMPLE_FOLDER), { recursive: true, force: true });
+  for (const typedFor of EXAMPLE_RUNS) {
+    const [command = '', ...typed] = typedFor(cwd);
     print(`$ npm run ${command} -- ${typed.map((arg) => (arg.includes(' ') ? `"${arg}"` : arg)).join(' ')}`);
     const exampleArgs = readArgs([command, ...typed]);
-    if (exampleArgs !== 'help') {
-      // The example runs on fixed settings: nothing in the environment or in .env changes what it prints.
-      exitCode = Math.max(exitCode, await startCommand(exampleArgs, {}, true, cwd, print));
+    // The example runs on fixed settings: nothing in the environment or in .env changes what it prints.
+    const exitCode = exampleArgs === 'help' ? 0 : await startCommand(exampleArgs, {}, true, cwd, print);
+    if (exitCode !== 0) {
+      return exitCode;
     }
   }
-  return exitCode;
+  return 0;
 }
 
 /** Checks the arguments and the environment. Without a source of answers or a platform, nothing else can be checked. */
@@ -86,36 +134,62 @@ function startCommand(args: Args, env: NodeJS.ProcessEnv, example: boolean, cwd:
 }
 
 /** The client and the reads for the source of answers: the API with a token, else the invented creators. */
-function openSession(input: Input, cwd: string, print: Print): Session {
-  const { source, example, budget } = input;
+function openSession(input: SendingInput, cwd: string, print: Print): Session {
+  const { source, example } = input;
+  // The locations lookup is free, so it needs no budget.
+  const budget = input.command === 'locations' ? 0 : input.budget;
   // find-example shows each API call as it is answered; the other commands print the results only.
   const onCall = example ? (request: ModashRequest, cost: number) => print(callLine(request, cost)) : undefined;
   const stop = new AbortController();
-  const client =
-    source.kind === 'mock'
-      ? new ModashClient(mockTransport(source.fixtures), { spacingMs: 0, budget, onCall, stop: stop.signal })
-      : new ModashClient(liveTransport(source.apiToken), { budget, stop: stop.signal });
+  // Mock mode changes only where the answers come from. Everything after the transport is the same code.
+  const transport = source.kind === 'mock' ? mockTransport(source.fixtures) : liveTransport(source.apiToken);
+  const client = new ModashClient(transport, { spacingMs: source.kind === 'mock' ? 0 : undefined, budget, onCall, stop: stop.signal });
   return { input, client, reads: modashReads(client), stop, balance: { before: undefined }, cwd, print };
 }
 
+/** Throws the problems found so far, before anything is paid for. */
+const throwProblems = (problems: string[]): void => {
+  if (problems.length > 0) {
+    throw new UsageError(problemsMessage(problems));
+  }
+};
+
 async function runCommand(input: Input, problems: string[], cwd: string, print: Print): Promise<number> {
-  const { source, command, example } = input;
+  if (input.command === 'estimate') {
+    throwProblems(problems);
+    print(estimateLines(input));
+    return 0;
+  }
+  const { source, example } = input;
   if (!example && source.kind === 'mock') {
     print(source.byDefault ? NO_TOKEN_NOTE : `Mock mode: ${MOCK_NOTE}`);
   }
   const session = openSession(input, cwd, print);
   try {
-    const resolved = command === 'locations' ? undefined : await resolveInput(input, session.reads, problems);
-    if (problems.length > 0) {
-      throw new UsageError(problemsMessage(problems));
+    switch (input.command) {
+      case 'locations':
+        throwProblems(problems);
+        return await runLocations(session, input);
+      case 'coverage': {
+        const market = await resolveMarket(input, session.reads, problems);
+        throwProblems(problems);
+        return await runCoverage(session, input, market);
+      }
+      case 'find': {
+        const brief = await resolveBrief(input, session.reads, problems);
+        throwProblems(problems);
+        const root = join(cwd, OUTPUT, ...(example ? ['example'] : source.kind === 'mock' ? ['mock'] : []));
+        return await whileLocked(session, root, () => runFind(session, input, root, brief));
+      }
+      case 'reports': {
+        const target = readResultsFile(input, cwd, problems);
+        throwProblems(problems);
+        return target === undefined ? 2 : await whileLocked(session, dirname(target.path), () => runReports(session, input, target));
+      }
     }
-    if (resolved === undefined) {
-      return await runLocations(session);
-    }
-    return command === 'coverage' ? await runCoverage(session, resolved.market) : await whileLocked(session, () => runFind(session, resolved.brief));
   } catch (error) {
     // A free lookup failed before anything was bought or written, or a count stopped: it writes nothing.
-    if (error instanceof ModashApiError || error instanceof NoAnswerError || error instanceof CreditBudgetExceededError) {
+    if (isKnown(error)) {
       print(`Stopped: ${error.message}`);
       const spent = source.kind === 'mock' ? `Mock mode: ${MOCK_END}` : creditsLine(session.client);
       print(session.stop.signal.aborted ? `Stopped by Ctrl-C. ${spent}` : spent);
@@ -129,8 +203,7 @@ async function runCommand(input: Input, problems: string[], cwd: string, print: 
   }
 }
 
-async function runLocations({ input, reads, print }: Session): Promise<number> {
-  const { platform, text, source } = input;
+async function runLocations({ reads, print }: Session, { platform, text, source }: LocationsInput): Promise<number> {
   const { locations: found, cutOff, unreadable } = await reads.findLocations(platform, text);
   for (const { id, title } of found) {
     print(`${String(id).padStart(10)}  ${title}`);
@@ -147,9 +220,8 @@ async function runLocations({ input, reads, print }: Session): Promise<number> {
 }
 
 /** Two searches of one market: the creators with audience data, then every creator. Nothing is written to disk. */
-async function runCoverage(session: Session, market: Market): Promise<number> {
-  const { input, client, reads, stop, print } = session;
-  const { source, platform, budget } = input;
+async function runCoverage(session: Session, { source, platform, budget }: CoverageInput, market: Market): Promise<number> {
+  const { client, reads, stop, print } = session;
   print(`Market: ${describeMarket(market)}.`);
   print(`This run makes 2 searches and reads their totals (up to ${SEARCH_PAGE_HOLD} credits each): at most ${credits(COVERAGE_HOLD)}. Its budget is ${credits(budget)}.`);
   await readBalanceBefore(session);
@@ -171,41 +243,38 @@ async function runCoverage(session: Session, market: Market): Promise<number> {
     await printBalanceChange(session);
     return 130;
   }
-  if (source.kind === 'live') {
-    print(creditsLine(client));
-    await printBalanceChange(session);
-  } else {
-    const why = source.byDefault ? ', because no token is set' : '';
-    print(`This was mock mode${why}: ${MOCK_END} A run with a token costs ${round2(client.spent)} credits for this.`);
-  }
+  print(doneLine(session, undefined));
+  await printBalanceChange(session);
   return 0;
-}
-
-/** What the free lookups turn the typed locations into. */
-interface Resolved {
-  brief: ResolvedBrief;
-  market: Market;
 }
 
 /**
  * Every location must be found in the dictionary before a paid call is made. The lookups are free, so they run even
  * when other problems were found, and their problems join the same list.
  */
-async function resolveInput({ command, platform, search, market }: Input, reads: ModashReads, problems: string[]): Promise<Resolved> {
+async function lookUp<T>(problems: string[], fallback: T, work: () => Promise<T>): Promise<T> {
   const othersFound = problems.length > 0;
-  const unresolved: Resolved = { brief: { ...search.brief, locations: [] }, market: { platform, location: undefined, followers: market.followers } };
   try {
-    const locations = command === 'find' ? await resolveLocations(reads, platform, search.brief.locations, problems) : [];
-    const asked = command === 'coverage' && market.location !== undefined ? [{ title: market.location, share: 0 }] : [];
-    const [where] = await resolveLocations(reads, platform, asked, problems, '--creator-location');
-    return { brief: { ...search.brief, locations }, market: { ...unresolved.market, location: where && { id: where.id, title: where.title } } };
+    return await work();
   } catch (error) {
     if (!othersFound || !(error instanceof ModashApiError || error instanceof NoAnswerError)) {
       throw error;
     }
     problems.push(`The locations could not be looked up: ${error.message}`);
-    return unresolved;
+    return fallback;
   }
+}
+
+const resolveBrief = ({ brief }: FindInput, reads: ModashReads, problems: string[]): Promise<ResolvedBrief> =>
+  lookUp(problems, { ...brief, locations: [] }, async () => ({ ...brief, locations: await resolveLocations(reads, brief.platform, brief.locations, problems) }));
+
+function resolveMarket({ platform, market }: CoverageInput, reads: ModashReads, problems: string[]): Promise<Market> {
+  const unresolved: Market = { platform, location: undefined, followers: market.followers };
+  return lookUp(problems, unresolved, async () => {
+    const asked = market.location === undefined ? [] : [{ title: market.location, share: 0 }];
+    const [where] = await resolveLocations(reads, platform, asked, problems, '--creator-location');
+    return { ...unresolved, location: where && { id: where.id, title: where.title } };
+  });
 }
 
 /** Reads the balance before the first paid call. The call is free, and the example prints it as a live run sends it. */
@@ -223,11 +292,11 @@ async function printBalanceChange({ input, client, balance, print }: Session): P
 }
 
 /**
- * Runs `work` while this run holds the lock file, so two `find` runs never write the same results file or buy the
- * same report at once. Mock runs have their own lock.
+ * Runs `work` while this run holds the lock file in `root`, so two runs never write the same results file or buy the
+ * same report at once.
  */
-async function whileLocked({ input, cwd, print }: Session, work: () => Promise<number>): Promise<number> {
-  const path = join(cwd, 'output', input.source.kind === 'mock' ? 'mock-run.lock' : 'run.lock');
+async function whileLocked({ cwd, print }: Session, root: string, work: () => Promise<number>): Promise<number> {
+  const path = join(root, 'run.lock');
   const shown = relative(cwd, path);
   const lock = lockOrRefuse(path, shown);
   if ('heldBy' in lock) {
@@ -254,81 +323,157 @@ function lockOrRefuse(path: string, shown: string): ReturnType<typeof takeLock> 
   }
 }
 
-/** One results file per search, so two searches run in one folder do not mix. The name holds a hash of the search. */
-function resultsFileName(brief: ResolvedBrief, mock: boolean): string {
-  const hash = createHash('sha256').update(describeBrief(brief)).digest('hex').slice(0, 8);
-  return `${mock ? 'mock-' : ''}results-${brief.platform}-${hash}.jsonl`;
-}
-
-async function runFind(session: Session, brief: ResolvedBrief): Promise<number> {
-  const { input, client, reads, stop, cwd, print } = session;
-  const { source, search, budget } = input;
-  const mock = source.kind === 'mock';
+async function runFind(session: Session, { source, pages, budget }: FindInput, root: string, brief: ResolvedBrief): Promise<number> {
+  const { reads, stop, cwd, print } = session;
   print(`Search: ${describeBrief(brief)}.`);
-  print(planLine(search, budget));
+  print(findPlanLine(pages, budget));
 
-  const resultsFile = join(cwd, 'output', resultsFileName(brief, mock));
+  const resultsFile = resultsFileFor(root, brief);
   const shown = relative(cwd, resultsFile);
-  const cache = mock ? undefined : reportCache(join(cwd, 'output', 'reports'), print);
-  const store = writableStore(resultsFile, shown, mock, search.reports > 0 ? cache : undefined);
+  const store = writableStore(resultsFile, shown, () => writeSearch(resultsFile, { mock: source.kind === 'mock', brief }));
   print(`Results go to ${shown}.`);
   await readBalanceBefore(session);
 
   const { value: outcome, pressed } = await untilInterrupted(
     stop,
-    (shouldStop) =>
-      buildShortlist({
-        brief,
-        pages: search.pages,
-        reports: search.reports,
-        reads,
-        store,
-        cache,
-        shouldStop,
-        onPage: (page) => printIfAny(print, pageLines(page, brief)),
-        onReport: (creator, from) => print(reportLines(creator, from, brief)),
-      }),
+    (shouldStop) => searchCreators({ brief, pages, reads, store, shouldStop, onPage: (page) => printIfAny(print, pageLines(page, brief)) }),
     {
       onFirst: () => print('\nStopping after the call in progress. Press Ctrl-C again to stop now.'),
-      onSecond: () => print(`\nStopped by Ctrl-C. ${findEnding(session, resultsFile, undefined, RERUN)}`),
+      onSecond: () => print(`\nStopped by Ctrl-C. ${ending(session, resultsFile, undefined, RERUN_FIND)}`),
     },
   );
 
   tidyResults(store, print);
-  printIfAny(print, outcomeSummary(outcome));
+  printIfAny(print, searchSummary(outcome));
   if (outcome.interrupted || pressed) {
     if (outcome.stoppedBy) {
       print(stopReason(outcome));
     }
-    print(`Stopped by Ctrl-C. ${findEnding(session, resultsFile, outcome, RERUN)}`);
+    print(`Stopped by Ctrl-C. ${ending(session, resultsFile, outcome.stoppedBy, RERUN_FIND)}`);
     await printBalanceChange(session);
     return 130;
   }
   if (outcome.stoppedBy) {
     print(stopReason(outcome));
-    print(findEnding(session, resultsFile, outcome, nextStep(outcome)));
+    print(ending(session, resultsFile, outcome.stoppedBy, nextStep(outcome, RERUN_FIND)));
     await printBalanceChange(session);
     return 1;
   }
-  if (mock) {
-    const why = source.byDefault ? ', because no token is set' : '';
-    print(`Results in ${shown}. This was mock mode${why}: ${MOCK_END} A run with a token costs ${round2(client.spent)} credits for this.`);
-  } else {
-    print(`Results in ${shown}. ${creditsLine(client)}`);
-    await printBalanceChange(session);
+  if (outcome.creators.length > 0) {
+    const fileArg = shown.includes(' ') ? `"${shown}"` : shown;
+    print(`Next: npm run reports -- ${fileArg} <n> buys a full report for each of the top n, ${credits(REPORT_COST)} each.`);
   }
+  print(doneLine(session, shown));
+  await printBalanceChange(session);
+  return 0;
+}
+
+/** A results file `reports` can buy reports for, checked before anything is sent. */
+interface ResultsFile {
+  path: string;
+  shown: string;
+  brief: ResolvedBrief;
+}
+
+/** Checks the results file and its search before the run, and adds what is wrong to `problems`. */
+function readResultsFile({ resultsFile, count: asked, source }: ReportsInput, cwd: string, problems: string[]): ResultsFile | undefined {
+  const path = resolve(cwd, resultsFile);
+  const shown = relative(cwd, path);
+  if (!existsSync(path)) {
+    problems.push(`${shown} is not there. Give the results file find wrote: find prints its name.`);
+    return undefined;
+  }
+  let search;
+  try {
+    search = readSearch(path);
+  } catch (error) {
+    problems.push(`${reason(error)}.`);
+    return undefined;
+  }
+  if (search.mock && source.kind === 'live') {
+    problems.push(`${shown} holds the invented creators of a mock run, and they have no reports to buy. Run find with a token first.`);
+  }
+  if (!search.mock && source.kind === 'mock') {
+    problems.push(`${shown} holds real creators, and this is mock mode. Set MODASH_API_TOKEN and leave out --mock to buy their reports.`);
+  }
+  const creators = new Set(creatorsIn(path).map(creatorKey)).size;
+  if (asked > creators) {
+    problems.push(`${shown} holds ${count(creators, 'creator')}, so reports can buy at most ${number(creators)}, got ${asked}.`);
+  }
+  return { path, shown, brief: search.brief };
+}
+
+/** The creators in a results file, read without opening it for writing. */
+const creatorsIn = (path: string): Creator[] =>
+  readFileSync(path, 'utf8')
+    .split(/\r?\n/)
+    .flatMap((line) => {
+      try {
+        const creator = creatorIn(JSON.parse(line));
+        return creator === undefined ? [] : [creator];
+      } catch {
+        return [];
+      }
+    });
+
+async function runReports(session: Session, { count: asked, budget }: ReportsInput, { path, shown, brief }: ResultsFile): Promise<number> {
+  const { reads, stop, print } = session;
+  print(`Search: ${describeBrief(brief)}.`);
+  const cache = reportCache(join(dirname(path), 'reports'), print);
+  const store = writableStore(path, shown, () => cache.ready());
+  const top = sortBy(store.all(), 'rank').slice(0, asked);
+  const kept = top.filter((creator) => creator.report !== null || cache.get(brief.platform, creator.userId) !== undefined).length;
+  print(`Reports for the top ${count(top.length, 'creator')} in ${shown}.`);
+  print(reportsPlanLine(top.length - kept, kept, budget));
+  await readBalanceBefore(session);
+
+  const { value: outcome, pressed } = await untilInterrupted(
+    stop,
+    (shouldStop) => buyReports({ brief, creators: top, reads, store, cache, shouldStop, onReport: (creator, from) => print(reportLines(creator, from, brief)) }),
+    {
+      onFirst: () => print('\nStopping after the call in progress. Press Ctrl-C again to stop now.'),
+      onSecond: () => print(`\nStopped by Ctrl-C. ${ending(session, path, undefined, RERUN_REPORTS)}`),
+    },
+  );
+
+  tidyResults(store, print);
+  printIfAny(print, reportsSummary(outcome));
+  if (outcome.interrupted || pressed) {
+    if (outcome.stoppedBy) {
+      print(stopReason(outcome));
+    }
+    print(`Stopped by Ctrl-C. ${ending(session, path, outcome.stoppedBy, RERUN_REPORTS)}`);
+    await printBalanceChange(session);
+    return 130;
+  }
+  if (outcome.stoppedBy) {
+    print(stopReason(outcome));
+    print(ending(session, path, outcome.stoppedBy, nextStep(outcome, RERUN_REPORTS)));
+    await printBalanceChange(session);
+    return 1;
+  }
+  print(doneLine(session, shown));
+  await printBalanceChange(session);
   return outcome.reportErrors.length > 0 ? 1 : 0;
 }
 
-/** The last line of a find that stopped early: what it spent, what is saved, and what to do next, when anything helps. */
-function findEnding({ input, client, cwd }: Session, resultsFile: string, outcome: ShortlistOutcome | undefined, next: string | undefined): string {
-  const shown = relative(cwd, resultsFile);
-  if (input.source.kind === 'mock') {
-    return `Mock mode: ${MOCK_END} A mock run starts over each time, so a rerun does not carry on from ${shown}.`;
+/** The last line of a run that ended: where the results are, and what it spent. */
+function doneLine({ input, client }: Session, shown: string | undefined): string {
+  const where = shown === undefined ? '' : `Results in ${shown}. `;
+  if (input.source.kind === 'live') {
+    return `${where}${creditsLine(client)}`;
   }
-  const saved = existsSync(resultsFile) && !(outcome?.stoppedBy instanceof StoreWriteError);
+  const why = input.source.byDefault ? ', because no token is set' : '';
+  return `${where}This was mock mode${why}: ${MOCK_END} A run with a token costs ${credits(round2(client.spent))} for this.`;
+}
+
+/** The last line of a run that stopped early: what it spent, what is saved, and what to do next, when anything helps. */
+function ending({ input, client, cwd }: Session, resultsFile: string, stoppedBy: KnownError | undefined, next: string | undefined): string {
+  const shown = relative(cwd, resultsFile);
+  const spent = input.source.kind === 'mock' ? `Mock mode: ${MOCK_END}` : creditsLine(client);
+  const saved = existsSync(resultsFile) && !(stoppedBy instanceof StoreWriteError);
   const where = saved ? `Every result answered so far is in ${shown}.` : `Not every answer could be written to ${shown}.`;
-  return compact([creditsLine(client), where, next]).join(' ');
+  return compact([spent, where, next]).join(' ');
 }
 
 /**
@@ -336,15 +481,12 @@ function findEnding({ input, client, cwd }: Session, resultsFile: string, outcom
  * an empty balance or a plan without the endpoint, every rerun stops the same way until that is fixed. After an
  * answer the tool cannot read, or the budget, the stop line already says all there is.
  */
-function nextStep({ stoppedBy, failedInARow }: ShortlistOutcome): string | undefined {
-  const outage = stoppedBy instanceof NoAnswerError || (stoppedBy instanceof ModashApiError && isOutage(stoppedBy));
-  if (failedInARow !== undefined || outage || stoppedBy instanceof StoreWriteError) {
-    return RERUN;
+function nextStep({ stoppedBy, failedInARow }: { stoppedBy?: KnownError; failedInARow?: number }, rerun: string): string | undefined {
+  const kind = classify(stoppedBy);
+  if (failedInARow !== undefined || (kind !== undefined && rerunHelps(kind))) {
+    return rerun;
   }
-  if (stoppedBy instanceof ModashApiError && stoppedBy.isFatal && stoppedBy.code !== 'unexpected_response') {
-    return FIX_FIRST;
-  }
-  return undefined;
+  return kind === 'fix-first' ? FIX_FIRST : undefined;
 }
 
 /** A results file that cannot be tidied still holds every answer, with a creator perhaps on two lines. */
@@ -359,12 +501,14 @@ function tidyResults(store: Store<Creator>, print: Print): void {
   }
 }
 
-/** Opens the results file, and the reports folder when reports are asked for. A folder the tool cannot write to stops the run before it pays for anything. */
-function writableStore(resultsFile: string, shown: string, mock: boolean, cache: ReportCache | undefined): Store<Creator> {
+/**
+ * Opens the results file, after `prepare` readies what else the run writes. A folder the tool cannot write to stops
+ * the run before it pays for anything.
+ */
+function writableStore(resultsFile: string, shown: string, prepare: () => void): Store<Creator> {
   try {
-    cache?.ready();
-    // Mock mode starts the file over. A run with a token carries on from it.
-    return openStore<Creator>(resultsFile, { keyOf: creatorKey, rowIn: creatorIn, mode: mock ? 'fresh' : 'resume' });
+    prepare();
+    return openStore<Creator>(resultsFile, { keyOf: creatorKey, rowIn: creatorIn });
   } catch (error) {
     throw new UsageError(`The run did not start: the tool cannot write its results to ${dirname(shown)}/. Nothing was spent. ${reason(error)}`);
   }

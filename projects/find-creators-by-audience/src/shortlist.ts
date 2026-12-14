@@ -2,7 +2,7 @@ import { uniqBy } from 'lodash-es';
 import * as z from 'zod';
 
 import { describeBrief, PLATFORMS, type ResolvedBrief, searchBody } from './audience.js';
-import { type CreditBudgetExceededError, ModashApiError, NoAnswerError, stopsTheRun } from './modash/errors.js';
+import { classify, isKnown, type KnownError, rerunHelps, stopsTheRun } from './error-kind.js';
 import { type ModashReads, SEARCH_PAGE_SIZE } from './modash/reads.js';
 import type { ReportProfile, SearchRow } from './modash/responses.js';
 import type { ReportCache } from './report-cache.js';
@@ -32,7 +32,7 @@ const creatorSchema = z.object({
   report: sharesSchema.nullable(),
   /** Why a person should check the creator by hand. Empty when the report agrees with the search, or there is no report. */
   review: z.array(z.string()),
-  /** Why the report could not be bought, or null. A rerun asks again. */
+  /** Why the report could not be bought, or null. The reports command asks again. */
   reportError: z.string().nullable(),
 });
 /** One line of the results file. */
@@ -43,20 +43,15 @@ export const creatorKey = ({ platform, userId }: Pick<Creator, 'platform' | 'use
 /** The creator on a parsed results line, or undefined when the line does not hold one. */
 export const creatorIn = (value: unknown): Creator | undefined => creatorSchema.safeParse(value).data;
 
-interface ShortlistOptions {
+interface SearchOptions {
   brief: ResolvedBrief;
   /** Pages of results to read. The run reads fewer when the results end sooner. */
   pages: number;
-  /** How many of the top results get a full report. */
-  reports: number;
   reads: ModashReads;
   store: Store<Creator>;
-  /** Left out in mock mode, which keeps no reports. */
-  cache?: ReportCache;
   /** Asked before each call. True ends the run there, with everything answered so far stored. */
   shouldStop?: () => boolean;
   onPage?: (page: PageOutcome) => void;
-  onReport?: (creator: Creator, source: 'bought' | 'kept') => void;
 }
 
 export interface PageOutcome {
@@ -66,7 +61,16 @@ export interface PageOutcome {
   creators: Creator[];
 }
 
-export interface ShortlistOutcome {
+/** How a run ended early. Shared by the search and the reports. */
+interface Stop {
+  stoppedBy?: KnownError;
+  /** The run stopped because this many reports in a row got no usable answer. */
+  failedInARow?: number;
+  /** The user asked the run to stop. */
+  interrupted?: boolean;
+}
+
+export interface SearchOutcome extends Stop {
   /** The creators found, in the API's order. */
   creators: Creator[];
   pagesRead: number;
@@ -80,29 +84,63 @@ export interface ShortlistOutcome {
   emptyPages: number;
   /** The page number of a page whose every result repeated a creator already returned. The run stops reading there, so it does not pay for the same page again and again. */
   nothingNewOnPage?: number;
-  reportsBought: number;
-  /** Reports read from the output folder, bought by an earlier run. */
-  reportsKept: number;
-  /** One line per report that failed. A rerun asks for them again. */
-  /** One line per report that failed; `askAgain` when a later run can get it. */
-  reportErrors: { message: string; askAgain: boolean }[];
-  stoppedBy?: CreditBudgetExceededError | ModashApiError | NoAnswerError | StoreWriteError;
-  /** The run stopped because this many reports in a row got no usable answer. */
-  failedInARow?: number;
-  /** The user asked the run to stop. */
-  interrupted?: boolean;
 }
 
-/** Searches by audience, then buys reports for the top of the list. Every page and every report is stored as its answer comes back. */
-export async function buildShortlist(options: ShortlistOptions): Promise<ShortlistOutcome> {
-  const outcome: ShortlistOutcome = { creators: [], pagesRead: 0, withoutUserId: 0, unreadable: 0, repeated: 0, emptyPages: 0, reportsBought: 0, reportsKept: 0, reportErrors: [] };
+/**
+ * Reads the result pages in order until the API's total is reached or `pages` have been read, and stores each page as
+ * it comes back. A page that fails ends the run. An empty page does not: the API can return one while its total says
+ * more remain, and it costs nothing. A creator already in the store keeps the report an earlier run bought.
+ */
+export async function searchCreators({ brief, pages, reads, store, shouldStop, onPage }: SearchOptions): Promise<SearchOutcome> {
+  const outcome: SearchOutcome = { creators: [], pagesRead: 0, withoutUserId: 0, unreadable: 0, repeated: 0, emptyPages: 0 };
+  const seen = new Set<string>();
   try {
-    await searchPages(options, outcome);
-    if (!outcome.stoppedBy && !outcome.interrupted) {
-      await addReports(options, outcome);
+    for (let page = 0; page < pages; page += 1) {
+      if (shouldStop?.()) {
+        outcome.interrupted = true;
+        return outcome;
+      }
+      let answer;
+      try {
+        answer = await reads.searchPage(brief.platform, searchBody(brief, page));
+      } catch (error) {
+        if (!isKnown(error)) {
+          throw error;
+        }
+        outcome.stoppedBy = error;
+        return outcome;
+      }
+      const withUserId = answer.rows.filter(hasUserId);
+      const fresh = uniqBy(withUserId, 'userId').filter((row) => !seen.has(row.userId));
+      for (const { userId } of fresh) {
+        seen.add(userId);
+      }
+      const creators = fresh.map((row, i) => {
+        const found = creatorFrom(row, outcome.creators.length + i + 1, brief);
+        return withStoredReport(found, store.get(creatorKey(found)));
+      });
+      store.put(creators);
+      outcome.creators.push(...creators);
+      outcome.pagesRead += 1;
+      outcome.withoutUserId += answer.rows.length - withUserId.length;
+      outcome.unreadable += answer.unreadable;
+      outcome.repeated += withUserId.length - fresh.length;
+      onPage?.({ page, total: answer.total, creators });
+      const returned = answer.rows.length + answer.unreadable;
+      if (returned === 0 && page * SEARCH_PAGE_SIZE < answer.total) {
+        outcome.emptyPages += 1;
+      }
+      // A page can come back short, or empty, with more results to come, so the end is where the total says.
+      if (page * SEARCH_PAGE_SIZE + returned >= answer.total) {
+        return outcome;
+      }
+      if (withUserId.length > 0 && fresh.length === 0) {
+        outcome.nothingNewOnPage = page;
+        return outcome;
+      }
     }
   } catch (error) {
-    // A call was paid for and its answer could not be stored. The run stops and says what it spent.
+    // A page was paid for and could not be stored. The run stops and says what it spent.
     if (!(error instanceof StoreWriteError)) {
       throw error;
     }
@@ -111,59 +149,10 @@ export async function buildShortlist(options: ShortlistOptions): Promise<Shortli
   return outcome;
 }
 
-/**
- * Reads the result pages in order until the API's total is reached or `pages` have been read. A page that fails ends
- * the run. An empty page does not: the API can return one while its total says more remain, and it costs nothing.
- */
-async function searchPages({ brief, pages, reads, store, cache, shouldStop, onPage }: ShortlistOptions, outcome: ShortlistOutcome): Promise<void> {
-  const seen = new Set<string>();
-  for (let page = 0; page < pages; page += 1) {
-    if (shouldStop?.()) {
-      outcome.interrupted = true;
-      return;
-    }
-    let answer;
-    try {
-      answer = await reads.searchPage(brief.platform, searchBody(brief, page));
-    } catch (error) {
-      if (stopsTheRun(error) || error instanceof ModashApiError || error instanceof NoAnswerError) {
-        outcome.stoppedBy = error;
-        return;
-      }
-      throw error;
-    }
-    const withUserId = answer.rows.filter(hasUserId);
-    const fresh = uniqBy(withUserId, 'userId').filter((row) => !seen.has(row.userId));
-    for (const { userId } of fresh) {
-      seen.add(userId);
-    }
-    const creators = fresh.map((row, i) => creatorFrom(row, outcome.creators.length + i + 1, brief, cache?.get(brief.platform, row.userId)));
-    store.put(creators);
-    outcome.creators.push(...creators);
-    outcome.pagesRead += 1;
-    outcome.withoutUserId += answer.rows.length - withUserId.length;
-    outcome.unreadable += answer.unreadable;
-    outcome.repeated += withUserId.length - fresh.length;
-    onPage?.({ page, total: answer.total, creators });
-    const returned = answer.rows.length + answer.unreadable;
-    if (returned === 0 && page * SEARCH_PAGE_SIZE < answer.total) {
-      outcome.emptyPages += 1;
-    }
-    // A page can come back short, or empty, with more results to come, so the end is where the total says.
-    if (page * SEARCH_PAGE_SIZE + returned >= answer.total) {
-      return;
-    }
-    if (withUserId.length > 0 && fresh.length === 0) {
-      outcome.nothingNewOnPage = page;
-      return;
-    }
-  }
-}
-
 const hasUserId = (row: SearchRow): row is SearchRow & { userId: string } => typeof row.userId === 'string' && row.userId !== '';
 
-function creatorFrom(row: SearchRow & { userId: string }, rank: number, brief: ResolvedBrief, kept: ReportProfile | undefined): Creator {
-  const creator: Creator = {
+function creatorFrom(row: SearchRow & { userId: string }, rank: number, brief: ResolvedBrief): Creator {
+  return {
     platform: brief.platform,
     userId: row.userId,
     // On YouTube, `handle` is the channel's short name people type after "@".
@@ -177,65 +166,105 @@ function creatorFrom(row: SearchRow & { userId: string }, rank: number, brief: R
     review: [],
     reportError: null,
   };
-  return kept === undefined ? creator : withReport(creator, brief, kept);
 }
+
+/** A search run again keeps what the reports command wrote on the creator's row. */
+const withStoredReport = (found: Creator, stored: Creator | undefined): Creator =>
+  stored === undefined ? found : { ...found, report: stored.report, review: stored.review, reportError: stored.reportError };
 
 const withReport = (creator: Creator, brief: ResolvedBrief, report: ReportProfile): Creator => {
   const shares = reportShares(brief, report.audience, creator.matched);
   return { ...creator, report: shares, review: reviewOf(brief, shares), reportError: null };
 };
 
+interface ReportsOptions {
+  brief: ResolvedBrief;
+  /** The creators to get a report for, in rank order. */
+  creators: Creator[];
+  reads: ModashReads;
+  store: Store<Creator>;
+  cache: ReportCache;
+  /** Asked before each call. True ends the run there, with everything answered so far stored. */
+  shouldStop?: () => boolean;
+  onReport?: (creator: Creator, source: 'bought' | 'kept') => void;
+}
+
+export interface ReportsOutcome extends Stop {
+  /** The creators asked for, with their reports put on. */
+  creators: Creator[];
+  reportsBought: number;
+  /** Reports on the creator's row or in the reports folder, bought by an earlier run. */
+  reportsKept: number;
+  /** One line per report that failed; `askAgain` when a later run can get it. */
+  reportErrors: { message: string; askAgain: boolean }[];
+}
+
 /** This many reports in a row with no answer, a 429 or a server error is an outage, so the run stops and leaves the rest for a rerun. */
 const MAX_FAILED_IN_A_ROW = 3;
 
-// A 503 `retry_later` is the API saying one creator's audience is not ready. It says nothing about the next creator.
-export const isOutage = (error: ModashApiError | NoAnswerError): boolean =>
-  error instanceof NoAnswerError || error.status === 429 || (error.status >= 500 && error.code !== 'retry_later');
-
-/** Buys a report for each of the top results that has none yet, in rank order, and puts its shares beside the search's. */
-async function addReports({ brief, reports, reads, store, cache, shouldStop, onReport }: ShortlistOptions, outcome: ShortlistOutcome): Promise<void> {
+/**
+ * Buys a report for each creator that has none yet, in rank order, and puts its shares beside the search's. A report
+ * an earlier run bought is used again for free. Each report is stored as it comes back.
+ */
+export async function buyReports({ brief, creators, reads, store, cache, shouldStop, onReport }: ReportsOptions): Promise<ReportsOutcome> {
+  const outcome: ReportsOutcome = { creators: [...creators], reportsBought: 0, reportsKept: 0, reportErrors: [] };
   let failedInARow = 0;
-  for (const [i, creator] of outcome.creators.slice(0, reports).entries()) {
-    // A kept report was put on the creator when the search returned them.
-    if (cache?.get(brief.platform, creator.userId) !== undefined) {
-      outcome.reportsKept += 1;
-      onReport?.(creator, 'kept');
-      continue;
-    }
-    if (shouldStop?.()) {
-      outcome.interrupted = true;
-      return;
-    }
-    let report;
-    try {
-      report = await reads.report(brief.platform, creator.userId);
-    } catch (error) {
-      if (stopsTheRun(error)) {
-        outcome.stoppedBy = error;
-        return;
+  try {
+    for (const [i, creator] of creators.entries()) {
+      const kept = cache.get(brief.platform, creator.userId);
+      if (creator.report !== null || kept !== undefined) {
+        const reported = creator.report === null && kept !== undefined ? withReport(creator, brief, kept) : creator;
+        if (reported !== creator) {
+          store.put([reported]);
+        }
+        outcome.creators[i] = reported;
+        outcome.reportsKept += 1;
+        onReport?.(reported, 'kept');
+        continue;
       }
-      if (!(error instanceof ModashApiError) && !(error instanceof NoAnswerError)) {
-        throw error;
+      if (shouldStop?.()) {
+        outcome.interrupted = true;
+        return outcome;
       }
-      const failed = { ...creator, reportError: error.message };
-      store.put([failed]);
-      outcome.creators[i] = failed;
-      outcome.reportErrors.push({ message: `@${creator.username ?? creator.userId}: ${error.message}`, askAgain: isOutage(error) || (error instanceof ModashApiError && error.code === 'retry_later') });
-      failedInARow = isOutage(error) ? failedInARow + 1 : 0;
-      if (failedInARow === MAX_FAILED_IN_A_ROW) {
-        outcome.stoppedBy = error;
-        outcome.failedInARow = failedInARow;
-        return;
+      let report;
+      try {
+        report = await reads.report(brief.platform, creator.userId);
+      } catch (error) {
+        const kind = classify(error);
+        if (kind === undefined || !isKnown(error)) {
+          throw error;
+        }
+        if (stopsTheRun(kind)) {
+          outcome.stoppedBy = error;
+          return outcome;
+        }
+        const failed = { ...creator, reportError: error.message };
+        store.put([failed]);
+        outcome.creators[i] = failed;
+        outcome.reportErrors.push({ message: `@${creator.username ?? creator.userId}: ${error.message}`, askAgain: rerunHelps(kind) });
+        failedInARow = kind === 'outage' ? failedInARow + 1 : 0;
+        if (failedInARow === MAX_FAILED_IN_A_ROW) {
+          outcome.stoppedBy = error;
+          outcome.failedInARow = failedInARow;
+          return outcome;
+        }
+        continue;
       }
-      continue;
+      failedInARow = 0;
+      const reported = withReport(creator, brief, report);
+      // The results file first: a report that is paid for is on disk before anything else can fail.
+      store.put([reported]);
+      cache.set(brief.platform, creator.userId, report);
+      outcome.creators[i] = reported;
+      outcome.reportsBought += 1;
+      onReport?.(reported, 'bought');
     }
-    failedInARow = 0;
-    const reported = withReport(creator, brief, report);
-    // The results file first: a report that is paid for is on disk before anything else can fail.
-    store.put([reported]);
-    cache?.set(brief.platform, creator.userId, report);
-    outcome.creators[i] = reported;
-    outcome.reportsBought += 1;
-    onReport?.(reported, 'bought');
+  } catch (error) {
+    // A report was paid for and could not be stored. The run stops and says what it spent.
+    if (!(error instanceof StoreWriteError)) {
+      throw error;
+    }
+    outcome.stoppedBy = error;
   }
+  return outcome;
 }

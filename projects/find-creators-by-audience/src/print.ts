@@ -1,13 +1,13 @@
 import { compact } from 'lodash-es';
 
-import type { Search } from './args.js';
+import { COVERAGE_HOLD, type EstimateInput } from './args.js';
 import { genderName, type Platform, type ResolvedBrief } from './audience.js';
 import type { Coverage } from './coverage.js';
 import { type ModashClient, type ModashRequest, requestUrl } from './modash/client.js';
-import { REPORT_COST, SEARCH_PAGE_HOLD, SEARCH_PAGE_SIZE } from './modash/reads.js';
+import { MAX_SEARCH_PAGES, REPORT_COST, SEARCH_PAGE_HOLD, SEARCH_PAGE_SIZE } from './modash/reads.js';
 import { number, percent, round2 } from './numbers.js';
 import type { Shares } from './shares.js';
-import type { Creator, PageOutcome, ShortlistOutcome } from './shortlist.js';
+import type { Creator, PageOutcome, ReportsOutcome, SearchOutcome } from './shortlist.js';
 
 export type Print = (line: string) => void;
 
@@ -36,15 +36,39 @@ export function coverageLines({ withAudienceData, all }: Coverage, platform: Pla
   return lines.join('\n');
 }
 
-/** The most the run can cost, said before the first paid call. */
-export function planLine({ pages, reports }: Search, budget: number): string {
-  const most = pages * SEARCH_PAGE_HOLD + reports * REPORT_COST;
-  const parts = compact([
-    `up to ${count(pages, 'page')} of ${SEARCH_PAGE_SIZE} results (${SEARCH_PAGE_HOLD} credits a full page)`,
-    reports > 0 && `up to ${count(reports, 'report')} (${credits(REPORT_COST)} each)`,
-  ]);
-  const over = most > budget + 1e-9 ? ' The run stops before the call that would go over.' : '';
-  return `This run reads ${parts.join(' and buys ')}: at most ${credits(most)}. Its budget is ${credits(budget)}.${over}`;
+const overBudget = (most: number, budget: number): boolean => most > budget + 1e-9;
+const overLine = (most: number, budget: number): string => (overBudget(most, budget) ? ' The run stops before the call that would go over.' : '');
+
+/** The most a find can cost, said before the first paid call. */
+export function findPlanLine(pages: number, budget: number): string {
+  const most = round2(pages * SEARCH_PAGE_HOLD);
+  return `This run reads up to ${count(pages, 'page')} of ${SEARCH_PAGE_SIZE} results (${SEARCH_PAGE_HOLD} credits a full page): at most ${credits(most)}. Its budget is ${credits(budget)}.${overLine(most, budget)}`;
+}
+
+/** The most a reports run can cost, said before the first paid call. Reports bought by an earlier run cost nothing. */
+export function reportsPlanLine(toBuy: number, kept: number, budget: number): string {
+  const most = toBuy * REPORT_COST;
+  const free = kept > 0 ? ` ${count(kept, 'report')} ${kept === 1 ? 'was' : 'were'} bought by an earlier run, so ${kept === 1 ? 'it is' : 'they are'} free.` : '';
+  return `This run buys up to ${count(toBuy, 'report')} (${credits(REPORT_COST)} each): at most ${credits(most)}. Its budget is ${credits(budget)}.${free}${overLine(most, budget)}`;
+}
+
+/** What `estimate` prints: the most each paid command costs, and the most the budget covers. Pure arithmetic. */
+export function estimateLines({ pages, reports, budget }: EstimateInput): string {
+  // coverage and reports refuse to start on a budget under their least cost. find stops before the page that would go over.
+  const fits = (most: number, least: number = most) =>
+    !overBudget(most, budget) ? 'fits the budget' : overBudget(least, budget) ? 'over the budget: the command does not start' : 'over the budget: the run stops before the call that would go over';
+  const find = round2(pages * SEARCH_PAGE_HOLD);
+  const bought = reports * REPORT_COST;
+  const pagesCovered = Math.min(MAX_SEARCH_PAGES, Math.floor(budget / SEARCH_PAGE_HOLD + 1e-9));
+  const reportsCovered = Math.floor(budget / REPORT_COST + 1e-9);
+  return [
+    `Nothing is sent: these are the most each command can cost. The budget is ${credits(budget)}.`,
+    `  coverage                 2 searches                  at most ${credits(COVERAGE_HOLD)}, ${fits(COVERAGE_HOLD)}`,
+    `  find --pages ${String(pages).padEnd(11)} ${`${count(pages, 'page')} of ${SEARCH_PAGE_SIZE} results`.padEnd(27)} at most ${credits(find)}, ${fits(find, SEARCH_PAGE_HOLD)}`,
+    `  reports <file> ${String(reports).padEnd(9)} ${count(reports, 'report').padEnd(27)} at most ${credits(bought)}, ${fits(bought, REPORT_COST)}`,
+    `A search page costs ${round2(SEARCH_PAGE_HOLD / SEARCH_PAGE_SIZE)} credits a result, so a short last page costs less. A report bought by an earlier run is free.`,
+    `With a budget of ${credits(budget)}, find can read up to ${count(pagesCovered, 'page')} and reports can buy up to ${count(reportsCovered, 'report')}.`,
+  ].join('\n');
 }
 
 const shareText = (share: number | null): string => (share === null ? '-' : percent(share));
@@ -76,7 +100,7 @@ export function reportLines(creator: Creator, from: 'bought' | 'kept', brief: Re
   return [`report ${handle(creator)}${source}`, ...shares, ...creator.review.map((reason) => `    check by hand: ${reason}`)].join('\n');
 }
 
-export function outcomeSummary({ creators, pagesRead, withoutUserId, unreadable, repeated, emptyPages, nothingNewOnPage, reportsBought, reportsKept, reportErrors }: ShortlistOutcome): string {
+export function searchSummary({ creators, pagesRead, withoutUserId, unreadable, repeated, emptyPages, nothingNewOnPage }: SearchOutcome): string {
   const lines: string[] = [];
   if (pagesRead > 0) {
     lines.push(`Read ${count(pagesRead, 'page')}: ${count(creators.length, 'creator')}.`);
@@ -96,6 +120,11 @@ export function outcomeSummary({ creators, pagesRead, withoutUserId, unreadable,
   if (nothingNewOnPage !== undefined) {
     lines.push(`Stopped reading pages: every result on page ${nothingNewOnPage + 1} repeated a creator already returned, so the pages after it were not read or paid for.`);
   }
+  return lines.join('\n');
+}
+
+export function reportsSummary({ creators, reportsBought, reportsKept, reportErrors }: ReportsOutcome): string {
+  const lines: string[] = [];
   if (reportsBought + reportsKept > 0) {
     const kept = reportsKept > 0 ? `, ${number(reportsKept)} kept from an earlier run` : '';
     const toCheck = creators.filter((creator) => creator.review.length > 0).length;
@@ -108,7 +137,7 @@ export function outcomeSummary({ creators, pagesRead, withoutUserId, unreadable,
   return lines.join('\n');
 }
 
-export function stopReason({ stoppedBy, failedInARow }: ShortlistOutcome): string {
+export function stopReason({ stoppedBy, failedInARow }: Pick<ReportsOutcome, 'stoppedBy' | 'failedInARow'>): string {
   return failedInARow === undefined ? `Stopped: ${stoppedBy?.message}` : `Stopped: ${failedInARow} reports in a row failed. Try again later.`;
 }
 
@@ -141,7 +170,7 @@ export function callLine(request: ModashRequest, cost: number): string {
 }
 
 /** Says to run again only for the reports a later run can get: a refused request fails the same way next time. */
-function reportFailureLine(reportErrors: ShortlistOutcome['reportErrors']): string {
+function reportFailureLine(reportErrors: ReportsOutcome['reportErrors']): string {
   const failed = `${count(reportErrors.length, 'report')} failed.`;
   const askAgain = reportErrors.filter((error) => error.askAgain).length;
   if (askAgain === 0) {
