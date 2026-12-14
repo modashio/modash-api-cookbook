@@ -203,7 +203,6 @@ function readEnv<T>(load: () => T, fallback: T, problems: string[]): T {
   }
 }
 
-/** Reads one option. */
 type OptionReader = <T>(raw: string | undefined, read: (text: string) => T, fallback: T) => T;
 
 /** The option's value read by `read`, or `fallback` when it was not given. A value `read` refuses becomes a problem. */

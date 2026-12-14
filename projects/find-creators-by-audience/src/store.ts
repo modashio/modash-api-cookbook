@@ -19,7 +19,6 @@ export interface Store<T> {
   put(rows: T[]): void;
   /** Rewrites the file to one line per key, so a row that `put` replaced is not left in it twice. Throws a StoreWriteError. */
   tidy(): void;
-  /** The stored row for the key, or undefined. */
   get(key: string): T | undefined;
   /** Every stored row, in the order they were first stored. */
   all(): T[];

@@ -41,7 +41,6 @@ export function takeLock(path: string, startedAt: Date): Lock | { heldBy: Holder
   return create(path, mine) ? lockOn(path, mine, holder) : { heldBy: holderIn(readOrEmpty(path)) };
 }
 
-/** Creates the file only if it is not there. */
 function create(path: string, text: string): boolean {
   try {
     writeFileSync(path, text, { flag: 'wx' });

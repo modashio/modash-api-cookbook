@@ -313,7 +313,7 @@ async function whileLocked({ cwd, print }: Session, root: string, work: () => Pr
   }
 }
 
-/** Takes the lock. A folder the lock file cannot be written to stops the run before it pays for anything. */
+/** A folder the lock file cannot be written to stops the run before it pays for anything. */
 function lockOrRefuse(path: string, shown: string): ReturnType<typeof takeLock> {
   try {
     return takeLock(path, new Date());
