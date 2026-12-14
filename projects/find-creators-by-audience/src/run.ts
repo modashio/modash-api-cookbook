@@ -191,7 +191,7 @@ async function runCommand(input: Input, problems: string[], cwd: string, print: 
       }
     }
   } catch (error) {
-    // A free lookup failed before anything was bought or written, or a count stopped: it writes nothing.
+    // The locations command or a count stopped. Neither writes anything.
     if (isKnown(error)) {
       print(`Stopped: ${error.message}`);
       const { code, next } = exitOf({ stoppedBy: error, interrupted: session.stop.signal.aborted }, undefined);
@@ -247,19 +247,22 @@ async function runCoverage(session: Session, { source, platform, budget }: Cover
   return code;
 }
 
+const RERUN_LOOKUP = 'Run the same command again: the lookup is free.';
+
 /**
  * Every location must be found in the dictionary before a paid call is made. The lookups are free, so they run even
- * when other problems were found, and their problems join the same list.
+ * when other problems were found, and their problems join the same list. A lookup that fails is one more input
+ * problem: the run has not started, and nothing was bought.
  */
 async function lookUp<T>(problems: string[], fallback: T, work: () => Promise<T>): Promise<T> {
-  const othersFound = problems.length > 0;
   try {
     return await work();
   } catch (error) {
-    if (!othersFound || !isKnown(error)) {
+    if (!isKnown(error)) {
       throw error;
     }
-    problems.push(`The locations could not be looked up: ${error.message}`);
+    const { next } = exitOf({ stoppedBy: error }, RERUN_LOOKUP);
+    problems.push(compact([`The locations could not be looked up: ${error.message}.`, next]).join(' '));
     return fallback;
   }
 }

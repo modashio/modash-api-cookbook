@@ -166,7 +166,7 @@ that `find` ran. n must not be more than the creators in the file.
   | --- | --- |
   | 0 | The run finished, and a rerun has nothing more to do. Also when the API refused a report or a report had no audience: a rerun gets the same answer. |
   | 1 | The run stopped early, or a report got no answer that a rerun can get. |
-  | 2 | The run did not start. Nothing was sent. Fix what the message names. |
+  | 2 | The run did not start, and nothing was bought. Fix what the message names. A free location lookup that failed is listed here too, with what to do. |
   | 70 | A bug in the tool, not in your input or the API. The message gives the stack and where to report it. |
   | 130 | Stopped by Ctrl-C. |
 

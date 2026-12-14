@@ -460,16 +460,30 @@ describe('command line', () => {
     assert.doesNotMatch(out(), /Run the same command again|test-token/);
   });
 
-  it('exits 1 when a free lookup fails, before anything is written', async () => {
+  it('lists a free lookup that fails as an input problem with exit 2, alone or with other problems, before anything is written', async () => {
     await withApi(
       () => ({ status: 401, body: { error: true, code: 'api_token_invalid', message: 'Invalid token' } }),
       async () => {
-        assert.equal(await live('find', 'instagram', '--location', 'Germany=20'), 1);
+        for (const extra of [[], ['--followers', 'lots']]) {
+          await assert.rejects(
+            live('find', 'instagram', '--location', 'Germany=20', ...extra),
+            problems(/The locations could not be looked up: instagram\/locations: HTTP 401 api_token_invalid[^\n]*\. Once the problem above is fixed, the same command carries on from there\./),
+          );
+        }
         assert.equal(await run({ argv: ['locations', 'instagram', 'ger'], env: { MODASH_API_TOKEN: 'test-token' }, cwd: dir, print }), 1);
       },
     );
     assert.match(out(), /Stopped: instagram\/locations: HTTP 401 api_token_invalid/);
     assert.equal(existsSync(join(dir, 'output')), false);
+  });
+
+  it('says to run again when a free lookup got no answer', async () => {
+    await withApi(
+      () => ({ status: 503, body: { error: true, code: 'retry_later', message: 'Retry later' } }),
+      async () => {
+        await assert.rejects(live('coverage', 'instagram', '--creator-location', 'Germany'), problems(/The locations could not be looked up: [^\n]*HTTP 503 retry_later[^\n]*\. Run the same command again: the lookup is free\./));
+      },
+    );
   });
 
   it('exits 1 and says to run again when a report fails', async () => {
@@ -575,15 +589,18 @@ describe('command line', () => {
     assert.deepEqual(requests.filter((r) => r.url.endsWith('/search')), []);
   });
 
-  it('stops with unexpected_response when the locations answer has no list, and does not call the location missing', async () => {
+  it('lists unexpected_response when the locations answer has no list, and does not call the location missing', async () => {
     await withApi(
       (sent) => (sent.url.includes('/locations?') ? { status: 200, body: { error: false } } : exampleApi(sent)),
       async () => {
-        assert.equal(await live('find', 'instagram', '--location', 'United States=25'), 1);
+        await assert.rejects(live('find', 'instagram', '--location', 'United States=25'), (error: unknown) => {
+          assert.ok(error instanceof UsageError);
+          assert.match(error.message, /The locations could not be looked up: instagram\/locations: .*unexpected_response/);
+          assert.doesNotMatch(error.message, /not found|no location/i);
+          return true;
+        });
       },
     );
-    assert.match(out(), /Stopped: instagram\/locations: .*unexpected_response/);
-    assert.doesNotMatch(out(), /not found|no location/i);
   });
 
   it('shows no shares for a result that carries none, as the reference lists for YouTube', async () => {
