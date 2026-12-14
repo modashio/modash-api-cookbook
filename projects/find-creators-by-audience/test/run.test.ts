@@ -494,7 +494,7 @@ describe('command line', () => {
     assert.doesNotMatch(out(), /Run the same command again/);
     lines = [];
     await go('-h');
-    assert.match(out(), /Exit codes: 0 done, nothing left that a rerun can get, 1 stopped early or a report a rerun can get failed: run it again, 2/);
+    assert.match(out(), /Exit codes: 0 done, nothing left that a rerun can get, 1 stopped early or a report a rerun can get failed: run it again, 2 the run did not start, 70 a bug in the tool, 130 Ctrl-C\./);
   });
 
   it('records a report with no audience as an error on the creator, and does not buy it again', async () => {
