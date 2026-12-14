@@ -8,51 +8,36 @@ export const creditBudgetSchema = z.string().refine(isDecimal, 'must be a number
 
 export const DEFAULT_CREDIT_BUDGET = 10;
 
-const environmentSchema = z.object({
-  // Trimmed, so a pasted line break at the end does no harm. A space or line break inside is refused here,
-  // because fetch would put the whole header, token included, in its error text.
-  MODASH_API_TOKEN: z
-    .string()
-    .trim()
-    .regex(/^[\x21-\x7e]+$/, 'must be one line with no spaces: check for a line break inside the value')
-    .optional(),
-  MODASH_CREDIT_BUDGET: creditBudgetSchema.optional(),
-});
-
-export interface Config {
-  apiToken: string | undefined;
-  creditBudget: number;
-}
+// Trimmed, so a pasted line break at the end does no harm. A space or line break inside is refused, because fetch
+// would put the whole header, token included, in its error text.
+const tokenSchema = z.string().trim().regex(/^[\x21-\x7e]+$/);
 
 // An empty string, or a `${VAR}` an editor passed through unexpanded, means "not set".
-const meaningfulValuesOnly = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv =>
-  Object.fromEntries(
-    Object.entries(env).filter(
-      ([, value]) => value !== undefined && value.trim() !== '' && !/^\$\{[^}]*\}$/.test(value.trim()),
-    ),
-  );
+const meaningful = (value: string | undefined): string | undefined =>
+  value === undefined || value.trim() === '' || /^\$\{[^}]*\}$/.test(value.trim()) ? undefined : value;
 
-export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  const parsed = environmentSchema.safeParse(meaningfulValuesOnly(env));
-  if (!parsed.success) {
-    throw new Error(
-      `The environment is not usable. MODASH_API_TOKEN must be one line and MODASH_CREDIT_BUDGET a number of ${SEARCH_PAGE_HOLD} or more.\n${z.prettifyError(parsed.error)}`,
-    );
+/** The token, or undefined when it is not set. Throws when it is set but cannot be used. The message never holds the value. */
+export function loadToken(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const value = meaningful(env.MODASH_API_TOKEN);
+  if (value === undefined) {
+    return undefined;
   }
-  const { MODASH_API_TOKEN, MODASH_CREDIT_BUDGET } = parsed.data;
-  return {
-    apiToken: MODASH_API_TOKEN,
-    creditBudget: MODASH_CREDIT_BUDGET ?? DEFAULT_CREDIT_BUDGET,
-  };
+  const parsed = tokenSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new Error('MODASH_API_TOKEN must be one line with no spaces: check for a line break or a space inside the value');
+  }
+  return parsed.data;
 }
 
-const budgetSchema = environmentSchema.pick({ MODASH_CREDIT_BUDGET: true });
-
-/** The budget only. `estimate` sends nothing, so it does not read or check the token. */
+/** The budget from MODASH_CREDIT_BUDGET, or the default when it is not set. Throws when it is set but cannot be used. */
 export function loadBudget(env: NodeJS.ProcessEnv = process.env): number {
-  const parsed = budgetSchema.safeParse(meaningfulValuesOnly(env));
-  if (!parsed.success) {
-    throw new Error(`The environment is not usable. MODASH_CREDIT_BUDGET must be a number of ${SEARCH_PAGE_HOLD} or more.\n${z.prettifyError(parsed.error)}`);
+  const value = meaningful(env.MODASH_CREDIT_BUDGET);
+  if (value === undefined) {
+    return DEFAULT_CREDIT_BUDGET;
   }
-  return parsed.data.MODASH_CREDIT_BUDGET ?? DEFAULT_CREDIT_BUDGET;
+  const parsed = creditBudgetSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new Error(`MODASH_CREDIT_BUDGET must be a number of ${SEARCH_PAGE_HOLD} or more, such as 10, got "${value}". Fix it, or give --max-credits`);
+  }
+  return parsed.data;
 }

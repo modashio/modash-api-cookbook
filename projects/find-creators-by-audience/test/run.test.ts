@@ -230,7 +230,7 @@ describe('command line', () => {
     await assert.rejects(go('find', 'instagram', '--gender', 'female=60', '--pages', '1e1'), problems(/--pages must be a whole number/));
     await assert.rejects(
       run({ argv: ['find', 'instagram', '--gender', 'female=60'], env: { MODASH_CREDIT_BUDGET: '0x10' }, cwd: dir, print }),
-      problems(/MODASH_CREDIT_BUDGET a number of 0\.15 or more/),
+      problems(/MODASH_CREDIT_BUDGET must be a number of 0\.15 or more, such as 10, got "[^"]+"\. Fix it, or give --max-credits\./),
     );
   });
 
@@ -308,9 +308,20 @@ describe('command line', () => {
     }
   });
 
-  it('refuses a token with a line break inside, without printing it', async () => {
-    const withToken = run({ argv: ['find', 'instagram', '--mock', '--gender', 'female=60'], env: { MODASH_API_TOKEN: 'secret-part\nrest' }, cwd: dir, print });
-    await assert.rejects(withToken, (error: unknown) => error instanceof UsageError && /MODASH_API_TOKEN/.test(error.message) && !/secret-part/.test(error.message));
+  it('refuses a token with a line break inside, without printing it, and does not call it "not set"', async () => {
+    for (const MODASH_API_TOKEN of ['secret-part\nrest', 'secret-part rest']) {
+      lines = [];
+      const withToken = run({ argv: ['find', 'instagram', '--gender', 'female=60'], env: { MODASH_API_TOKEN }, cwd: dir, print });
+      await assert.rejects(withToken, (error: unknown) => error instanceof UsageError && /MODASH_API_TOKEN must be one line/.test(error.message) && !/secret-part|mock mode/i.test(error.message));
+      assert.doesNotMatch(out(), /not set|mock mode|secret-part/i);
+    }
+  });
+
+  it('reads only the settings a command uses: --mock reads no token, and --max-credits or locations read no MODASH_CREDIT_BUDGET', async () => {
+    const env = { MODASH_API_TOKEN: 'secret-part\nrest', MODASH_CREDIT_BUDGET: 'lots' };
+    assert.equal(await run({ argv: ['find', 'instagram', '--mock', '--gender', 'female=60', '--max-credits', '1'], env, cwd: dir, print }), 0);
+    assert.equal(await run({ argv: ['locations', 'instagram', 'united', '--mock'], env, cwd: dir, print }), 0);
+    await assert.rejects(run({ argv: ['find', 'instagram', '--mock', '--gender', 'female=60'], env, cwd: dir, print }), problems(/MODASH_CREDIT_BUDGET must be a number/));
   });
 
   it('lists every problem at once, before anything is sent or written', async () => {
@@ -350,7 +361,7 @@ describe('command line', () => {
 
   it('refuses a budget that cannot cover one page of results, from the option or the environment', async () => {
     await assert.rejects(go('find', 'instagram', '--gender', 'female=60', '--max-credits', '0.1'), problems(/--max-credits must be a number of 0\.15 or more, the hold of one page of results, got "0\.1"\./));
-    await assert.rejects(run({ argv: ['find', 'instagram', '--gender', 'female=60'], env: { MODASH_CREDIT_BUDGET: 'lots' }, cwd: dir, print }), problems(/MODASH_CREDIT_BUDGET a number of 0\.15 or more/));
+    await assert.rejects(run({ argv: ['find', 'instagram', '--gender', 'female=60'], env: { MODASH_CREDIT_BUDGET: 'lots' }, cwd: dir, print }), problems(/MODASH_CREDIT_BUDGET must be a number of 0\.15 or more, such as 10, got "[^"]+"\. Fix it, or give --max-credits\./));
   });
 
   it('needs a platform, and names the three', async () => {

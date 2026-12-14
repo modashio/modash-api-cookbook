@@ -16,7 +16,7 @@ import {
   SORTS,
   type SortBy,
 } from './audience.js';
-import { type Config, creditBudgetSchema, DEFAULT_CREDIT_BUDGET, loadBudget, loadConfig } from './config.js';
+import { creditBudgetSchema, DEFAULT_CREDIT_BUDGET, loadBudget, loadToken } from './config.js';
 import { type FollowerRange, followersFrom } from './coverage.js';
 import { reason } from './error-message.js';
 import { type Fixtures, loadFixtures } from './modash/mock.js';
@@ -155,12 +155,11 @@ export function parseInput(args: Args, env: NodeJS.ProcessEnv, example: boolean)
     throw new UsageError('find-example runs its own commands.');
   }
   if (command === 'estimate') {
-    return checkEstimate(args, readEnv(() => loadBudget(env), DEFAULT_CREDIT_BUDGET, problems), option, problems);
+    return checkEstimate(args, budgetOf(args, env, option, problems), option, problems);
   }
-  const config = readEnv(() => loadConfig(env), DEFAULT_CONFIG, problems);
-  const source = sourceFor(args, config, example, problems);
-  const budget = budgetOf(args, config.creditBudget, option);
+  const source = sourceFor(args, env, example, problems);
   if (command === 'reports') {
+    const budget = budgetOf(args, env, option, problems);
     const { resultsFile, count, showUsage } = readReportsPositionals(args.values, problems);
     if (budget + 1e-9 < REPORT_COST) {
       problems.push(`reports buys reports of ${REPORT_COST} credit each, so --max-credits must be ${REPORT_COST} or more, got ${budget}.`);
@@ -173,6 +172,7 @@ export function parseInput(args: Args, env: NodeJS.ProcessEnv, example: boolean)
     const input = source === undefined || platform === undefined ? undefined : { command, source, example, platform, text };
     return { input, problems, showUsage };
   }
+  const budget = budgetOf(args, env, option, problems);
   if (command === 'coverage') {
     const market = checkCoverage(args, budget, option, problems);
     const input = source === undefined || platform === undefined ? undefined : { command, source, example, platform, market, budget };
@@ -191,14 +191,12 @@ function refusedOption(command: Command, name: string): string {
   return `${command} does not take --${name}.`;
 }
 
-const DEFAULT_CONFIG: Config = { apiToken: undefined, creditBudget: DEFAULT_CREDIT_BUDGET };
-
-/** The settings from the environment, or `fallback` with the problem listed, so the other checks still run. */
+/** A setting from the environment, or `fallback` with the problem listed, so the other checks still run. */
 function readEnv<T>(load: () => T, fallback: T, problems: string[]): T {
   try {
     return load();
   } catch (error) {
-    problems.push(reason(error));
+    problems.push(`${reason(error)}.`);
     return fallback;
   }
 }
@@ -332,18 +330,21 @@ function repeatedOptions(given: string[]): string[] {
 
 const isCommand = (value: string | undefined): value is Command => COMMANDS.some((command) => command === value);
 
-function sourceFor({ options }: Args, config: Config, example: boolean, problems: string[]): Source | undefined {
+/**
+ * Mock mode reads no token. Without --mock, a token that is set but cannot be used is a problem, not mock mode. With
+ * no token, mock mode is the only run that can work, so it is the default. --mock is the only switch. Mock data the
+ * tool cannot read is a bug in the tool, so it throws.
+ */
+function sourceFor({ options }: Args, env: NodeJS.ProcessEnv, example: boolean, problems: string[]): Source | undefined {
   const asked = options.mock === true || example;
-  if (!asked && config.apiToken) {
-    return { kind: 'live', apiToken: config.apiToken };
+  if (asked) {
+    return { kind: 'mock', fixtures: loadFixtures(), byDefault: false };
   }
-  // With no token, mock mode is the only run that can work, so it is the default. --mock is the only switch.
-  try {
-    return { kind: 'mock', fixtures: loadFixtures(), byDefault: !asked };
-  } catch (error) {
-    problems.push(`could not read the mock data: ${reason(error)}`);
+  const token = readEnv(() => loadToken(env), null, problems);
+  if (token === null) {
     return undefined;
   }
+  return token === undefined ? { kind: 'mock', fixtures: loadFixtures(), byDefault: true } : { kind: 'live', apiToken: token };
 }
 
 /** The audience filters of a search, before the platform and the sort are known to be usable. */
@@ -357,16 +358,20 @@ const countSchema = digits.pipe(z.number().int().min(1));
 const pagesOf = ({ options }: Args, option: OptionReader): number =>
   option(options.pages, numberOption('pages', pagesSchema, `a whole number from 1 to ${MAX_SEARCH_PAGES}`), DEFAULT_PAGES);
 
-const budgetOf = ({ options }: Args, fallback: number, option: OptionReader): number =>
-  option(options['max-credits'], numberOption('max-credits', creditBudgetSchema, `a number of ${SEARCH_PAGE_HOLD} or more, the hold of one page of results`), fallback);
+/** --max-credits when it is given, so MODASH_CREDIT_BUDGET is read only when the run needs it. */
+function budgetOf({ options }: Args, env: NodeJS.ProcessEnv, option: OptionReader, problems: string[]): number {
+  const raw = options['max-credits'];
+  const fallback = raw === undefined ? readEnv(() => loadBudget(env), DEFAULT_CREDIT_BUDGET, problems) : DEFAULT_CREDIT_BUDGET;
+  return option(raw, numberOption('max-credits', creditBudgetSchema, `a number of ${SEARCH_PAGE_HOLD} or more, the hold of one page of results`), fallback);
+}
 
-function checkEstimate(args: Args, envBudget: number, option: OptionReader, problems: string[]): { input: EstimateInput; problems: string[]; showUsage: boolean } {
+function checkEstimate(args: Args, budget: number, option: OptionReader, problems: string[]): { input: EstimateInput; problems: string[]; showUsage: boolean } {
   if (args.values.length > 0) {
     problems.push(`estimate takes no arguments, only options, got ${args.values.map((v) => `"${v}"`).join(' ')}.`);
   }
   const pages = pagesOf(args, option);
   const reports = option(args.options.reports, numberOption('reports', countSchema, 'a whole number, 1 or more'), DEFAULT_ESTIMATE_REPORTS);
-  return { input: { command: 'estimate', pages, reports, budget: budgetOf(args, envBudget, option) }, problems, showUsage: args.values.length > 0 };
+  return { input: { command: 'estimate', pages, reports, budget }, problems, showUsage: args.values.length > 0 };
 }
 
 function checkCoverage({ options, given }: Args, budget: number, option: OptionReader, problems: string[]): MarketAsk {
