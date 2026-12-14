@@ -13,7 +13,7 @@ creator's audience by age, gender and country.
 The API is paid for in credits: a search result costs 0.01 credits and a report costs 1. What a
 credit costs depends on your plan, on the [pricing page](https://www.modash.io/influencer-marketing-api/pricing).
 
-## Try it with no token
+## Run it on your own audience
 
 You need Node.js 22 or later (check with `node --version`) and npm. Clone
 [modashio/modash-api-cookbook](https://github.com/modashio/modash-api-cookbook), then from its root:
@@ -21,77 +21,7 @@ You need Node.js 22 or later (check with `node --version`) and npm. Clone
 ```bash
 cd projects/find-creators-by-audience
 npm install
-npm run find-example
 ```
-
-`find-example` needs no token and spends nothing. `npm run dev` runs the same example. It prints
-what each command can cost, counts a market of invented creators (`fixtures/demo-creators.json`),
-searches them by audience, then buys reports for the top two. The answers come in the shape the API
-returns, and each `call` line shows an API call a live run makes and what it costs. Only
-`find-example` prints these `call` lines; the other commands in mock mode print their results without
-them. This is mock mode: the answers come from the invented creators and nothing is sent. In the
-output, `hasAudienceData` is a search switch that step 2 explains, and credibility is an audience
-figure that step 6 explains. It prints:
-
-```
-find-example: mock mode. The creators are invented, no token is read and nothing is sent.
-$ npm run estimate -- --pages 1 --reports 2
-Nothing is sent: these are the most each command can cost. The budget is 10 credits.
-  coverage                 2 searches                  at most 0.3 credits, fits the budget
-  find --pages 1           1 page of 15 results        at most 0.15 credits, fits the budget
-  reports <file> 2         2 reports                   at most 2 credits, fits the budget
-A search page costs 0.01 credits a result, so a short last page costs less. A report bought by an earlier run is free.
-With a budget of 10 credits, find can read up to 66 pages and reports can buy up to 10 reports.
-$ npm run coverage -- instagram --creator-location "United States" --followers 10000-500000
-call  GET /v1/instagram/locations?query=United+States&limit=1000  (free)
-Market: instagram, creators in United States, 10,000 to 500,000 followers.
-This run makes 2 searches and reads their totals (up to 0.15 credits each): at most 0.3 credits. Its budget is 10 credits.
-call  GET /v1/user/info  (free)
-call  POST /v1/instagram/search {"page":0,"sort":{"field":"followers","direction":"desc"},"filter":{"influencer":{"location":[1001],"followers":{"min":10000,"max":500000},"hasAudienceData":true}}}  (0.05 credits)
-call  POST /v1/instagram/search {"page":0,"sort":{"field":"followers","direction":"desc"},"filter":{"influencer":{"location":[1001],"followers":{"min":10000,"max":500000},"hasAudienceData":false}}}  (0.07 credits)
-Creators with audience data:             5
-All creators:                            7
-Without audience data:                   2   (28.57% of all creators)
-A search on instagram that leaves hasAudienceData out, as find does, returns only the 5 with audience data.
-This was mock mode: the answers came from the invented creators, and nothing was spent. A run with a token costs 0.12 credits for this.
-$ npm run find -- instagram --location "United States=25" --gender female=60 --age 18-34=30 --credibility 75
-call  GET /v1/instagram/locations?query=United+States&limit=1000  (free)
-Search: instagram, audience at least 25% in United States, 60% female, 30% aged 18-34, 75% credibility; sorted by the share in United States.
-This run reads up to 1 page of 15 results (0.15 credits a full page): at most 0.15 credits. Its budget is 10 credits.
-Results go to output/example/results-instagram-d880abea.jsonl.
-call  GET /v1/user/info  (free)
-call  POST /v1/instagram/search {"page":0,"sort":{"field":"audienceGeo","value":1001,"direction":"desc"},"filter":{"audience":{"location":[{"id":1001,"weight":0.25}],"gender":{"id":"FEMALE","weight":0.6},"ageRange":{"min":"18","max":"34","weight":0.3},"credibility":0.75}}}  (0.03 credits)
-The API counts 3 results for this search.
-   1  @example_runner                300,000   United States 60%, female 70%, aged 18-34 65%, credibility 90%
-   2  @example_baker                 100,000   United States 45%, female 60%, aged 18-34 50%, credibility 85%
-   3  @example_chef                   40,000   United States 30%, female 65%, aged 18-34 40%, credibility 80%
-Read 1 page: 3 creators.
-Next: npm run reports -- output/example/results-instagram-d880abea.jsonl <n> buys a full report for each of the top n, 1 credit each.
-Results in output/example/results-instagram-d880abea.jsonl. This was mock mode: the answers came from the invented creators, and nothing was spent. A run with a token costs 0.03 credits for this.
-$ npm run reports -- output/example/results-instagram-d880abea.jsonl 2
-Search: instagram, audience at least 25% in United States, 60% female, 30% aged 18-34, 75% credibility; sorted by the share in United States.
-Reports for the top 2 creators in output/example/results-instagram-d880abea.jsonl.
-This run buys up to 2 reports (1 credit each): at most 2 credits. Its budget is 10 credits.
-call  GET /v1/user/info  (free)
-call  GET /v1/instagram/profile/1000000001/report  (1 credit)
-report @example_runner
-    United States 60%, female 70%, aged 18-34 65%, credibility 90%
-call  GET /v1/instagram/profile/1000000002/report  (1 credit)
-report @example_baker
-    United States 45%, female 55%, aged 18-34 50%, credibility 85%
-    check by hand: the report puts the female share at 55%, under the 60% asked
-Reports: 2 bought. 1 creator to check by hand.
-Results in output/example/results-instagram-d880abea.jsonl. This was mock mode: the answers came from the invented creators, and nothing was spent. A run with a token costs 2 credits for this.
-```
-
-The invented creators are built to show every case, and the location ids are invented too. The same
-output is saved in `sample-output/find-example.txt`, with the results file beside it as
-`sample-output/results.jsonl` (the run itself writes `output/example/results-instagram-d880abea.jsonl`),
-so you can read it without installing anything.
-
-No API access yet? [Request an intro to the Modash API](https://www.modash.io/influencer-marketing-api?utm_source=github&utm_campaign=api_cookbook).
-
-## Run it on your own audience
 
 You need a Modash account with Discovery API access, which is a separate product from the Modash
 platform: see [Get access](../../README.md#get-access) in the repo's root README. Your token is at
@@ -174,6 +104,75 @@ that `find` ran. n must not be more than the creators in the file.
 - **Errors.** Error responses carry a `code` field. The tool branches on it, as the [root README](../../README.md#branch-on-error-codes-not-messages) describes. `api_token_invalid`, `not_enough_credits`, `feature_not_available`, an HTTP 401 or 403, or an answer the tool cannot read stops the run with the API's message, because every later call would fail the same way. A search page that fails also stops the run, because the pages after it would be out of order. A report that fails is listed at the end, and the run goes on to the next creator. Three reports in a row with no answer, a 429 or a server error stop the run.
 
 `npm test` runs the tests offline, with no token and no network.
+
+## Try it with no token
+
+`npm run find-example` needs no token and spends nothing. `npm run dev` runs the same example. It prints
+what each command can cost, counts a market of invented creators (`fixtures/demo-creators.json`),
+searches them by audience, then buys reports for the top two. The answers come in the shape the API
+returns, and each `call` line shows an API call a live run makes and what it costs. Only
+`find-example` prints these `call` lines; the other commands in mock mode print their results without
+them. This is mock mode: the answers come from the invented creators and nothing is sent. In the
+output, `hasAudienceData` is a search switch that step 2 explains, and credibility is an audience
+figure that step 6 explains. It prints:
+
+```
+find-example: mock mode. The creators are invented, no token is read and nothing is sent.
+$ npm run estimate -- --pages 1 --reports 2
+Nothing is sent: these are the most each command can cost. The budget is 10 credits.
+  coverage                 2 searches                  at most 0.3 credits, fits the budget
+  find --pages 1           1 page of 15 results        at most 0.15 credits, fits the budget
+  reports <file> 2         2 reports                   at most 2 credits, fits the budget
+A search page costs 0.01 credits a result, so a short last page costs less. A report bought by an earlier run is free.
+With a budget of 10 credits, find can read up to 66 pages and reports can buy up to 10 reports.
+$ npm run coverage -- instagram --creator-location "United States" --followers 10000-500000
+call  GET /v1/instagram/locations?query=United+States&limit=1000  (free)
+Market: instagram, creators in United States, 10,000 to 500,000 followers.
+This run makes 2 searches and reads their totals (up to 0.15 credits each): at most 0.3 credits. Its budget is 10 credits.
+call  GET /v1/user/info  (free)
+call  POST /v1/instagram/search {"page":0,"sort":{"field":"followers","direction":"desc"},"filter":{"influencer":{"location":[1001],"followers":{"min":10000,"max":500000},"hasAudienceData":true}}}  (0.05 credits)
+call  POST /v1/instagram/search {"page":0,"sort":{"field":"followers","direction":"desc"},"filter":{"influencer":{"location":[1001],"followers":{"min":10000,"max":500000},"hasAudienceData":false}}}  (0.07 credits)
+Creators with audience data:             5
+All creators:                            7
+Without audience data:                   2   (28.57% of all creators)
+A search on instagram that leaves hasAudienceData out, as find does, returns only the 5 with audience data.
+This was mock mode: the answers came from the invented creators, and nothing was spent. A run with a token costs 0.12 credits for this.
+$ npm run find -- instagram --location "United States=25" --gender female=60 --age 18-34=30 --credibility 75
+call  GET /v1/instagram/locations?query=United+States&limit=1000  (free)
+Search: instagram, audience at least 25% in United States, 60% female, 30% aged 18-34, 75% credibility; sorted by the share in United States.
+This run reads up to 1 page of 15 results (0.15 credits a full page): at most 0.15 credits. Its budget is 10 credits.
+Results go to output/example/results-instagram-d880abea.jsonl.
+call  GET /v1/user/info  (free)
+call  POST /v1/instagram/search {"page":0,"sort":{"field":"audienceGeo","value":1001,"direction":"desc"},"filter":{"audience":{"location":[{"id":1001,"weight":0.25}],"gender":{"id":"FEMALE","weight":0.6},"ageRange":{"min":"18","max":"34","weight":0.3},"credibility":0.75}}}  (0.03 credits)
+The API counts 3 results for this search.
+   1  @example_runner                300,000   United States 60%, female 70%, aged 18-34 65%, credibility 90%
+   2  @example_baker                 100,000   United States 45%, female 60%, aged 18-34 50%, credibility 85%
+   3  @example_chef                   40,000   United States 30%, female 65%, aged 18-34 40%, credibility 80%
+Read 1 page: 3 creators.
+Next: npm run reports -- output/example/results-instagram-d880abea.jsonl <n> buys a full report for each of the top n, 1 credit each.
+Results in output/example/results-instagram-d880abea.jsonl. This was mock mode: the answers came from the invented creators, and nothing was spent. A run with a token costs 0.03 credits for this.
+$ npm run reports -- output/example/results-instagram-d880abea.jsonl 2
+Search: instagram, audience at least 25% in United States, 60% female, 30% aged 18-34, 75% credibility; sorted by the share in United States.
+Reports for the top 2 creators in output/example/results-instagram-d880abea.jsonl.
+This run buys up to 2 reports (1 credit each): at most 2 credits. Its budget is 10 credits.
+call  GET /v1/user/info  (free)
+call  GET /v1/instagram/profile/1000000001/report  (1 credit)
+report @example_runner
+    United States 60%, female 70%, aged 18-34 65%, credibility 90%
+call  GET /v1/instagram/profile/1000000002/report  (1 credit)
+report @example_baker
+    United States 45%, female 55%, aged 18-34 50%, credibility 85%
+    check by hand: the report puts the female share at 55%, under the 60% asked
+Reports: 2 bought. 1 creator to check by hand.
+Results in output/example/results-instagram-d880abea.jsonl. This was mock mode: the answers came from the invented creators, and nothing was spent. A run with a token costs 2 credits for this.
+```
+
+The invented creators are built to show every case, and the location ids are invented too. The same
+output is saved in `sample-output/find-example.txt`, with the results file beside it as
+`sample-output/results.jsonl` (the run itself writes `output/example/results-instagram-d880abea.jsonl`),
+so you can read it without installing anything.
+
+No API access yet? [Request an intro to the Modash API](https://www.modash.io/influencer-marketing-api?utm_source=github&utm_campaign=api_cookbook).
 
 ## Keep the output private
 
