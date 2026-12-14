@@ -63,8 +63,11 @@ describe('the kept reports', () => {
     const file = fileOfOne();
     rmSync(file);
     mkdirSync(file);
+    writeFileSync(join(file, 'notes.txt'), 'kept');
     assert.equal(cache().get('instagram', '1'), undefined);
     assert.equal(warnings.length, 1);
+    // A folder is never deleted with what is in it.
+    assert.ok(existsSync(join(file, 'notes.txt')));
   });
 
   it('says before a run pays that the folder cannot be written to', () => {

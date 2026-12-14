@@ -1,4 +1,6 @@
-import { existsSync, readdirSync, rmSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 
 import { compact, sortBy } from 'lodash-es';
@@ -22,7 +24,7 @@ import { describeBrief, type ResolvedBrief } from './audience.js';
 import { checkCountWritable, clearCount, countFileFor, countLockOf, countTmpOf, marketKey, readCount, type StoredCount, writeCount } from './count-file.js';
 import { countCoverage, describeMarket, type Market } from './coverage.js';
 import { isKnown, type KnownError } from './error-kind.js';
-import { reason } from './error-message.js';
+import { reason, systemCode } from './error-message.js';
 import { exitOf, type RunEnd } from './exit.js';
 import { untilInterrupted } from './interrupt.js';
 import { resolveLocations } from './locations.js';
@@ -114,58 +116,102 @@ export async function run({ argv, env = process.env, cwd = process.cwd(), print 
     return startCommand(args, env, false, cwd, print);
   }
   // One lock for the whole example: another find-example, or a reports run on its results, must not see the folder
-  // reset under it. The commands the example runs hold this lock through it, so they take no lock of their own.
-  const lock = exampleLock(cwd);
+  // change under it. The commands the example runs hold this lock through it, so they take no lock of their own.
+  let lock: Lock | undefined;
+  let scratch: string | undefined;
   try {
-    print('find-example: mock mode. The creators are invented, no token is read and nothing is sent.');
-    resetExample(cwd);
+    checkExampleFolder(cwd);
+    lock = exampleLock(cwd);
+    scratch = mkdtempSync(join(tmpdir(), 'find-example-'));
+    // The transcript names the published results. Show it only once those files are in place.
+    const transcript = ['find-example: mock mode. The creators are invented, no token is read and nothing is sent.'];
+    const record: Print = (line) => transcript.push(line);
     for (const typedFor of EXAMPLE_RUNS) {
-      const [command = '', ...typed] = typedFor(cwd);
-      print(`$ npm run ${command} -- ${typed.map((arg) => (arg.includes(' ') ? `"${arg}"` : arg)).join(' ')}`);
+      const [command = '', ...typed] = typedFor(scratch);
+      record(`$ npm run ${command} -- ${typed.map((arg) => (arg.includes(' ') ? `"${arg}"` : arg)).join(' ')}`);
       const exampleArgs = readArgs([command, ...typed]);
       // The example runs on fixed settings: nothing in the environment or in .env changes what it prints.
-      const exitCode = exampleArgs === 'help' ? 0 : await startCommand(exampleArgs, {}, true, cwd, print);
+      const exitCode = exampleArgs === 'help' ? 0 : await startCommand(exampleArgs, {}, true, scratch, record);
       if (exitCode !== 0) {
+        print(`find-example stopped during ${command}. Run find-example again.\n${MOCK_REFUSED}`);
         return exitCode;
       }
     }
+    publishExample(join(scratch, EXAMPLE_FOLDER), join(cwd, EXAMPLE_FOLDER), cwd);
+    transcript.forEach((line) => print(line));
     return 0;
+  } catch (error) {
+    if (error instanceof UsageError) {
+      throw error.message.endsWith(MOCK_REFUSED) ? error : new UsageError(`${error.message}\n${MOCK_REFUSED}`);
+    }
+    if (systemCode(error) === undefined) {
+      throw error;
+    }
+    throw new UsageError(`Could not save the example: ${reason(error)}. Check that the temporary folder and output/example/ are writable, then run find-example again.\n${MOCK_REFUSED}`);
   } finally {
-    lock.release();
+    lock?.release();
+    if (scratch !== undefined) {
+      rmSync(scratch, { recursive: true, force: true });
+    }
   }
 }
 
-/** The files find-example writes: results and search files, count files, and the reports it buys. */
-const EXAMPLE_FILE = /^(results-.+|count-.+\.json(\.tmp)?)$/;
-const EXAMPLE_REPORT = /^[a-z]+_[0-9a-f]{32}\.json(\.tmp)?$/;
+/** The folder in output/example/ that holds the reports the example buys. */
+const EXAMPLE_REPORTS = 'reports';
+
+/** Why `path` cannot take the example's files, or undefined when it is a folder or is not there. Links are refused. */
+function notAFolder(path: string, cwd: string): string | undefined {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (stat === undefined || stat.isDirectory()) {
+    return undefined;
+  }
+  const shown = relative(cwd, path);
+  const what = stat.isSymbolicLink() ? 'a link' : 'not a folder';
+  return `${shown} is ${what}, and find-example writes its files in a folder of that name. It does not write through a link, so files outside the project are never changed. Move ${shown} away, then run find-example again.`;
+}
+
+/** Check every folder before locking and again before publishing. */
+function checkExampleFolder(cwd: string): void {
+  const folder = join(cwd, EXAMPLE_FOLDER);
+  const problem = notAFolder(join(cwd, OUTPUT), cwd) ?? notAFolder(folder, cwd) ?? notAFolder(join(folder, EXAMPLE_REPORTS), cwd);
+  if (problem !== undefined) {
+    throw new UsageError(problem);
+  }
+}
 
 /**
- * The example starts from the files it wrote removed, so it prints the same lines on every run. Any other file in
- * its folder is left alone.
+ * Copies each file the example wrote in `from` to the same name in `to`, and nothing else. Each copy is written beside
+ * its target under a new name and then renamed onto it, so a link at the target is replaced, not written through. A
+ * folder at a target stops the copy before any file is written. Every other file and folder in `to` is left alone.
  */
-function resetExample(cwd: string): void {
-  const folder = join(cwd, EXAMPLE_FOLDER);
-  const remove = (inFolder: string, pattern: RegExp) => {
-    for (const name of existsSync(inFolder) ? readdirSync(inFolder) : []) {
-      if (pattern.test(name)) {
-        rmSync(join(inFolder, name), { recursive: true, force: true });
-      }
+function publishExample(from: string, to: string, cwd: string): void {
+  const files = readdirSync(from, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => relative(from, join(entry.parentPath, entry.name)));
+  checkExampleFolder(cwd);
+  const blocked = files.find((file) => lstatSync(join(to, file), { throwIfNoEntry: false })?.isDirectory() === true);
+  if (blocked !== undefined) {
+    const shown = relative(cwd, join(to, blocked));
+    throw new UsageError(`${shown} is a folder, and find-example writes a file of that name. Move ${shown} away, then run find-example again.`);
+  }
+  for (const file of files) {
+    const target = join(to, file);
+    mkdirSync(dirname(target), { recursive: true });
+    const staged = `${target}.${randomUUID()}.tmp`;
+    copyFileSync(join(from, file), staged, constants.COPYFILE_EXCL);
+    try {
+      renameSync(staged, target);
+    } finally {
+      rmSync(staged, { force: true });
     }
-  };
-  remove(folder, EXAMPLE_FILE);
-  remove(join(folder, 'reports'), EXAMPLE_REPORT);
+  }
 }
 
 function exampleLock(cwd: string): Lock {
   const path = join(cwd, EXAMPLE_FOLDER, 'run.lock');
-  let lock;
-  try {
-    lock = lockOrRefuse(path, relative(cwd, path));
-  } catch (error) {
-    throw error instanceof UsageError ? new UsageError(`${error.message}\n${MOCK_REFUSED}`) : error;
-  }
+  const lock = lockOrRefuse(path, relative(cwd, path));
   if ('heldBy' in lock) {
-    throw new UsageError(`${heldMessage(lock, cwd)}\n${MOCK_REFUSED}`);
+    throw new UsageError(heldMessage(lock, cwd));
   }
   return lock;
 }
@@ -177,7 +223,7 @@ async function startCommand(args: Args, env: NodeJS.ProcessEnv, example: boolean
   const footer = mock ? `\n${MOCK_REFUSED}` : '';
   if (input === undefined) {
     const message = problemsMessage(problems);
-    throw new UsageError(`${message}${footer}${showUsage ? `\n\n${USAGE}` : ''}`);
+    throw new UsageError(`${message}${showUsage ? `\n\n${USAGE}` : ''}${footer}`);
   }
   try {
     return await runCommand(input, problems, cwd, print);
@@ -354,8 +400,12 @@ function countWritableOrRefuse(countFile: string, cwd: string): void {
     checkCountWritable(countFile);
   } catch (error) {
     const tmp = relative(cwd, countTmpOf(countFile));
+    const why =
+      systemCode(error) === 'EEXIST'
+        ? `${tmp} is already there. The tool writes the count to a new file of that name and does not write over a file, a folder or a link it did not make`
+        : `the tool cannot save the count to ${tmp}: ${reason(error)}`;
     throw new UsageError(
-      `The run did not start: the tool cannot save the count to ${tmp}: ${reason(error)}. Nothing was spent. A count saves its first total there before its second search, so that a rerun does not pay for the first search again. Make ${dirname(tmp)}/ writable, and remove ${tmp} if it is a folder, then run the same command again.`,
+      `The run did not start: ${why}. Nothing was spent. A count saves its first total there before its second search, so that a rerun does not pay for the first search again. Make ${dirname(tmp)}/ writable and move ${tmp} away, then run the same command again.`,
     );
   }
 }

@@ -38,7 +38,7 @@ export function reportCache(dir: string, warn: (line: string) => void): ReportCa
         return kept.data.report;
       }
       try {
-        rmSync(path, { recursive: true });
+        rmSync(path);
         warn(`${path} is not a report this tool kept for ${userId}, so it is deleted. The report is bought again only if this run asks for it.`);
       } catch (error) {
         warn(`${path} is not a report this tool kept for ${userId}, and it could not be deleted: ${reason(error)}`);

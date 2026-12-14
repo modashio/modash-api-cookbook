@@ -36,19 +36,22 @@ export const countLockOf = (countFile: string): string => countFile.replace(/\.j
 /** The file `writeCount` writes first and then renames, so a crash never leaves half a count file. */
 export const countTmpOf = (path: string): string => `${path}.tmp`;
 
-/** Writes the count in one step, so a crash leaves the old file or the new one, never half of one. */
+/**
+ * Writes the count in one step, so a crash leaves the old file or the new one, never half of one. The file it writes
+ * first is created new: a file, a folder or a link already at that name is never written to or through.
+ */
 export function writeCount(path: string, count: StoredCount): void {
-  writeFileSync(countTmpOf(path), `${JSON.stringify(count, null, 2)}\n`);
+  writeFileSync(countTmpOf(path), `${JSON.stringify(count, null, 2)}\n`, { flag: 'wx' });
   renameSync(countTmpOf(path), path);
 }
 
 /**
- * Writes and removes the file `writeCount` starts with, so a folder or a file in the way is found before the first
- * search is paid for, not after. Throws the error the write gave.
+ * Creates and removes the file `writeCount` starts with, so anything in the way is found before the first search is
+ * paid for, not after. Throws the error the create gave: EEXIST when a file, a folder or a link is already there.
  */
 export function checkCountWritable(path: string): void {
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(countTmpOf(path), '');
+  writeFileSync(countTmpOf(path), '', { flag: 'wx' });
   rmSync(countTmpOf(path));
 }
 

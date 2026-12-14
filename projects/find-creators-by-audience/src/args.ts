@@ -300,10 +300,11 @@ export function readArgs(argv: string[]): Args | 'help' {
   const [command, ...rest] = positionals;
   if (!isCommand(command)) {
     const problem = command === undefined ? 'Give a command.' : `Unknown command "${command}".`;
-    throw new UsageError(`${problem} Use ${COMMANDS.join(', ')}.\n\n${USAGE}`);
+    // A --mock run that did not start ends with the line that says it cost nothing, after the usage.
+    throw new UsageError(`${problem} Use ${COMMANDS.join(', ')}.\n\n${USAGE}${options.mock === true ? `\n${MOCK_REFUSED}` : ''}`);
   }
   if (command === 'find-example' && (rest.length > 0 || optionTokens.length > 0)) {
-    throw new UsageError(`find-example takes no arguments and no options: it runs one fixed count and one fixed search. Use coverage and find for your own.\n${MOCK_REFUSED}\n\n${USAGE}`);
+    throw new UsageError(`find-example takes no arguments and no options: it runs one fixed count and one fixed search. Use coverage and find for your own.\n\n${USAGE}\n${MOCK_REFUSED}`);
   }
   problems.push(...repeatedOptions(given).map((name) => `--${name} is given more than once. It takes one value.`));
   return { command, values: rest, options, given, problems };

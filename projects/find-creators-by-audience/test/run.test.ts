@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 
-import { MOCK_REFUSED, UsageError } from '../src/args.js';
+import { MOCK_REFUSED, USAGE, UsageError } from '../src/args.js';
+import { countFileFor } from '../src/count-file.js';
+import { followersFrom } from '../src/coverage.js';
 import { untilInterrupted } from '../src/interrupt.js';
+import { main } from '../src/main.js';
 import { run } from '../src/run.js';
 
 
@@ -265,16 +268,23 @@ describe('command line', () => {
       ['reports', '--mock'],
       ['find-example', 'tiktok'],
       ['find-example', '--reports', '3'],
+      ['find-exampel', '--mock'],
     ];
     for (const argv of refused) {
       await assert.rejects(go(...argv), (error: unknown) => {
         assert.ok(error instanceof UsageError, argv.join(' '));
         assert.equal(error.message.split(MOCK_REFUSED).length, 2, `${argv.join(' ')}: ${error.message}`);
+        // The line comes last, after the usage when the usage is printed.
+        assert.ok(error.message.endsWith(`\n${MOCK_REFUSED}`), `${argv.join(' ')}: ${error.message}`);
         assert.doesNotMatch(error.message, /same problem/);
         return true;
       });
     }
-    // No mock line on a run with a token, or on estimate, which sends nothing in any mode.
+    for (const argv of [['find', '--mock'], ['find-example', 'tiktok'], ['find-exampel', '--mock']]) {
+      await assert.rejects(go(...argv), (error: unknown) => error instanceof UsageError && error.message.endsWith(`${USAGE}\n${MOCK_REFUSED}`));
+    }
+    // No mock line on an unknown command without --mock, on a run with a token, or on estimate, which sends nothing in any mode.
+    await assert.rejects(go('find-exampel'), (error: unknown) => error instanceof UsageError && error.message.endsWith(USAGE));
     for (const argv of [['find', 'nonsense', '--gender', 'female=60'], ['estimate', '--pages', '0']]) {
       await assert.rejects(run({ argv, env: { MODASH_API_TOKEN: 'test-token' }, cwd: dir, print }), (error: unknown) => error instanceof UsageError && !error.message.includes('Mock mode'));
     }
@@ -1074,19 +1084,133 @@ describe('find-example and other runs in its folder', () => {
     assert.ok(!existsSync(example('run.lock')));
   });
 
-  it('removes only the files it writes, keeps any other file in its folder, and prints the sample output', async () => {
+  it('runs in a folder of its own: keeps every other file and folder in output/example/, and prints the sample output', async () => {
     mkdirSync(example('reports'), { recursive: true });
+    mkdirSync(example('results-archive'), { recursive: true });
     writeFileSync(example('notes.txt'), 'kept');
+    writeFileSync(example('results-notes.txt'), 'kept');
+    writeFileSync(example('results-archive', 'keep.txt'), 'kept');
+    writeFileSync(example('count-notes.json'), 'kept');
     writeFileSync(example('reports', 'notes.txt'), 'kept');
+    writeFileSync(example('reports', `instagram_${'0'.repeat(32)}.json`), 'kept');
     writeFileSync(example('results-instagram-00000000.jsonl'), 'an earlier example\n');
+    const others = ['notes.txt', 'results-notes.txt', join('results-archive', 'keep.txt'), 'count-notes.json', join('reports', 'notes.txt'), join('reports', `instagram_${'0'.repeat(32)}.json`)];
     assert.equal(await go('find-example'), 0);
     assert.equal(`${lines.join('\n')}\n`, sample());
-    assert.equal(readFileSync(example('notes.txt'), 'utf8'), 'kept');
-    assert.equal(readFileSync(example('reports', 'notes.txt'), 'utf8'), 'kept');
-    assert.ok(!existsSync(example('results-instagram-00000000.jsonl')));
+    for (const file of others) {
+      assert.equal(readFileSync(example(file), 'utf8'), 'kept', file);
+    }
+    assert.equal(readFileSync(example('results-instagram-00000000.jsonl'), 'utf8'), 'an earlier example\n');
     lines = [];
     assert.equal(await go('find-example'), 0);
     assert.equal(`${lines.join('\n')}\n`, sample());
+    for (const file of others) {
+      assert.equal(readFileSync(example(file), 'utf8'), 'kept', file);
+    }
+    // Its results are where it says, with their reports, for a reports run.
+    const [results = ''] = readdirSync(example()).filter((name) => /^results-instagram-(?!0{8}).*\.jsonl$/.test(name));
+    assert.equal(readFileSync(example(results), 'utf8'), readFileSync(new URL('../sample-output/results.jsonl', import.meta.url), 'utf8'));
+    lines = [];
+    assert.equal(await go('reports', join('output', 'example', results), '2', '--mock'), 0);
+    assert.match(lines.join('\n'), /kept from an earlier run|already/i);
+    assert.ok(!readdirSync(example(), { recursive: true, encoding: 'utf8' }).some((name) => name.endsWith('.tmp') || name.endsWith('.lock')));
+  });
+
+  it('refuses a link or a file at output/example/ or its reports folder, before anything runs, and changes nothing outside', async () => {
+    const outside = mkdtempSync(join(tmpdir(), 'audience-outside-'));
+    try {
+      writeFileSync(join(outside, 'notes.txt'), 'kept');
+      writeFileSync(join(outside, `instagram_${'8'.repeat(32)}.json`), 'kept');
+      const before = readdirSync(outside).sort();
+      mkdirSync(example(), { recursive: true });
+      symlinkSync(outside, example('reports'));
+      await assert.rejects(go('find-example'), (error: unknown) => {
+        assert.ok(error instanceof UsageError);
+        assert.match(error.message, /^output\/example\/reports is a link, and find-example writes its files in a folder of that name\./);
+        assert.match(error.message, /Move output\/example\/reports away, then run find-example again\./);
+        assert.ok(error.message.endsWith(`\n${MOCK_REFUSED}`));
+        return true;
+      });
+      assert.deepEqual(lines, []);
+      assert.deepEqual(readdirSync(outside).sort(), before);
+      assert.ok(!existsSync(example('run.lock')));
+      rmSync(example('reports'));
+      writeFileSync(example('reports'), 'a file');
+      await assert.rejects(go('find-example'), { message: /^output\/example\/reports is not a folder/ });
+      rmSync(example(), { recursive: true });
+      symlinkSync(outside, example());
+      await assert.rejects(go('find-example'), { message: /^output\/example is a link/ });
+      assert.deepEqual(readdirSync(outside).sort(), before);
+      assert.equal(readFileSync(join(outside, 'notes.txt'), 'utf8'), 'kept');
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  async function expectRefusal(problem: RegExp): Promise<void> {
+    const errors: string[] = [];
+    const code = await main({
+      argv: ['find-example'],
+      runCommand: ({ argv }) => go(...argv),
+      printError: (line) => errors.push(line),
+    });
+    assert.equal(code, 2);
+    assert.deepEqual(lines, []);
+    const message = errors.join('\n');
+    assert.match(message, problem);
+    assert.doesNotMatch(message, /Results (go to|in) |\$ npm run/);
+    assert.equal(message.split(MOCK_REFUSED).length, 2);
+    assert.ok(message.endsWith(`\n${MOCK_REFUSED}`));
+    assert.ok(!existsSync(example('run.lock')));
+  }
+
+  it('refuses a link at output before creating a folder or lock in its target', async () => {
+    const outside = join(dir, 'outside');
+    mkdirSync(outside);
+    symlinkSync(outside, join(dir, 'output'));
+    await expectRefusal(/^output is a link/);
+    assert.deepEqual(readdirSync(outside), []);
+  });
+
+  it('refuses a directory at the results path before publishing any file or printing the transcript', async () => {
+    const name = 'results-instagram-d880abea.jsonl';
+    mkdirSync(example(name), { recursive: true });
+    writeFileSync(example(name, 'notes'), 'kept');
+    await expectRefusal(/Move output\/example\/results-instagram-d880abea\.jsonl away/);
+    assert.deepEqual(readdirSync(example()), [name]);
+    assert.equal(readFileSync(example(name, 'notes'), 'utf8'), 'kept');
+  });
+
+  it('reports a write failure without printing the successful example', { skip: process.getuid?.() === 0 }, async () => {
+    mkdirSync(example('reports'), { recursive: true });
+    chmodSync(example('reports'), 0o500);
+    try {
+      await expectRefusal(/Could not save the example: .*run find-example again\./);
+    } finally {
+      chmodSync(example('reports'), 0o700);
+    }
+  });
+
+  it('replaces a link at a name it writes, and never writes through it', async () => {
+    assert.equal(await go('find-example'), 0);
+    const written = readdirSync(example(), { recursive: true, encoding: 'utf8' }).filter((name) => name !== 'reports').sort();
+    const outside = mkdtempSync(join(tmpdir(), 'audience-outside-'));
+    try {
+      for (const [i, name] of written.entries()) {
+        writeFileSync(join(outside, `${i}.txt`), 'kept');
+        rmSync(example(name));
+        symlinkSync(join(outside, `${i}.txt`), example(name));
+      }
+      lines = [];
+      assert.equal(await go('find-example'), 0);
+      assert.equal(`${lines.join('\n')}\n`, sample());
+      for (const [i, name] of written.entries()) {
+        assert.equal(readFileSync(join(outside, `${i}.txt`), 'utf8'), 'kept');
+        assert.ok(lstatSync(example(name)).isFile(), name);
+      }
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
   });
 });
 
@@ -1304,8 +1428,8 @@ describe('a count that stops halfway', () => {
       const requests = await withApi(totals(1000, 1000), async () => {
         await assert.rejects(live(...market), (error: unknown) => {
           assert.ok(error instanceof UsageError, `attempt ${attempt}`);
-          assert.match(error.message, new RegExp(`^The run did not start: the tool cannot save the count to output/${escape(name)}\\.tmp: .*Nothing was spent\\.`));
-          assert.match(error.message, new RegExp(`remove output/${escape(name)}\\.tmp if it is a folder, then run the same command again\\.$`));
+          assert.match(error.message, new RegExp(`^The run did not start: output/${escape(name)}\\.tmp is already there\\. .*Nothing was spent\\.`));
+          assert.match(error.message, new RegExp(`move output/${escape(name)}\\.tmp away, then run the same command again\\.$`));
           return true;
         });
       });
@@ -1314,6 +1438,37 @@ describe('a count that stops halfway', () => {
     // Mock counts keep their files in output/mock/, under the same name.
     mkdirSync(join(dir, 'output', 'mock', `${name}.tmp`), { recursive: true });
     await assert.rejects(go(...market), (error: unknown) => error instanceof UsageError && error.message.endsWith(`\n${MOCK_REFUSED}`));
+  });
+
+  it('never writes through a link or over a file it did not make at the name it saves the count to first', async () => {
+    const outside = mkdtempSync(join(tmpdir(), 'audience-outside-'));
+    try {
+      const kept = join(outside, 'notes.txt');
+      writeFileSync(kept, 'kept');
+      const countFile = countFileFor(join(dir, 'output', 'mock'), { platform: 'tiktok', location: undefined, followers: followersFrom('10000+') });
+      mkdirSync(dirname(countFile), { recursive: true });
+      symlinkSync(kept, `${countFile}.tmp`);
+      const shown = `output/mock/${countFile.split('/').at(-1) ?? ''}.tmp`;
+      await assert.rejects(go('coverage', 'tiktok', '--followers', '10000+'), (error: unknown) => {
+        assert.ok(error instanceof UsageError);
+        assert.match(error.message, new RegExp(`^The run did not start: ${escape(shown)} is already there\\.`));
+        assert.match(error.message, new RegExp(`move ${escape(shown)} away, then run the same command again\\.\\n${escape(MOCK_REFUSED)}$`));
+        return true;
+      });
+      assert.equal(readFileSync(kept, 'utf8'), 'kept');
+      assert.equal(readlinkSync(`${countFile}.tmp`), kept);
+      // A file of that name the tool did not make is kept as it is too.
+      rmSync(`${countFile}.tmp`);
+      writeFileSync(`${countFile}.tmp`, 'mine');
+      await assert.rejects(go('coverage', 'tiktok', '--followers', '10000+'), /is already there/);
+      assert.equal(readFileSync(`${countFile}.tmp`, 'utf8'), 'mine');
+      // Once it is moved away, the count runs and leaves no file behind.
+      rmSync(`${countFile}.tmp`);
+      assert.equal(await go('coverage', 'tiktok', '--followers', '10000+'), 0);
+      assert.ok(!existsSync(`${countFile}.tmp`));
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
   });
 
   it('when the first total cannot be saved after its search, prints it and says to fix the folder before a rerun', async () => {
