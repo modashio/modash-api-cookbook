@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 
 import { searchBody } from '../src/audience.js';
 import { liveTransport, MAX_RETRY_AFTER_MS, ModashClient, type ModashRequest, type ModashResponse, retryAfterMs, type Transport } from '../src/modash/client.js';
-import { classify, stopsTheRun as kindStopsTheRun } from '../src/error-kind.js';
+import { classify, stopsTheRun as verdictStopsTheRun } from '../src/error-kind.js';
 import { CreditBudgetExceededError, ModashApiError, NoAnswerError } from '../src/modash/errors.js';
 import { loadFixtures, mockTransport } from '../src/modash/mock.js';
 import { modashReads } from '../src/modash/reads.js';
@@ -11,8 +11,8 @@ import { reportResponseSchema, searchResponseSchema, searchRowSchema } from '../
 import { round2 } from '../src/numbers.js';
 
 const stopsTheRun = (error: unknown): boolean => {
-  const kind = classify(error);
-  return kind !== undefined && kindStopsTheRun(kind);
+  const verdict = classify(error);
+  return verdict !== undefined && verdictStopsTheRun(verdict);
 };
 
 /** The rows of a search answer, each read the way the tool reads it. */
@@ -158,7 +158,7 @@ describe('errors and credits', () => {
 
   it('gives the hold back when the API refuses the call', async () => {
     const c = client(queued({ status: 400, body: { error: true, code: 'not_enough_credits', message: 'Not enough credits' } }).transport);
-    await assert.rejects(search(c), (error: unknown) => error instanceof ModashApiError && classify(error) === 'fix-first');
+    await assert.rejects(search(c), (error: unknown) => error instanceof ModashApiError && classify(error).action === 'fix-first');
     assert.equal(c.spent, 0);
     assert.equal(c.unconfirmed, 0);
   });

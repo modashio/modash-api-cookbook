@@ -2,53 +2,71 @@ import { CreditBudgetExceededError, ModashApiError, NoAnswerError } from './moda
 import { StoreWriteError } from './store.js';
 
 /**
- * What a failed call or write means for the run. `classify` is the one place that decides it:
- * - `budget`: the next call could go over --max-credits.
- * - `fix-first`: every later call fails too, such as a refused token or no credits left.
- * - `unreadable`: an answer the tool cannot read, so its cost plan no longer holds.
- * - `store`: a paid answer could not be written to the results file.
- * - `outage`: no answer, a 429 or a server error. A later run can get it.
- * - `retry-later`: a report whose audience is not ready yet. A later run can get it.
- * - `refused`: the API refused this one call. A later run gets the same answer.
+ * What the run does after a failed call or write:
+ * - `stop`: end the run. Later calls cannot help, or the plan no longer holds.
+ * - `fix-first`: end the run. Every later call fails the same way until the user fixes the cause.
+ * - `item-retry`: fail this one report and go on. A later run can get it.
+ * - `item-final`: fail this one report and go on. A later run gets the same answer.
  */
-export type ErrorKind = 'budget' | 'fix-first' | 'unreadable' | 'store' | 'outage' | 'retry-later' | 'refused';
+export type Action = 'stop' | 'fix-first' | 'item-retry' | 'item-final';
+
+export interface Verdict {
+  readonly action: Action;
+  /** The same command, run again later, can get what this call did not. */
+  readonly rerunHelps: boolean;
+  /** No answer, a 429 or a server error. Only these count toward the failures in a row that stop a run. */
+  readonly outage: boolean;
+}
 
 export type KnownError = CreditBudgetExceededError | ModashApiError | NoAnswerError | StoreWriteError;
+
+/** The next call could go over --max-credits, or an answer the tool cannot read broke the cost plan. */
+const STOP: Verdict = { action: 'stop', rerunHelps: false, outage: false };
+/** A paid answer could not be written to the results file. A rerun buys it again. */
+const STORE: Verdict = { action: 'stop', rerunHelps: true, outage: false };
+/** A refused token, no credits left, or a plan without the endpoint. */
+const FIX_FIRST: Verdict = { action: 'fix-first', rerunHelps: false, outage: false };
+const OUTAGE: Verdict = { action: 'item-retry', rerunHelps: true, outage: true };
+/** A report whose audience is not ready yet. It says nothing about the next creator. */
+const RETRY_LATER: Verdict = { action: 'item-retry', rerunHelps: true, outage: false };
+/** The API refused this one call. */
+const REFUSED: Verdict = { action: 'item-final', rerunHelps: false, outage: false };
 
 /** Codes after which every later call fails too. */
 const FIX_FIRST_CODES = new Set(['api_token_invalid', 'not_enough_credits', 'feature_not_available']);
 
-/** The kind of a known error, or undefined for any other error: that one is a bug, and the run lets it throw. */
-export function classify(error: unknown): ErrorKind | undefined {
+/**
+ * The one place that decides what an error means for the run. Any error that is not a KnownError gets undefined:
+ * that one is a bug, and the run lets it throw.
+ */
+export function classify(error: KnownError): Verdict;
+export function classify(error: unknown): Verdict | undefined;
+export function classify(error: unknown): Verdict | undefined {
   if (error instanceof CreditBudgetExceededError) {
-    return 'budget';
+    return STOP;
   }
   if (error instanceof StoreWriteError) {
-    return 'store';
+    return STORE;
   }
   if (error instanceof NoAnswerError) {
-    return 'outage';
+    return OUTAGE;
   }
   if (!(error instanceof ModashApiError)) {
     return undefined;
   }
   if (error.code === 'unexpected_response') {
-    return 'unreadable';
+    return STOP;
   }
   if (error.status === 401 || error.status === 403 || (error.code !== undefined && FIX_FIRST_CODES.has(error.code))) {
-    return 'fix-first';
+    return FIX_FIRST;
   }
-  // A 503 `retry_later` is the API saying one creator's audience is not ready. It says nothing about the next creator.
   if (error.code === 'retry_later') {
-    return 'retry-later';
+    return RETRY_LATER;
   }
-  return error.status === 429 || error.status >= 500 ? 'outage' : 'refused';
+  return error.status === 429 || error.status >= 500 ? OUTAGE : REFUSED;
 }
 
 export const isKnown = (error: unknown): error is KnownError => classify(error) !== undefined;
 
-/** True when the error ends the whole run. The other kinds fail one report, and the run goes on to the next. */
-export const stopsTheRun = (kind: ErrorKind): boolean => kind === 'budget' || kind === 'fix-first' || kind === 'unreadable' || kind === 'store';
-
-/** True when the same command, run again later, can get what this call did not. */
-export const rerunHelps = (kind: ErrorKind): boolean => kind === 'outage' || kind === 'retry-later' || kind === 'store';
+/** True when the error ends the whole run. The other actions fail one report, and the run goes on to the next. */
+export const stopsTheRun = ({ action }: Verdict): boolean => action === 'stop' || action === 'fix-first';

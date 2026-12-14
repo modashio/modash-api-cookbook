@@ -20,12 +20,11 @@ import {
 } from './args.js';
 import { describeBrief, type ResolvedBrief } from './audience.js';
 import { countCoverage, describeMarket, type Market } from './coverage.js';
-import { classify, isKnown, type KnownError, rerunHelps } from './error-kind.js';
+import { classify, isKnown, type KnownError } from './error-kind.js';
 import { reason } from './error-message.js';
 import { resolveLocations } from './locations.js';
 import { takeLock } from './lock.js';
 import { liveTransport, ModashClient, type ModashRequest } from './modash/client.js';
-import { ModashApiError, NoAnswerError } from './modash/errors.js';
 import { mockTransport } from './modash/mock.js';
 import { LOCATIONS_LIMIT, MAX_SEARCH_PAGES, modashReads, type ModashReads, REPORT_COST, SEARCH_PAGE_HOLD } from './modash/reads.js';
 import { number, round2 } from './numbers.js';
@@ -257,7 +256,7 @@ async function lookUp<T>(problems: string[], fallback: T, work: () => Promise<T>
   try {
     return await work();
   } catch (error) {
-    if (!othersFound || !(error instanceof ModashApiError || error instanceof NoAnswerError)) {
+    if (!othersFound || !isKnown(error)) {
       throw error;
     }
     problems.push(`The locations could not be looked up: ${error.message}`);
@@ -531,11 +530,11 @@ function ending({ input, client, cwd }: Session, resultsFile: string, stoppedBy:
  * answer the tool cannot read, or the budget, the stop line already says all there is.
  */
 function nextStep({ stoppedBy, failedInARow }: { stoppedBy?: KnownError; failedInARow?: number }, rerun: string): string | undefined {
-  const kind = classify(stoppedBy);
-  if (failedInARow !== undefined || (kind !== undefined && rerunHelps(kind))) {
+  const verdict = classify(stoppedBy);
+  if (failedInARow !== undefined || verdict?.rerunHelps === true) {
     return rerun;
   }
-  return kind === 'fix-first' ? FIX_FIRST : undefined;
+  return verdict?.action === 'fix-first' ? FIX_FIRST : undefined;
 }
 
 /** A results file that cannot be tidied still holds every answer, with a creator perhaps on two lines. */

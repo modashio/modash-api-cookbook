@@ -2,7 +2,7 @@ import { isEqual, max, uniqBy } from 'lodash-es';
 import * as z from 'zod';
 
 import { describeBrief, PLATFORMS, type ResolvedBrief, searchBody } from './audience.js';
-import { classify, isKnown, type KnownError, rerunHelps, stopsTheRun } from './error-kind.js';
+import { classify, isKnown, type KnownError, stopsTheRun } from './error-kind.js';
 import { type ModashReads, SEARCH_PAGE_SIZE } from './modash/reads.js';
 import type { ReportProfile, SearchRow } from './modash/responses.js';
 import type { ReportCache } from './report-cache.js';
@@ -247,19 +247,19 @@ export async function buyReports({ brief, creators, reads, store, cache, shouldS
       try {
         report = await reads.report(brief.platform, creator.userId);
       } catch (error) {
-        const kind = classify(error);
-        if (kind === undefined || !isKnown(error)) {
+        if (!isKnown(error)) {
           throw error;
         }
-        if (stopsTheRun(kind)) {
+        const verdict = classify(error);
+        if (stopsTheRun(verdict)) {
           outcome.stoppedBy = error;
           return outcome;
         }
         const failed = { ...creator, reportError: error.message };
         store.put([failed]);
         outcome.creators[i] = failed;
-        outcome.reportErrors.push({ message: `@${creator.username ?? creator.userId}: ${error.message}`, askAgain: rerunHelps(kind) });
-        failedInARow = kind === 'outage' ? failedInARow + 1 : 0;
+        outcome.reportErrors.push({ message: `@${creator.username ?? creator.userId}: ${error.message}`, askAgain: verdict.rerunHelps });
+        failedInARow = verdict.outage ? failedInARow + 1 : 0;
         if (failedInARow === MAX_FAILED_IN_A_ROW) {
           outcome.stoppedBy = error;
           outcome.failedInARow = failedInARow;
