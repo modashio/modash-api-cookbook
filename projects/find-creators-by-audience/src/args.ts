@@ -31,12 +31,12 @@ const DEFAULT_ESTIMATE_REPORTS = 1;
 export const COVERAGE_HOLD = round2(2 * SEARCH_PAGE_HOLD);
 
 export const USAGE = `Usage:
-  npm run find-example                      no token, no credits: estimate, coverage, find and reports on the invented creators, with each API call and what it costs
   npm run estimate -- [options]             free, and sends nothing: the most each paid command can cost, and what the budget covers
   npm run locations -- <platform> <text>    free: lists the locations that match the text, with the title --location takes
   npm run coverage -- <platform> [options]  counts the creators in a market with audience data and without, with two searches
   npm run find -- <platform> [options]      searches creators by their audience, and writes them to a results file
   npm run reports -- <results file> <n>     buys a full report for each of the top n creators in a results file that find wrote
+  npm run find-example                      no token, no credits: estimate, coverage, find and reports on the invented creators, with each API call and what it costs
 Platforms: ${PLATFORMS.join(', ')}
 Options for estimate:
   --pages <n>                    the pages of results find would read (default: ${DEFAULT_PAGES})
