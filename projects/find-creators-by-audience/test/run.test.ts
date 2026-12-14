@@ -480,6 +480,9 @@ describe('command line', () => {
     );
     assert.match(out(), /1 report cannot give the shares, and a rerun gets the same answer: leave that creator out of the shortlist, or check it by hand on the platform\.\n {2}error: @example_1:/);
     assert.doesNotMatch(out(), /Run the same command again/);
+    lines = [];
+    await go('-h');
+    assert.match(out(), /Exit codes: 0 done, nothing left that a rerun can get, 1 stopped early or a report a rerun can get failed: run it again, 2/);
   });
 
   it('records a report with no audience as an error on the creator, and does not buy it again', async () => {

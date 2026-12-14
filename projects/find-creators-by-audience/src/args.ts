@@ -61,7 +61,7 @@ Options for reports. A report costs ${REPORT_COST} credit. A report an earlier r
 Options for locations, coverage, find and reports:
   --mock                         answer from the invented fixtures, with no network (default: on when no token is set)
   -h, --help                     print this text
-Exit codes: 0 done, 1 stopped early or a report failed (the last lines say whether to run it again), 2 the run did not start, 130 Ctrl-C.`;
+Exit codes: 0 done, nothing left that a rerun can get, 1 stopped early or a report a rerun can get failed: run it again, 2 the run did not start, 130 Ctrl-C.`;
 
 const COMMANDS = ['find-example', 'estimate', 'locations', 'coverage', 'find', 'reports'] as const;
 export type Command = (typeof COMMANDS)[number];
