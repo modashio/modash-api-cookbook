@@ -146,7 +146,7 @@ it('refuses a second run in the same process while the first holds the lock, and
   const second = takeLock(path, new Date('2026-01-01T00:00:01.000Z'));
   assert.deepEqual(second, { heldBy: { pid: process.pid, startedAt: '2026-01-01T00:00:00.000Z' } });
   first.release();
-  assert.equal(existsSync(path), false);
+  assert.deepEqual(readdirSync(dir), []);
   // A lock with this process id that this process does not hold was left by an earlier process that got the same id.
   writeFileSync(path, JSON.stringify({ pid: process.pid, startedAt: '2025-01-01T00:00:00.000Z' }));
   const third = takeLock(path, new Date());
