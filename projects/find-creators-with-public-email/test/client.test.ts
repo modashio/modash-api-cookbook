@@ -65,6 +65,31 @@ describe('errors and credits', () => {
     assert.equal(round2(c.spent), 0.03);
   });
 
+  it('stops on a 403 even if its body says no_result', async () => {
+    const c = client(queued({ status: 403, body: { error: true, code: 'no_result' } }).transport);
+    await assert.rejects(search(c), (error: unknown) => error instanceof ModashApiError && error.status === 403 && stopsTheRun(error));
+  });
+
+  it('refuses results beyond the total, including on later pages', async () => {
+    for (const page of [0, 1]) {
+      const c = client(queued({ status: 200, body: { total: page * 15, directs: rows(1), lookalikes: [] } }).transport);
+      await assert.rejects(modashReads(c).searchPage('instagram', searchBody(fakeSearch, page)),
+        (error: unknown) => error instanceof ModashApiError && error.code === 'unexpected_response' && stopsTheRun(error));
+      assert.equal(round2(c.spent), 0.01);
+    }
+  });
+
+  it('rejects a different creator or null contacts before saving a report', async () => {
+    for (const profile of [{ userId: '2', contacts: [{ type: 'email', value: 'other@example.com' }] }, { userId: '1', contacts: null }]) {
+      const c = client(queued({ status: 200, body: { profile } }).transport);
+      await assert.rejects(modashReads(c).report('instagram', '1'),
+        (error: unknown) => error instanceof ModashApiError && error.code === 'unexpected_response' && stopsTheRun(error));
+      assert.equal(c.unconfirmed, 1);
+    }
+    const c = client(queued({ status: 200, body: { profile: { userId: 1 } } }).transport);
+    assert.deepEqual(await modashReads(c).report('instagram', '1'), { contacts: [], unreadableContacts: 0 });
+  });
+
   it('charges 1 credit for a report and nothing for a locations lookup', async () => {
     const c = client(queued(locations, report).transport);
     assert.deepEqual(await modashReads(c).findLocations('instagram', 'united'), { locations: [{ id: 1001, title: 'United States' }], cutOff: false, unreadable: 0 });
@@ -182,7 +207,7 @@ describe('errors and credits', () => {
   });
 
   it('keeps only the email contacts of a report, so the copy on disk holds nothing else, and refuses a report with no userId', () => {
-    const parsed = reportResponseSchema.parse({
+    const parsed = reportResponseSchema('1').parse({
       profile: {
         userId: '1',
         contacts: [{ type: 'email', value: 'someone@example.com' }, { type: 'tiktok', value: 'https://www.tiktok.com/@example_one' }, { type: 'email' }, null],
@@ -191,8 +216,8 @@ describe('errors and credits', () => {
       },
     });
     assert.deepEqual(parsed.profile, { contacts: [{ type: 'email', value: 'someone@example.com' }], unreadableContacts: 2 });
-    assert.deepEqual(reportResponseSchema.parse({ profile: { userId: '1' } }).profile, { contacts: [], unreadableContacts: 0 });
-    assert.equal(reportResponseSchema.safeParse({ profile: {} }).success, false);
+    assert.deepEqual(reportResponseSchema('1').parse({ profile: { userId: '1' } }).profile, { contacts: [], unreadableContacts: 0 });
+    assert.equal(reportResponseSchema('1').safeParse({ profile: {} }).success, false);
   });
   it('refuses a locations answer with no list of places, so a place is not reported missing', async () => {
     const c = client(queued({ status: 200, body: { error: false, total: 5 } }).transport);
@@ -283,7 +308,7 @@ describe('mock mode', () => {
 
   it('answers a report with the creator\'s contacts, and stops on a report for anyone else as a fixture bug', async () => {
     const found = await mock({ method: 'GET', path: 'tiktok/profile/2000000001/report' });
-    assert.deepEqual(reportResponseSchema.parse(found.body).profile.contacts, [{ type: 'email', value: ' Baker@Example.com ' }]);
+    assert.deepEqual(reportResponseSchema('2000000001').parse(found.body).profile.contacts, [{ type: 'email', value: ' Baker@Example.com ' }]);
     await assert.rejects(mock({ method: 'GET', path: 'instagram/profile/42/report' }), (error: unknown) => error instanceof MockDataMissingError && /instagram\/profile\/42\/report/.test(error.message));
   });
 
@@ -300,8 +325,13 @@ describe('mock mode', () => {
     });
   });
 
+  it('answers the free balance call with an invented balance', async () => {
+    const answer = await mock({ method: 'GET', path: 'user/info' });
+    assert.deepEqual(answer.body, { error: false, billing: { credits: 1000 } });
+  });
+
   it('stops on a call this project does not make', async () => {
-    await assert.rejects(mock({ method: 'GET', path: 'user/info' }), /no answer for "user\/info"/);
+    await assert.rejects(mock({ method: 'GET', path: 'user/limits' }), /no answer for "user\/limits"/);
   });
 });
 
@@ -313,6 +343,21 @@ describe('answers from a gateway', () => {
       await assert.rejects(search(c), NoAnswerError);
       assert.equal(sent(), 1);
       assert.equal(round2(c.unconfirmed), 0.15);
+    }
+  });
+
+  it('stops on a non-JSON 401, 402 or 403 and releases the hold', async () => {
+    for (const status of [401, 402, 403]) {
+      await withFetch(
+        async () => new Response('<html>Refused</html>', { status }),
+        async () => {
+          const c = client(liveTransport('test-token'));
+          await assert.rejects(modashReads(c).report('instagram', '1'),
+            (error: unknown) => error instanceof ModashApiError && error.status === status && stopsTheRun(error));
+          assert.equal(c.unconfirmed, 0);
+          assert.equal(c.spent, 0);
+        },
+      );
     }
   });
 
@@ -386,6 +431,17 @@ describe('waits between requests', () => {
     const plain = timed(queued(limited, limited, page(1)).transport, 2_000);
     await search(plain.c);
     assert.deepEqual(plain.waits, [3_000, 6_000]);
+  });
+
+  it('sends a call answered 501 internal_server_error again after the same growing waits, and keeps a paid call\'s hold until it is answered', async () => {
+    const outage: ModashResponse = { status: 501, body: { error: true, code: 'internal_server_error', message: 'Internal server error' } };
+    const paid = timed(queued(outage, outage, page(3)).transport, 2_000);
+    assert.equal((await search(paid.c)).rows.length, 3);
+    assert.deepEqual(paid.waits, [3_000, 6_000]);
+    assert.equal(paid.c.spent, 0.03);
+    const free = timed(queued(outage, locations).transport, 2_000);
+    assert.equal((await modashReads(free.c).findLocations('instagram', 'united')).locations.length, 1);
+    assert.deepEqual(free.waits, [3_000]);
   });
 
   it('keeps the spacing before the next request when Ctrl-C has been pressed', async () => {

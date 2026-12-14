@@ -13,6 +13,8 @@ export interface ReportCache {
   /** Throws when the folder cannot be created or written to. Called before the first paid call. */
   ready(): void;
   get(platform: Platform, userId: string): ReportProfile | undefined;
+  /** Whether a report for the creator is kept. Reads only: a file that is not a kept report is left where it is. */
+  has(platform: Platform, userId: string): boolean;
   set(platform: Platform, userId: string, report: ReportProfile): void;
 }
 
@@ -27,6 +29,11 @@ export function reportCache(dir: string, warn: (line: string) => void): ReportCa
     ready() {
       mkdirSync(dir, { recursive: true });
       accessSync(dir, constants.W_OK);
+    },
+    has(platform, userId) {
+      const path = file(platform, userId);
+      const kept = existsSync(path) ? keptSchema.safeParse(readJson(path)) : undefined;
+      return kept?.success === true && kept.data.userId === userId;
     },
     get(platform, userId) {
       const path = file(platform, userId);

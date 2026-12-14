@@ -3,7 +3,6 @@ import { parseArgs } from 'node:util';
 import { countBy, pickBy, uniq } from 'lodash-es';
 import * as z from 'zod';
 
-import { pagesFor } from './collect.js';
 import { type Config, creditBudgetSchema, DEFAULT_CREDIT_BUDGET, loadConfig } from './config.js';
 import { type Fixtures, loadFixtures } from './modash/mock.js';
 import { MAX_SEARCH_PAGES, REPORT_COST, SEARCH_PAGE_HOLD, SEARCH_PAGE_SIZE } from './modash/reads.js';
@@ -16,33 +15,44 @@ const DEFAULT_CREATORS = 15;
 const MAX_CREATORS = MAX_SEARCH_PAGES * SEARCH_PAGE_SIZE;
 
 export const USAGE = `Usage:
-  npm run find-example                        no token, no credits: one search of the invented creators, with each API call and what it costs
+  npm run help                                list all commands and options
+  npm run find-example (or npm run dev)       no token, no credits: one search of the invented creators, with each API call and what it costs
   npm run locations -- <platform> <text>      free: lists the locations that match the text, with the title --location takes
-  npm run find -- <platform>... [options]     searches creators who list an email, buys their reports, and writes a contact list
+  npm run estimate -- <platform>... [options] free, offline: what the same find command still costs, after what earlier runs saved
+  npm run find -- <platform>... [options]     searches creators who list an email, buys their reports, and writes a contact list.
+                                              It saves each page and report as it is paid for, so a rerun carries on and pays for nothing twice
 Platforms: ${PLATFORMS.join(', ')}. Give one, two or all three: an address listed on several is one row of the contact list.
-Options for find:
+Options for find and estimate:
   --location <title>       where the creators are, by its title in the locations dictionary, such as "United States"
   --followers <range>      the creators' follower range, such as 10000-100000, or 10000+. Up to 5000 in whole thousands,
                            above 5000 in multiples of 5000, because the API rounds any other value: use 10000 or 15000, not 12000
   --last-posted <days>     only creators whose last post is at most this many days old, ${MIN_LAST_POSTED} or more
   --creators <n>           on each platform, buy the report of the top n results, ${REPORT_COST} credit each (default: ${DEFAULT_CREATORS},
                            at most ${number(MAX_CREATORS)}: the API pages through ${number(MAX_SEARCH_PAGES)} pages of ${SEARCH_PAGE_SIZE} results)
-  --max-credits <n>        stop before this run could spend more than n credits (default: MODASH_CREDIT_BUDGET, or ${DEFAULT_CREDIT_BUDGET})
-Options for find and locations:
-  --mock                   answer from the invented fixtures, with no network (default: on when no token is set)
+  --max-credits <n>        stop before this run could spend more than n credits (default: MODASH_CREDIT_BUDGET, or ${DEFAULT_CREDIT_BUDGET}).
+                           The least a run can do is one page and one report: ${round2(SEARCH_PAGE_HOLD + REPORT_COST)} credits
+Options for find, estimate and locations:
+  --mock                   answer from the invented fixtures, with no network, and leave MODASH_API_TOKEN unread
+                           (default for find and locations: on when no token is set). estimate never reads the token,
+                           and reads the files of mock runs only with --mock
   -h, --help               print this text
+Mock example, a small run of one report, then the cost of the rest:
+  npm run find -- instagram --creators 1 --max-credits 1.15 --mock
+  npm run estimate -- instagram --mock
 Environment, or a .env file:
   MODASH_API_TOKEN         your token, from https://marketer.modash.io/developer. Not set: mock mode
   MODASH_CREDIT_BUDGET     the default for --max-credits (default: ${DEFAULT_CREDIT_BUDGET})
-Exit codes: 0 done, 1 stopped early or a report failed (the last lines say whether to run again), 2 the run did not start, 130 Ctrl-C.`;
+Exit codes: 0 done, nothing left to buy (refused reports count as done), 1 work is left: the last lines say what and give
+            the command to carry on, 2 the run did not start and nothing was spent, 130 stopped by Ctrl-C, with every answer saved.`;
 
-const COMMANDS = ['find-example', 'locations', 'find'] as const;
+const COMMANDS = ['find-example', 'locations', 'estimate', 'find'] as const;
 type Command = (typeof COMMANDS)[number];
 
 /** The options each command reads. Any other one given to it is a mistake, and the run says so. */
 const takesOption: Record<Command, (name: string) => boolean> = {
   'find-example': () => false,
   locations: (name) => name === 'mock',
+  estimate: () => true,
   find: () => true,
 };
 
@@ -68,39 +78,57 @@ export interface FindInput {
   brief: Brief;
   creators: number;
   budget: number;
+  /** The arguments that run the same search again, as typed, without --mock. The next commands a run prints use them. */
+  again: string[];
 }
 
-export type Input = LocationsInput | FindInput;
+/** What `estimate` reads: the same search as `find`, and the saved files of live runs, or of mock runs with --mock. */
+export interface EstimateInput {
+  command: 'estimate';
+  mock: boolean;
+  brief: Brief;
+  creators: number;
+  budget: number;
+  /** Where the budget comes from, as the estimate says it. */
+  budgetFrom: string;
+  /** Problems that would stop `find` but not an estimate, such as an unusable MODASH_CREDIT_BUDGET. */
+  notes: string[];
+  again: string[];
+}
 
-/**
- * Nothing is written and no call is made before the arguments and the environment pass. Their problems are listed
- * together, and the free location lookups add theirs to the same list. `input` is undefined when there is no source of
- * answers or no platform, so nothing more can be checked.
- */
+export type Input = LocationsInput | FindInput | EstimateInput;
+
+/** Collect all local errors before even a free location lookup. */
 export function parseInput(args: Args, env: NodeJS.ProcessEnv, example: boolean): { input: Input | undefined; source: Source | undefined; problems: string[]; showUsage: boolean } {
   const problems: string[] = [...args.problems];
-  const config = readConfig(env, problems);
-  // A configuration that failed says nothing about the token, so the run is neither live nor mock: it does not start.
-  const source = config === undefined ? undefined : sourceFor(args, config, example, problems);
-  const { platforms, text, filters, creators, budget, showUsage } = checkCommand(args, config ?? DEFAULT_CONFIG, problems);
+  const estimate = args.command === 'estimate';
+  const budgetTyped = args.given.includes('max-credits');
+  const config = loadConfig({
+    // --mock sends nothing, so it does not read the token: a placeholder or a malformed value cannot stop it. Nor does
+    // estimate, which sends nothing at all.
+    MODASH_API_TOKEN: args.options.mock === true || estimate ? undefined : env.MODASH_API_TOKEN,
+    MODASH_CREDIT_BUDGET: args.command !== 'locations' && !budgetTyped ? env.MODASH_CREDIT_BUDGET : undefined,
+  });
+  const notes = estimate ? config.problems.map((problem) => `${problem} The estimate uses the default of ${DEFAULT_CREDIT_BUDGET}, and find refuses to start until it is fixed.`) : [];
+  if (!estimate) {
+    problems.push(...config.problems);
+  }
+  // A token that is set but not usable says nothing about the mode, so the run is neither live nor mock: it does not start.
+  const source = estimate || !config.tokenUsable ? undefined : sourceFor(args, config, example, problems);
+  const { platforms, text, filters, creators, budget, again, showUsage } = checkCommand(args, config, problems);
   const [platform] = platforms;
-  if (source === undefined || platform === undefined) {
+  if (platform === undefined || problems.length > 0) {
     return { input: undefined, source, problems, showUsage };
   }
-  const input: Input = args.command === 'locations' ? { command: 'locations', source, platform, text } : { command: 'find', source, example, brief: { platforms, ...filters }, creators, budget };
-  return { input, source, problems, showUsage };
-}
-
-const DEFAULT_CONFIG: Config = { apiToken: undefined, creditBudget: DEFAULT_CREDIT_BUDGET };
-
-/** The configuration, or undefined when the environment is not usable. */
-function readConfig(env: NodeJS.ProcessEnv, problems: string[]): Config | undefined {
-  try {
-    return loadConfig(env);
-  } catch (error) {
-    problems.push(reason(error));
-    return undefined;
+  if (estimate) {
+    const budgetFrom = budgetTyped ? '--max-credits' : config.budgetSet ? 'MODASH_CREDIT_BUDGET' : 'the default';
+    return { input: { command: 'estimate', mock: args.options.mock === true, brief: { platforms, ...filters }, creators, budget, budgetFrom, notes, again }, source, problems, showUsage };
   }
+  if (source === undefined) {
+    return { input: undefined, source, problems, showUsage };
+  }
+  const input: Input = args.command === 'locations' ? { command: 'locations', source, platform, text } : { command: 'find', source, example, brief: { platforms, ...filters }, creators, budget, again };
+  return { input, source, problems, showUsage };
 }
 
 const ONE_VALUE_OPTIONS = ['location', 'followers', 'last-posted', 'creators', 'max-credits'] as const;
@@ -175,7 +203,13 @@ export function readArgs(argv: string[]): Args {
 const readTokens = (argv: string[]) => parseArgs({ args: argv, allowPositionals: true, options: OPTION_TYPES, tokens: true, strict: false });
 
 /** True when -h or --help is among the arguments, whatever else is. */
-export const asksForHelp = (argv: string[]): boolean => readTokens(argv).tokens.some((token) => token.kind === 'option' && token.name === 'help');
+export function asksForHelp(argv: string[]): boolean {
+  for (const arg of argv) {
+    if (arg === '--') return false;
+    if (arg === '-h' || arg === '--help') return true;
+  }
+  return false;
+}
 
 /** Puts one typed option into `options`, or says what is wrong with it. */
 function readOption({ name, rawName, value, inlineValue }: OptionToken, options: Options, problems: string[], unknown: string[]): void {
@@ -227,6 +261,8 @@ interface Checked {
   filters: Filters;
   creators: number;
   budget: number;
+  /** The arguments that give the same search again. */
+  again: string[];
   showUsage: boolean;
 }
 
@@ -262,17 +298,16 @@ function checkCommand({ command, values, options, given }: Args, config: Config,
     numberOption('max-credits', creditBudgetSchema, `a number of ${SEARCH_PAGE_HOLD} or more, the most one page of results can cost`),
     config.creditBudget,
   );
-  // A smaller budget would pay for the pages on every rerun and never reach a report. With no platform read, that is
-  // already a problem of its own.
-  if (command === 'find' && platforms.length > 0) {
-    const least = round2(platforms.length * pagesFor(creators) * SEARCH_PAGE_HOLD + REPORT_COST);
-    if (budget < least) {
-      problems.push(`A budget of ${budget} ${budget === 1 ? 'credit' : 'credits'} cannot pay for this run's search pages and one report. Give --max-credits or MODASH_CREDIT_BUDGET ${least} or more, or ask for fewer creators or platforms.`);
-    }
-  }
   const refused = uniq(given).filter((name) => !takesOption[command](name));
   problems.push(...refused.map((name) => `${command} does not take --${name}.`));
-  return { platforms, text, filters, creators, budget, showUsage };
+  // As typed, so the next command a run prints is the one the user would write. Only --max-credits the user typed
+  // goes in it: the tool never raises, nor fixes, a budget the user did not give.
+  const again = [
+    ...platforms,
+    ...(filters.location === undefined ? [] : ['--location', filters.location]),
+    ...ONE_VALUE_OPTIONS.filter((name) => name !== 'location' && options[name] !== undefined).flatMap((name) => [`--${name}`, String(options[name]).trim()]),
+  ];
+  return { platforms, text, filters, creators, budget, again, showUsage };
 }
 
 /** Reads an option that is a number, by the schema that says which numbers it takes. */
@@ -300,7 +335,7 @@ function readPositionals(command: Command, values: string[], problems: string[])
     return { platforms: platformsFrom([first], problems), text: text.trim(), showUsage: false };
   }
   if (values.length === 0) {
-    problems.push('find takes one or more platforms, got nothing.');
+    problems.push(`${command} takes one or more platforms, got nothing.`);
     return { platforms: [], text: '', showUsage: true };
   }
   return { platforms: platformsFrom(values, problems), text: '', showUsage: false };
@@ -312,11 +347,11 @@ function platformsFrom(values: string[], problems: string[]): Platform[] {
   const wrong = values.filter((value) => !isPlatform(value.trim().toLowerCase()));
   if (wrong.length > 0) {
     problems.push(`${wrong.map((value) => `"${value}"`).join(', ')} ${wrong.length === 1 ? 'is not a platform' : 'are not platforms'}. Use ${PLATFORMS.join(', ')}.`);
-    return [];
   }
   const platforms = typed.filter(isPlatform);
-  if (uniq(platforms).length < platforms.length) {
-    problems.push('A platform is given twice.');
+  const twice = uniq(platforms.filter((platform, i) => platforms.indexOf(platform) !== i));
+  if (twice.length > 0) {
+    problems.push(`${twice.join(', ')} ${twice.length === 1 ? 'is' : 'are'} given more than once. Give each platform once.`);
   }
-  return uniq(platforms);
+  return wrong.length > 0 ? [] : uniq(platforms);
 }

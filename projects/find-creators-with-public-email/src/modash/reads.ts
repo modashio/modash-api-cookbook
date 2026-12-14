@@ -38,7 +38,7 @@ export interface ModashReads {
 export const SEARCH_PAGE_SIZE = 15;
 /** The page parameter runs from 0 to 665. */
 export const MAX_SEARCH_PAGES = 666;
-const SEARCH_RESULT_COST = 0.01;
+export const SEARCH_RESULT_COST = 0.01;
 export const SEARCH_PAGE_HOLD = round2(SEARCH_PAGE_SIZE * SEARCH_RESULT_COST);
 export const REPORT_COST = 1;
 /** The most locations one lookup asks for. The lookup is free, so it asks for many: the title you typed may not be first. */
@@ -57,7 +57,7 @@ const searchCreators = (client: ModashClient, platform: Platform, body: SearchBo
 
 /** 1 credit. */
 const getReport = (client: ModashClient, platform: Platform, userId: string) =>
-  client.call({ method: 'GET', path: `${platform}/profile/${encodeURIComponent(userId)}/report` }, reportResponseSchema, {
+  client.call({ method: 'GET', path: `${platform}/profile/${encodeURIComponent(userId)}/report` }, reportResponseSchema(userId), {
     max: REPORT_COST,
     actual: () => REPORT_COST,
   });
@@ -78,7 +78,7 @@ export function modashReads(client: ModashClient): ModashReads {
     async searchPage(platform, body) {
       const data = await searchCreators(client, platform, body).catch((error: unknown) => {
         // The repository README lists `no_result` as the code for filters that match nobody. That is an empty search, not a failure.
-        if (error instanceof ModashApiError && error.code === 'no_result') {
+        if (error instanceof ModashApiError && !error.isFatal && error.code === 'no_result') {
           return { total: 0, directs: [], lookalikes: [] };
         }
         throw error;
@@ -87,6 +87,9 @@ export function modashReads(client: ModashClient): ModashReads {
       if (entries.length > SEARCH_PAGE_SIZE) {
         // The page is charged by its results, so it is counted in full. The tool's cost plan no longer holds, so it stops.
         throw new ModashApiError(`${platform}/search`, 200, 'unexpected_response', `${entries.length} results on one page, more than the ${SEARCH_PAGE_SIZE} a page holds`);
+      }
+      if (entries.length > 0 && body.page * SEARCH_PAGE_SIZE + entries.length > data.total) {
+        throw new ModashApiError(`${platform}/search`, 200, 'unexpected_response', `page ${body.page} holds ${entries.length} results, which exceeds the search total of ${data.total} at this offset`);
       }
       const rows = entries.flatMap((entry) => searchRowSchema.safeParse(entry).data ?? []);
       return { total: data.total, rows, unreadable: entries.length - rows.length };

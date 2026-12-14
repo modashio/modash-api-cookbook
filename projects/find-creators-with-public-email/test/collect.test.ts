@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 
-import { collectEmails, pagesFor } from '../src/collect.js';
+import { collectEmails } from '../src/collect.js';
+import { pagesFor } from '../src/progress.js';
 import { type Creator, creatorIn, creatorKey } from '../src/creators.js';
 import { CreditBudgetExceededError, ModashApiError, NoAnswerError } from '../src/modash/errors.js';
 import { reportCache } from '../src/report-cache.js';
@@ -191,12 +192,13 @@ describe('paging when pages add few creators', () => {
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  it('stops paging when a page adds no new creator, and buys the reports of the creators found', async () => {
-    const { reads, asked } = fakeReads({ pages: Array.from({ length: 666 }, () => fullPage(1)), total: 1_000_000 });
-    const outcome = await collectEmails({ ...unwatched, search, creators: 30, reads, store });
-    assert.deepEqual(asked.pages, [0, 1]);
-    assert.equal(asked.reports.length, 15);
-    assert.equal(outcome.stoppedBy, undefined);
+  it('reads past pages with only repeated or unusable creators', async () => {
+    const { reads, asked } = fakeReads({ pages: [[row(1)], [row(1)], [{}], [row(2)]], total: 46 });
+    const outcome = await collect(reads, 2);
+    assert.deepEqual(asked.pages, [0, 1, 2, 3]);
+    assert.deepEqual(asked.reports, ['1', '2']);
+    assert.equal(outcome.repeated, 1);
+    assert.equal(outcome.withoutUserId, 1);
   });
 
   it('reads past an empty page while the total says more results remain', async () => {
@@ -230,14 +232,6 @@ describe('paging when pages add few creators', () => {
     assert.equal(outcome.pagingStop, 'no-more-results');
   });
 
-  it('says the search has fewer creators than asked for when a page holds more results than the total counts', async () => {
-    const { reads, asked } = fakeReads({ pages: [fullPage(1)], total: 3 });
-    const outcome = await collect(reads, 30);
-    assert.deepEqual(asked.pages, [0]);
-    assert.equal(outcome.creators.length, 15);
-    assert.equal(outcome.pagingStop, 'no-more-results');
-  });
-
   it('sets no paging stop when the search has the creators asked for', async () => {
     const { reads } = fakeReads({ pages: [fullPage(1)], total: 15 });
     assert.equal((await collect(reads, 15)).pagingStop, undefined);
@@ -245,7 +239,8 @@ describe('paging when pages add few creators', () => {
 
   it('reads no extra page the budget cannot cover together with the reports still to buy', async () => {
     const { reads, asked } = fakeReads({ pages: [fullPage(1).slice(0, 10), fullPage(11)], total: 100 });
-    const outcome = await collectEmails({ ...unwatched, search, creators: 15, reads, store, canAfford: () => false });
+    // Enough for the first page and one report, not for a second page and the 10 reports the first page found.
+    const outcome = await collectEmails({ ...unwatched, search, creators: 15, reads, store, canAfford: (credits) => credits <= 1.15 });
     assert.deepEqual(asked.pages, [0]);
     assert.equal(asked.reports.length, 10);
     assert.equal(outcome.creators.length, 10);
@@ -283,6 +278,22 @@ describe('a rerun of the same search', () => {
     dir = mkdtempSync(join(tmpdir(), 'email-rerun-'));
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('keeps a refused report on rerun but asks again after a temporary failure', async () => {
+    const first = fakeReads({ report: (id) => id === '1'
+      ? new ModashApiError('report', 403, 'private_account', 'Private account')
+      : new ModashApiError('report', 503, 'retry_later', 'Retry later') });
+    await collectEmails({ ...unwatched, search, creators: 2, reads: first.reads, store: reopened() });
+    const second = fakeReads();
+    const outcome = await collectEmails({ ...unwatched, search, creators: 2, reads: second.reads, store: reopened() });
+    assert.deepEqual(second.asked.reports, ['2']);
+    assert.equal(outcome.reportsBought, 1);
+    assert.equal(outcome.reportsKept, 0);
+    assert.equal(outcome.reportErrors.length, 1);
+    assert.equal(outcome.reportErrors[0]?.rerunHelps, false);
+    assert.match(outcome.reportErrors[0]?.line ?? '', /private_account/);
+    assert.equal(outcome.creators[1]?.reportError, null);
+  });
 
   it('keeps the addresses in the results file when the kept reports are gone, and buys no report again', async () => {
     const reports = join(dir, 'reports');

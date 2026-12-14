@@ -33,6 +33,24 @@ interface StoreOptions<T> {
   mode: 'fresh' | 'resume';
 }
 
+/** The rows of a results file, read only, for a command that writes nothing. A file that is not there has no rows. */
+export function readStore<T>(path: string, { keyOf, rowIn }: Omit<StoreOptions<T>, 'mode'>): Pick<Store<T>, 'rows' | 'get'> {
+  let text = '';
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch {
+    // No file yet: nothing is saved.
+  }
+  const rows = new Map<string, T>();
+  for (const line of text.split(/\r?\n/)) {
+    const row = line.trim() === '' ? undefined : parsed(line, rowIn);
+    if (row !== undefined) {
+      rows.set(keyOf(row), row);
+    }
+  }
+  return { rows: () => [...rows.values()], get: (key) => rows.get(key) };
+}
+
 /** Throws when the file's folder cannot be created or written to, so a run finds out before it pays for anything. */
 export function openStore<T>(path: string, { keyOf, rowIn, mode }: StoreOptions<T>): Store<T> {
   mkdirSync(dirname(path), { recursive: true });

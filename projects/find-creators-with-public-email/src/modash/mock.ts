@@ -57,12 +57,15 @@ const PLATFORM = `(${PLATFORMS.join('|')})`;
 const LIST_ROUTE = new RegExp(`^${PLATFORM}/(locations|search)$`);
 const REPORT_ROUTE = new RegExp(`^${PLATFORM}/profile/([^/]+)/report$`);
 
-/** Answers the three calls this project makes from the invented creators, in the shape the API returns, with fewer fields. */
+/** Answers the four calls this project makes from the invented creators, in the shape the API returns, with fewer fields. */
 export function mockTransport(fixtures: Fixtures): Transport {
   return async (request) => {
     // A real call waits on the network. This waits one turn, so Ctrl-C is heard during a long mock run.
     await new Promise((resolve) => setImmediate(resolve));
     const on = (platform: string) => fixtures.creators.filter((creator) => creator.platform === platform);
+    if (request.path === 'user/info') {
+      return { status: 200, body: { error: false, billing: { credits: 1000 } } };
+    }
     const [, reportPlatform, userId] = REPORT_ROUTE.exec(request.path) ?? [];
     if (reportPlatform !== undefined && userId !== undefined) {
       return reportAnswer(reportPlatform, on(reportPlatform), decodeURIComponent(userId));

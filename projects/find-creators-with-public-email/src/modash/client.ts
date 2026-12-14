@@ -2,7 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import type * as z from 'zod';
 
-import { CreditBudgetExceededError, MockDataMissingError, ModashApiError, NoAnswerError } from './errors.js';
+import { CreditBudgetExceededError, MockDataMissingError, ModashApiError, NoAnswerError, retriesNow } from './errors.js';
 import { accountResponseSchema, errorBodySchema } from './responses.js';
 
 export interface ModashRequest {
@@ -105,19 +105,25 @@ const FREE: CallCost<unknown> = { max: 0, actual: () => 0 };
 
 /** The most times one call is sent: once, then again after each 429 or server error. */
 const ATTEMPTS = 5;
-const RETRY_STATUSES = new Set([429, 500, 502, 503, 504]);
+
+/** The free account call. The balance check of every run and the call line of find-example are built from it. */
+export const USER_INFO: ModashRequest = { method: 'GET', path: 'user/info' };
 
 /**
  * HTTP 502 and 504 say a gateway or proxy got no valid answer from the server behind it, and a page that is not JSON
  * is not the API's answer either. The call may still have run, so a paid call is treated as one that got no answer.
- * A 429 is the exception: it says the call was not run, whatever its body.
+ * A refusal or rate limit still applies when the response body is not JSON.
  */
 const GATEWAY_STATUSES = new Set([502, 504]);
+const REFUSAL_STATUSES = new Set([401, 402, 403, 429]);
 const fromAGateway = (response: ModashResponse): boolean =>
-  GATEWAY_STATUSES.has(response.status) || (response.status !== 429 && errorBodySchema.safeParse(response.body).data?.code === 'not_json');
+  GATEWAY_STATUSES.has(response.status) || (!REFUSAL_STATUSES.has(response.status) && errorBodySchema.safeParse(response.body).data?.code === 'not_json');
 
-// A report whose audience is not ready answers 503 `retry_later`, and the API asks for a retry in a few hours.
-const isRetryLater = (response: ModashResponse): boolean => errorBodySchema.safeParse(response.body).data?.code === 'retry_later';
+/** An answer that `#answer` turns into a ModashApiError, sent again by the same rule that says whether a rerun helps. */
+function sendAgain({ status, body }: ModashResponse): boolean {
+  const error = errorBodySchema.safeParse(body).data;
+  return (status >= 400 || error?.error === true) && retriesNow(status, error?.code);
+}
 
 type Wait = (ms: number, stop: AbortSignal | undefined) => Promise<void>;
 
@@ -191,7 +197,7 @@ export class ModashClient {
    * sent once, and only a refused token is an error: any other failure just loses the number.
    */
   async creditBalance(): Promise<number | undefined> {
-    const request: ModashRequest = { method: 'GET', path: 'user/info' };
+    const request = USER_INFO;
     const response = await this.#attempt(request, false);
     if (response instanceof NoAnswerError) {
       return undefined;
@@ -199,6 +205,7 @@ export class ModashClient {
     if (response.status === 401) {
       throw new ModashApiError(request.path, response.status, errorBodySchema.safeParse(response.body).data?.code, 'the API refused the token');
     }
+    this.#onCall?.(request, 0);
     return response.status >= 400 ? undefined : accountResponseSchema.safeParse(response.body).data?.billing?.credits;
   }
 
@@ -229,7 +236,7 @@ export class ModashClient {
   async #send(request: ModashRequest, paid: boolean): Promise<ModashResponse> {
     for (let attempt = 1; ; attempt += 1) {
       const response = await this.#attempt(request, paid);
-      const retry = response instanceof NoAnswerError ? !paid : RETRY_STATUSES.has(response.status) && !isRetryLater(response);
+      const retry = response instanceof NoAnswerError ? !paid : sendAgain(response);
       if (!retry || attempt === ATTEMPTS) {
         return answerOrThrow(response);
       }

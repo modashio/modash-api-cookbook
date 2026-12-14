@@ -1,10 +1,9 @@
-import { uniqBy } from 'lodash-es';
-
 import { type Creator, creatorKey, handleOf } from './creators.js';
 import { emailsIn } from './emails.js';
 import { CreditBudgetExceededError, ModashApiError, NoAnswerError, stopsTheRun } from './modash/errors.js';
-import { MAX_SEARCH_PAGES, type ModashReads, REPORT_COST, SEARCH_PAGE_HOLD, SEARCH_PAGE_SIZE } from './modash/reads.js';
+import { MAX_SEARCH_PAGES, type ModashReads, REPORT_COST, SEARCH_PAGE_HOLD, type SearchPage } from './modash/reads.js';
 import type { ReportProfile, SearchRow } from './modash/responses.js';
+import { freshRows, isLastPage, openPageLog, type PageLog } from './progress.js';
 import type { ReportCache } from './report-cache.js';
 import { describeFilters, type Search, searchBody } from './search.js';
 import { type Store, StoreWriteError } from './store.js';
@@ -15,11 +14,13 @@ interface CollectOptions {
   creators: number;
   reads: ModashReads;
   store: Store<Creator>;
+  /** The pages earlier runs saved for this search. A saved page is read for free, and each page bought is saved at once. Left out, the pages are kept in memory only. */
+  pages?: PageLog;
   /** Left out in mock mode, which keeps no reports. */
   cache?: ReportCache;
   /** Asked before each call. True ends the run there, with everything answered so far stored. */
   shouldStop: () => boolean;
-  /** Whether the budget still covers this many more credits. Asked before a page beyond the ones planned. */
+  /** Whether the budget still covers this many more credits. Asked before each page that is bought. */
   canAfford: (credits: number) => boolean;
   onPage: (page: PageOutcome) => void;
   onReport: (creator: Creator, source: 'bought' | 'kept') => void;
@@ -35,7 +36,10 @@ export interface PageOutcome {
 export interface CollectOutcome {
   /** The creators the pages returned, in the API's order. Only the first `creators` of them get a report. */
   creators: Creator[];
+  /** Pages bought by this run. */
   pagesRead: number;
+  /** Pages an earlier run saved, read again for free. */
+  pagesSaved: number;
   /** Results left out because they had no userId a report can be asked for: none, or one that is only dots. */
   withoutUserId: number;
   /** Results left out because the tool could not read them, such as a follower count that is not a number. */
@@ -45,38 +49,35 @@ export interface CollectOutcome {
   reportsBought: number;
   /** Reports read from the output folder, bought by an earlier run. */
   reportsKept: number;
-  /** One entry per report that failed. A rerun asks for each again, and `rerunHelps` says whether that can work. */
+  /** One entry per failed report, including refusals saved on an earlier run. */
   reportErrors: ReportFailure[];
   stoppedBy?: CreditBudgetExceededError | ModashApiError | NoAnswerError | StoreWriteError;
   /** The run stopped because this many reports in a row got no usable answer. */
   failedInARow?: number;
   /** The user asked the run to stop. */
   interrupted?: boolean;
-  /**
-   * Why the paging ended before the creators asked for: the API's count says no more results remain, a page added no
-   * new creator, the last page the API pages to was read, or the budget would not cover another page and the reports.
-   */
-  pagingStop?: 'no-more-results' | 'no-new-creator' | 'page-limit' | 'budget';
+  pagingStop?: 'no-more-results' | 'page-limit' | 'budget';
 }
 
 export interface ReportFailure {
   /** The creator and the error, as the summary prints them. */
   line: string;
-  /** False when the API refused the call for this account, so a rerun fails the same way. */
+  /** A 429, a server error or no answer: the same call may work on a rerun. */
   rerunHelps: boolean;
+  /** The API refused the report for that one account. The refusal is saved, and later runs skip the creator. */
+  refused: boolean;
+  /** The refusal was saved by an earlier run, and this run sent nothing for it. */
+  earlier: boolean;
   /** The API said the report is not ready and to try again in a few hours. */
   retryLater: boolean;
 }
-
-/** The pages one search needs for this many creators, 15 results a page, when no page comes back short. */
-export const pagesFor = (creators: number): number => Math.ceil(creators / SEARCH_PAGE_SIZE);
 
 /**
  * One platform: search for creators who list an email, then buy the report of each of the top ones and read its
  * addresses. Every page and every report is stored as its answer comes back.
  */
 export async function collectEmails(options: CollectOptions): Promise<CollectOutcome> {
-  const outcome: CollectOutcome = { creators: [], pagesRead: 0, withoutUserId: 0, unreadable: 0, repeated: 0, reportsBought: 0, reportsKept: 0, reportErrors: [] };
+  const outcome: CollectOutcome = { creators: [], pagesRead: 0, withoutUserId: 0, unreadable: 0, repeated: 0, reportsBought: 0, reportsKept: 0, reportErrors: [], pagesSaved: 0 };
   try {
     await searchPages(options, outcome);
     // A budget that stops the paging still leaves the creators found, so their reports are bought until it runs out.
@@ -98,61 +99,53 @@ export async function collectEmails(options: CollectOptions): Promise<CollectOut
   return outcome;
 }
 
-/**
- * Reads the result pages in order until there are enough creators, the API's total is reached or the last page the
- * API pages to. A short page, an empty one, or one that repeats creators, means one more page, while the budget also
- * covers the reports still to buy. An empty page says nothing about the pages after it, so it never ends the paging. A
- * page of results that adds no new creator ends it, and so does a page that fails.
- */
-async function searchPages({ search, creators: wanted, reads, store, cache, shouldStop, canAfford, onPage }: CollectOptions, outcome: CollectOutcome): Promise<void> {
+async function searchPages({ search, creators: wanted, reads, store, pages = openPageLog(undefined, search, () => {}), cache, shouldStop, canAfford, onPage }: CollectOptions, outcome: CollectOutcome): Promise<void> {
   const seen = new Set<string>();
   for (let page = 0; outcome.creators.length < wanted && page < MAX_SEARCH_PAGES; page += 1) {
-    if (shouldStop()) {
-      outcome.interrupted = true;
-      return;
-    }
-    if (page >= pagesFor(wanted) && !canAfford(SEARCH_PAGE_HOLD + Math.max(reportsToBuy(outcome.creators, wanted), 1) * REPORT_COST)) {
-      outcome.pagingStop = 'budget';
-      return;
-    }
-    let answer;
-    try {
-      answer = await reads.searchPage(search.platform, searchBody(search, page));
-    } catch (error) {
-      // Ctrl-C during the wait before a retry leaves the last 429 or server error: the run stopped because it was asked to.
-      if (error instanceof ModashApiError && error.mayPass && shouldStop()) {
+    let answer: SearchPage | undefined = pages.pages[page];
+    if (answer === undefined) {
+      if (shouldStop()) {
         outcome.interrupted = true;
         return;
       }
-      if (error instanceof CreditBudgetExceededError || error instanceof ModashApiError || error instanceof NoAnswerError) {
-        outcome.stoppedBy = error;
+      // A page is bought only with one report after it, so every run that buys a page also gets a report. The reports of
+      // the creators found so far come first: the results are in follower order, so a later page never changes them.
+      if (!canAfford(SEARCH_PAGE_HOLD + Math.max(reportsToBuy(outcome.creators, wanted), 1) * REPORT_COST)) {
+        outcome.pagingStop = 'budget';
         return;
       }
-      throw error;
+      try {
+        answer = await reads.searchPage(search.platform, searchBody(search, page));
+      } catch (error) {
+        // Ctrl-C during the wait before a retry leaves the last 429 or server error: the run stopped because it was asked to.
+        if (error instanceof ModashApiError && error.mayPass && shouldStop()) {
+          outcome.interrupted = true;
+          return;
+        }
+        if (error instanceof CreditBudgetExceededError || error instanceof ModashApiError || error instanceof NoAnswerError) {
+          outcome.stoppedBy = error;
+          return;
+        }
+        throw error;
+      }
+      // Saved before anything else, so a page that is paid for is never bought again, even if the run stops here.
+      pages.save(page, answer);
+      outcome.pagesRead += 1;
+    } else {
+      outcome.pagesSaved += 1;
     }
-    const withUserId = answer.rows.filter(hasUserId);
-    const fresh = uniqBy(withUserId, 'userId').filter((row) => !seen.has(row.userId));
-    for (const { userId } of fresh) {
-      seen.add(userId);
-    }
+    const { withUserId, fresh } = freshRows(answer, seen);
     const creators = fresh.map((row, i) => creatorFrom(row, outcome.creators.length + i + 1, search, cache?.get(search.platform, row.userId), store));
     store.put(creators);
     outcome.creators.push(...creators);
-    outcome.pagesRead += 1;
     outcome.withoutUserId += answer.rows.length - withUserId.length;
     outcome.unreadable += answer.unreadable;
     outcome.repeated += withUserId.length - fresh.length;
     onPage({ page, total: answer.total, creators });
-    const returned = answer.rows.length + answer.unreadable;
-    // A page can come back short, or empty, with more results to come, so the end is where the total says.
-    if ((returned === 0 ? (page + 1) * SEARCH_PAGE_SIZE : page * SEARCH_PAGE_SIZE + returned) >= answer.total) {
+    if (isLastPage(page, answer)) {
       if (outcome.creators.length < wanted) {
         outcome.pagingStop = 'no-more-results';
       }
-      return;
-    }
-    if (page > 0 && returned > 0 && creators.length === 0) {
-      outcome.pagingStop = 'no-new-creator';
       return;
     }
   }
@@ -161,11 +154,13 @@ async function searchPages({ search, creators: wanted, reads, store, cache, shou
   }
 }
 
-/** The reports still to buy for the creators already found. The report loop stops at the budget for the rest. */
-const reportsToBuy = (creators: Creator[], wanted: number): number => creators.slice(0, wanted).filter((creator) => creator.emails === null).length;
-
-/** An id of only dots would name another path: a URL folds "." and ".." away. */
-const hasUserId = (row: SearchRow): row is SearchRow & { userId: string } => typeof row.userId === 'string' && !/^\.*$/.test(row.userId);
+/**
+ * The reports still to buy for the creators already found. The report loop stops at the budget for the rest. A report
+ * the API refused for a reason that is not about the account is asked for again, but it does not hold the next page
+ * back: it gets the same answer, which costs nothing, until the cause is fixed.
+ */
+export const reportsToBuy = (creators: Creator[], wanted: number): number =>
+  creators.slice(0, wanted).filter((creator) => creator.emails === null && !creator.reportRefused && !creator.reportFix).length;
 
 /**
  * The creator on a result row, with the addresses of a report bought before: from the kept report, or else from the
@@ -191,13 +186,25 @@ function creatorFrom(row: SearchRow & { userId: string }, rank: number, search: 
     return withReport(creator, kept);
   }
   const stored = store.get(creatorKey(creator));
-  if (stored === undefined || stored.emails === null) {
+  if (stored === undefined) {
     return creator;
+  }
+  // The last error stays with a creator the run does not ask for again, such as one past the budget.
+  if (stored.emails === null) {
+    return { ...creator, reportError: stored.reportError, ...flags(stored) };
   }
   return { ...creator, emails: stored.emails, notAnEmail: stored.notAnEmail, unreadableContacts: stored.unreadableContacts };
 }
 
-const withReport = (creator: Creator, report: ReportProfile): Creator => ({ ...creator, ...emailsIn(report), reportError: null });
+const flags = ({ reportRefused, reportFix }: Pick<Creator, 'reportRefused' | 'reportFix'>): Pick<Creator, 'reportRefused' | 'reportFix'> => ({
+  ...(reportRefused ? { reportRefused } : {}),
+  ...(reportFix ? { reportFix } : {}),
+});
+
+/** The creator with the addresses its report lists. Any earlier error is gone. */
+function withReport({ reportRefused: _refused, reportFix: _fix, ...creator }: Creator, report: ReportProfile): Creator {
+  return { ...creator, ...emailsIn(report), reportError: null };
+}
 
 /** This many reports in a row with no answer, a 429 or a server error is an outage, so the run stops and leaves the rest for a rerun. */
 const MAX_FAILED_IN_A_ROW = 3;
@@ -210,7 +217,10 @@ const isOutage = (error: ModashApiError | NoAnswerError): boolean => error insta
 async function readReports({ search, creators: wanted, reads, store, cache, shouldStop, onReport }: CollectOptions, outcome: CollectOutcome): Promise<void> {
   let failedInARow = 0;
   for (const [i, creator] of outcome.creators.slice(0, wanted).entries()) {
-    // A report bought before was put on the creator when the search returned them.
+    if (creator.reportRefused) {
+      outcome.reportErrors.push({ line: `${search.platform} ${handleOf(creator)}: ${creator.reportError}`, rerunHelps: false, refused: true, earlier: true, retryLater: false });
+      continue;
+    }
     if (creator.emails !== null) {
       outcome.reportsKept += 1;
       onReport(creator, 'kept');
@@ -231,12 +241,17 @@ async function readReports({ search, creators: wanted, reads, store, cache, shou
       if (!(error instanceof ModashApiError) && !(error instanceof NoAnswerError)) {
         throw error;
       }
-      const failed = { ...creator, reportError: error.message };
+      const rerunHelps = error instanceof NoAnswerError || error.rerunHelps;
+      const refused = error instanceof ModashApiError && error.refusesTheAccount;
+      const { reportRefused: _refused, reportFix: _fix, ...rest } = creator;
+      const failed: Creator = { ...rest, reportError: error.message, ...flags({ reportRefused: refused || undefined, reportFix: (!rerunHelps && !refused) || undefined }) };
       store.put([failed]);
       outcome.creators[i] = failed;
       outcome.reportErrors.push({
         line: `${search.platform} ${handleOf(creator)}: ${error.message}`,
-        rerunHelps: error instanceof NoAnswerError || error.rerunHelps,
+        rerunHelps,
+        refused,
+        earlier: false,
         retryLater: error instanceof ModashApiError && error.code === 'retry_later',
       });
       // Ctrl-C during the wait before a retry leaves the last 429 or server error: the run stopped because it was asked to.

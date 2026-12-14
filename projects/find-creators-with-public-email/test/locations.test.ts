@@ -31,7 +31,7 @@ describe('locations', () => {
   });
 
   it('says so when the dictionary returns nothing, and says the list may be cut off when it returned as many as it asked for', async () => {
-    assert.match((await resolve([], 'Atlantis')).problems[0] ?? '', /It returned nothing for that text\. Try npm run locations -- instagram <part of the name>\./);
+    assert.match((await resolve([], 'Atlantis')).problems[0] ?? '', /It returned nothing for that text\. Try a shorter query:\nnpm run locations -- instagram 'Atl'/);
     const cut = (await resolve([place(2001, 'Example City, United States')], 'United', true)).problems[0] ?? '';
     assert.match(cut, /returned the most places it can, and none of them is titled "United"\. The list may be cut off before it/);
   });

@@ -1,12 +1,13 @@
-import { compact, partition } from 'lodash-es';
+import { compact, partition, sumBy } from 'lodash-es';
 
-import { type CollectOutcome, type PageOutcome, pagesFor, type ReportFailure } from './collect.js';
+import { type CollectOutcome, type PageOutcome, type ReportFailure } from './collect.js';
 import { accountsText, type Contact } from './contact-list.js';
 import { type Creator, handleOf } from './creators.js';
 import { type ModashClient, type ModashRequest, requestUrl } from './modash/client.js';
 import { MAX_SEARCH_PAGES, REPORT_COST, SEARCH_PAGE_HOLD, SEARCH_PAGE_SIZE } from './modash/reads.js';
 import { number, round2 } from './numbers.js';
 import type { Platform } from './platforms.js';
+import { pagesFor, progressCost, type SearchProgress } from './progress.js';
 
 /** What the run cost. The tool cannot tell what a call with no clear answer cost, so its hold is shown apart. */
 export function creditsLine(client: ModashClient): string {
@@ -36,13 +37,20 @@ export function balanceLine(client: Pick<ModashClient, 'spent' | 'unconfirmed'>,
 }
 
 export const count = (n: number, noun: string, nouns = `${noun}s`) => `${number(n)} ${n === 1 ? noun : nouns}`;
-const credits = (n: number) => `${number(round2(n))} ${n === 1 ? 'credit' : 'credits'}`;
+export const credits = (n: number) => `${number(round2(n))} ${n === 1 ? 'credit' : 'credits'}`;
 
 /** What a run costs on real creators when no page comes back short. */
 export const plannedCredits = (platforms: number, creators: number): number => platforms * (pagesFor(creators) * SEARCH_PAGE_HOLD + creators * REPORT_COST);
 
-/** The plan, said before the first paid call. The budget is the ceiling: a short page means one more, only while the budget also covers the reports. */
-export function planLine(platforms: Platform[], creators: number, budget: number, canAfford: (credits: number) => boolean): string {
+/**
+ * The plan, said before the first paid call, from what earlier runs saved: saved pages and reports are free, and only
+ * the rest is planned. The budget is the ceiling: a short page means one more, only while the budget also covers the reports.
+ */
+export function planLine(platforms: Platform[], creators: number, budget: number, progress: SearchProgress[], canAfford: (credits: number) => boolean): string {
+  const saved = sumBy(progress, (p) => p.savedPages + p.kept + p.refused);
+  if (saved > 0) {
+    return savedPlanLine(progress, budget, canAfford);
+  }
   const pages = pagesFor(creators);
   const most = plannedCredits(platforms.length, creators);
   const [only, ...others] = platforms;
@@ -51,6 +59,21 @@ export function planLine(platforms: Platform[], creators: number, budget: number
   return (
     `${where}, this run reads ${count(pages, 'page')} of ${SEARCH_PAGE_SIZE} results (${SEARCH_PAGE_HOLD} credits a full page), more if a page comes back short, ` +
     `and buys up to ${count(creators, 'report')} (${credits(REPORT_COST)} each): ${credits(most)} if no page comes back short. Its budget is ${credits(budget)}, the most it can spend.${over}`
+  );
+}
+
+function savedPlanLine(progress: SearchProgress[], budget: number, canAfford: (credits: number) => boolean): string {
+  const total = (key: keyof Omit<SearchProgress, 'platform'>) => sumBy(progress, key);
+  const most = round2(sumBy(progress, progressCost));
+  const refused = total('refused') > 0 ? `, and ${count(total('refused'), 'report')} the API refused because of the account, which this search skips` : '';
+  const saved = `Saved by earlier runs and free now: ${count(total('savedPages'), 'page')} and ${count(total('kept'), 'report')}${refused}.`;
+  if (most === 0) {
+    return `${saved} That is everything this search asks for, so this run sends no paid call.`;
+  }
+  const over = canAfford(most) ? '' : ' The run stops before the call that would go over.';
+  return (
+    `${saved} Still to buy: ${total('newPages') === 0 ? '' : `${count(total('newPages'), 'page')} of ${SEARCH_PAGE_SIZE} results (${SEARCH_PAGE_HOLD} credits a full page), more if a page comes back short, and `}` +
+    `up to ${count(total('toBuy'), 'report')} (${credits(REPORT_COST)} each): ${credits(most)}${total('newPages') === 0 ? '' : ' if no page comes back short'}. Its budget is ${credits(budget)}, the most it can spend.${over}`
   );
 }
 
@@ -70,11 +93,13 @@ export function reportLine(creator: Creator, from: 'bought' | 'kept'): string {
 
 /** One platform's totals. In mock mode nothing is bought, so its reports are "read". */
 export function outcomeSummary(outcome: CollectOutcome, wanted: number, mock: boolean): string {
-  const { creators, pagesRead, withoutUserId, unreadable, repeated, reportsBought, reportsKept, reportErrors, pagingStop } = outcome;
+  const { creators, pagesRead, pagesSaved, withoutUserId, unreadable, repeated, reportsBought, reportsKept, reportErrors, pagingStop } = outcome;
   const reported = compact(creators.slice(0, wanted).map((creator) => creator.emails));
   const withEmail = reported.filter((emails) => emails.length > 0).length;
   const lines = compact([
-    pagesRead > 0 && `Read ${count(pagesRead, 'page')}: ${count(creators.length, 'creator')}.`,
+    pagesSaved > 0 && pagesRead === 0 && `Read ${count(pagesSaved, 'page')} saved by an earlier run, free now: ${count(creators.length, 'creator')}.`,
+    pagesSaved > 0 && pagesRead > 0 && `Read ${count(pagesRead + pagesSaved, 'page')}, ${number(pagesSaved)} of them saved by an earlier run and free now: ${count(creators.length, 'creator')}.`,
+    pagesSaved === 0 && pagesRead > 0 && `Read ${count(pagesRead, 'page')}: ${count(creators.length, 'creator')}.`,
     withoutUserId > 0 && `${count(withoutUserId, 'result')} had no usable userId and ${withoutUserId === 1 ? 'was' : 'were'} left out. Each is still charged.`,
     unreadable > 0 && `${count(unreadable, 'result')} could not be read and ${unreadable === 1 ? 'was' : 'were'} left out. Each is still charged.`,
     repeated > 0 && `${count(repeated, 'result')} repeated a creator already returned and ${repeated === 1 ? 'was' : 'were'} left out. Each is still charged.`,
@@ -87,24 +112,49 @@ export function outcomeSummary(outcome: CollectOutcome, wanted: number, mock: bo
 
 const PAGING_STOPS: Record<NonNullable<CollectOutcome['pagingStop']>, string> = {
   budget: 'The budget would not cover another page and the reports still to buy',
-  'no-new-creator': 'The last page added no new creator',
   'no-more-results': "The API's count says no more results remain",
   'page-limit': `The search reached page ${MAX_SEARCH_PAGES - 1}, the last one the API pages to`,
 };
 
-/** The failed reports, in two groups: the ones a rerun can get, and the ones the API refused. */
+/**
+ * The failed reports, in four groups: the ones a rerun can get, the ones the API refused for a reason that is not about
+ * the account, the ones it refused for the account on this run, and the refusals an earlier run saved.
+ */
 function failureLines(failures: ReportFailure[]): string[] {
-  const [retry, refused] = partition(failures, 'rerunHelps');
+  const [retry, notRetry] = partition(failures, 'rerunHelps');
+  const [refusedAll, rejected] = partition(notRetry, 'refused');
+  const [earlier, refused] = partition(refusedAll, 'earlier');
   const later = retry.some((failure) => failure.retryLater) ? ' For retry_later, the API says to try again in a few hours.' : '';
+  const them = (n: number) => (n === 1 ? 'it' : 'them');
   return [
-    ...(retry.length > 0 ? [`${count(retry.length, 'report')} failed. Run the same command again to ask for ${retry.length === 1 ? 'it' : 'them'}.${later}`] : []),
+    ...(retry.length > 0 ? [`${count(retry.length, 'report')} failed. A rerun asks for ${them(retry.length)} again.${later}`] : []),
     ...retry.map(({ line }) => `  error: ${line}`),
+    ...(rejected.length > 0
+      ? [`The API refused the request for ${count(rejected.length, 'report')} for a reason that is not about the account. A rerun asks for ${them(rejected.length)} again, and gets the same answer until the cause is fixed.`]
+      : []),
+    ...rejected.map(({ line }) => `  error: ${line}`),
     ...(refused.length > 0
-      ? [`The API refused the request for ${count(refused.length, 'report')}, so a rerun gets the same answer. ${refused.length === 1 ? 'That creator is' : 'Those creators are'} not in the contact list.`]
+      ? [`The API refused the request for ${count(refused.length, 'report')} because of the account, so this search skips ${them(refused.length)} on later runs. ${refused.length === 1 ? 'That creator is' : 'Those creators are'} not in the contact list.`]
       : []),
     ...refused.map(({ line }) => `  error: ${line}`),
+    ...(earlier.length > 0
+      ? [`An earlier run saved the API's refusal of ${count(earlier.length, 'report')} because of the account, so nothing was sent for ${them(earlier.length)}. ${earlier.length === 1 ? 'That creator is' : 'Those creators are'} not in the contact list.`]
+      : []),
+    ...earlier.map(({ line }) => `  error: ${line}`),
   ];
 }
+
+/** An argument as a shell reads it back: bare when it is safe, else in single quotes. */
+const shellWord = (arg: string): string => (/^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", `'\\''`)}'`);
+
+/** A command the user can paste as it is. */
+export const command = (words: string[]): string => words.map(shellWord).join(' ');
+
+/**
+ * The arguments of the same search with its budget written out. A budget from MODASH_CREDIT_BUDGET or the default is
+ * not in `again`, and a pasted command must not fall back to another one. A --max-credits the user typed stays as typed.
+ */
+export const withBudget = (again: string[], budget: number): string[] => (again.includes('--max-credits') ? again : [...again, '--max-credits', String(budget)]);
 
 export function contactLines(contacts: Contact[]): string {
   if (contacts.length === 0) {
@@ -120,7 +170,7 @@ export function contactLines(contacts: Contact[]): string {
 export function totalsLine(creators: Creator[], contacts: Contact[], shown: string | undefined): string {
   const reported = compact(creators.map((creator) => creator.emails));
   if (reported.length === 0) {
-    return 'No report came back, so the contact list is empty.';
+    return `No report came back, so the contact list is empty.${shown ? ` Contact list in ${shown}.` : ''}`;
   }
   const shared = contacts.filter((contact) => contact.accounts.length > 1).length;
   const noEmail = reported.filter((emails) => emails.length === 0).length;

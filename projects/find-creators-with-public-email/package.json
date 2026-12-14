@@ -8,9 +8,11 @@
     "node": ">=22"
   },
   "scripts": {
-    "dev": "npm run find-example",
+    "help": "tsx src/cli.ts --help",
+    "dev": "tsx src/cli.ts find-example",
     "find-example": "tsx src/cli.ts find-example",
     "locations": "tsx src/cli.ts locations",
+    "estimate": "tsx src/cli.ts estimate",
     "find": "tsx src/cli.ts find",
     "typecheck": "tsgo --noEmit",
     "test": "node --import tsx --test test/*.test.ts",

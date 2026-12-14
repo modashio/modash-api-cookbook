@@ -73,4 +73,3 @@ describe('the kept reports', () => {
     assert.doesNotThrow(() => reportCache(join(dir, 'new', 'reports'), () => {}).ready());
   });
 });
-

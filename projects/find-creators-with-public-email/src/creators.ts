@@ -18,8 +18,12 @@ const creatorSchema = z.object({
   notAnEmail: z.number(),
   /** Contacts in the report the tool could not read, such as one with no type. */
   unreadableContacts: z.number(),
-  /** Why the report could not be bought, or null. A rerun asks again. */
+  /** Why the report could not be bought, or null. */
   reportError: z.string().nullable(),
+  /** The API refused the report because of the account. Later runs skip the creator. */
+  reportRefused: z.literal(true).optional(),
+  /** The API refused the report for a reason that is not about the account. A rerun asks again and gets the same answer until the cause is fixed. */
+  reportFix: z.literal(true).optional(),
 });
 /** One line of the results file: one account on one platform. */
 export type Creator = z.infer<typeof creatorSchema>;

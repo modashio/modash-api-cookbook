@@ -47,12 +47,12 @@ const contactSchema = z.object({ type: z.string().transform((type) => type.toLow
  * contacts and nothing else. A kept copy reads back to itself, with its count.
  */
 const contactsShape = {
-  contacts: z.array(z.unknown()).nullish(),
+  contacts: z.array(z.unknown()).optional(),
   /** Not in the API's answer: the count a kept copy carries. */
   unreadableContacts: z.number().int().nonnegative().optional(),
 };
 
-function emailContacts({ contacts, unreadableContacts = 0 }: { contacts?: unknown[] | null; unreadableContacts?: number }) {
+function emailContacts({ contacts, unreadableContacts = 0 }: { contacts?: unknown[]; unreadableContacts?: number }) {
   const emails: { type: 'email'; value: string }[] = [];
   let unreadable = unreadableContacts;
   for (const entry of contacts ?? []) {
@@ -69,10 +69,11 @@ function emailContacts({ contacts, unreadableContacts = 0 }: { contacts?: unknow
 export const reportProfileSchema = z.object(contactsShape).transform(emailContacts);
 export type ReportProfile = z.infer<typeof reportProfileSchema>;
 
-// The API reference marks `profile.userId` as required. An answer without it is not a report, and reading it as one
-// would store "no email" for a creator and never ask again.
-export const reportResponseSchema = z.object({
-  profile: z.object({ userId: id, ...contactsShape }).transform(emailContacts),
+export const reportResponseSchema = (userId: string) => z.object({
+  profile: z.object({
+    userId: id.refine((value) => value === userId, 'The report is for a different creator'),
+    ...contactsShape,
+  }).transform(emailContacts),
 });
 
 /** `GET /user/info`. Any answer means the API took the token. Only the credit balance is read, and it may be absent. */

@@ -100,7 +100,7 @@ export const MIN_LAST_POSTED = 30;
 
 export function lastPostedFrom(text: string): number {
   const days = /^\d+$/.test(text.trim()) ? Number(text.trim()) : Number.NaN;
-  if (!(days >= MIN_LAST_POSTED)) {
+  if (!Number.isSafeInteger(days) || days < MIN_LAST_POSTED) {
     throw new Error(`--last-posted takes a whole number of days, ${MIN_LAST_POSTED} or more, got "${text}"`);
   }
   return days;

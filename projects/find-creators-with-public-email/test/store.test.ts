@@ -74,4 +74,3 @@ describe('the results file', () => {
     assert.equal(existsSync(path), false);
   });
 });
-
