@@ -9,6 +9,7 @@ import {
   type FindInput,
   type Input,
   type LocationsInput,
+  MOCK_REFUSED,
   parseInput,
   problemsMessage,
   readArgs,
@@ -18,14 +19,14 @@ import {
   UsageError,
 } from './args.js';
 import { describeBrief, type ResolvedBrief } from './audience.js';
-import { clearCount, countFileFor, countLockOf, marketKey, readCount, type StoredCount, writeCount } from './count-file.js';
+import { checkCountWritable, clearCount, countFileFor, countLockOf, countTmpOf, marketKey, readCount, type StoredCount, writeCount } from './count-file.js';
 import { countCoverage, describeMarket, type Market } from './coverage.js';
 import { isKnown, type KnownError } from './error-kind.js';
 import { reason } from './error-message.js';
 import { exitOf, type RunEnd } from './exit.js';
 import { untilInterrupted } from './interrupt.js';
 import { resolveLocations } from './locations.js';
-import { type Held, takeLock } from './lock.js';
+import { type Held, type Lock, takeLock } from './lock.js';
 import { liveTransport, ModashClient, type ModashRequest } from './modash/client.js';
 import { mockTransport } from './modash/mock.js';
 import { LOCATIONS_LIMIT, MAX_SEARCH_PAGES, modashReads, type ModashReads, REPORT_COST, SEARCH_PAGE_HOLD } from './modash/reads.js';
@@ -112,30 +113,77 @@ export async function run({ argv, env = process.env, cwd = process.cwd(), print 
   if (args.command !== 'find-example') {
     return startCommand(args, env, false, cwd, print);
   }
-  print('find-example: mock mode. The creators are invented, no token is read and nothing is sent.');
-  // The example starts from an empty folder each time, so it prints the same lines on every run.
-  rmSync(join(cwd, EXAMPLE_FOLDER), { recursive: true, force: true });
-  for (const typedFor of EXAMPLE_RUNS) {
-    const [command = '', ...typed] = typedFor(cwd);
-    print(`$ npm run ${command} -- ${typed.map((arg) => (arg.includes(' ') ? `"${arg}"` : arg)).join(' ')}`);
-    const exampleArgs = readArgs([command, ...typed]);
-    // The example runs on fixed settings: nothing in the environment or in .env changes what it prints.
-    const exitCode = exampleArgs === 'help' ? 0 : await startCommand(exampleArgs, {}, true, cwd, print);
-    if (exitCode !== 0) {
-      return exitCode;
+  // One lock for the whole example: another find-example, or a reports run on its results, must not see the folder
+  // reset under it. The commands the example runs hold this lock through it, so they take no lock of their own.
+  const lock = exampleLock(cwd);
+  try {
+    print('find-example: mock mode. The creators are invented, no token is read and nothing is sent.');
+    resetExample(cwd);
+    for (const typedFor of EXAMPLE_RUNS) {
+      const [command = '', ...typed] = typedFor(cwd);
+      print(`$ npm run ${command} -- ${typed.map((arg) => (arg.includes(' ') ? `"${arg}"` : arg)).join(' ')}`);
+      const exampleArgs = readArgs([command, ...typed]);
+      // The example runs on fixed settings: nothing in the environment or in .env changes what it prints.
+      const exitCode = exampleArgs === 'help' ? 0 : await startCommand(exampleArgs, {}, true, cwd, print);
+      if (exitCode !== 0) {
+        return exitCode;
+      }
     }
+    return 0;
+  } finally {
+    lock.release();
   }
-  return 0;
+}
+
+/** The files find-example writes: results and search files, count files, and the reports it buys. */
+const EXAMPLE_FILE = /^(results-.+|count-.+\.json(\.tmp)?)$/;
+const EXAMPLE_REPORT = /^[a-z]+_[0-9a-f]{32}\.json(\.tmp)?$/;
+
+/**
+ * The example starts from the files it wrote removed, so it prints the same lines on every run. Any other file in
+ * its folder is left alone.
+ */
+function resetExample(cwd: string): void {
+  const folder = join(cwd, EXAMPLE_FOLDER);
+  const remove = (inFolder: string, pattern: RegExp) => {
+    for (const name of existsSync(inFolder) ? readdirSync(inFolder) : []) {
+      if (pattern.test(name)) {
+        rmSync(join(inFolder, name), { recursive: true, force: true });
+      }
+    }
+  };
+  remove(folder, EXAMPLE_FILE);
+  remove(join(folder, 'reports'), EXAMPLE_REPORT);
+}
+
+function exampleLock(cwd: string): Lock {
+  const path = join(cwd, EXAMPLE_FOLDER, 'run.lock');
+  let lock;
+  try {
+    lock = lockOrRefuse(path, relative(cwd, path));
+  } catch (error) {
+    throw error instanceof UsageError ? new UsageError(`${error.message}\n${MOCK_REFUSED}`) : error;
+  }
+  if ('heldBy' in lock) {
+    throw new UsageError(`${heldMessage(lock, cwd)}\n${MOCK_REFUSED}`);
+  }
+  return lock;
 }
 
 /** Checks the arguments and the environment. Without a source of answers or a platform, nothing else can be checked. */
-function startCommand(args: Args, env: NodeJS.ProcessEnv, example: boolean, cwd: string, print: Print): Promise<number> {
-  const { input, problems, showUsage } = parseInput(args, env, example);
+async function startCommand(args: Args, env: NodeJS.ProcessEnv, example: boolean, cwd: string, print: Print): Promise<number> {
+  const { input, problems, showUsage, mock } = parseInput(args, env, example);
+  // A mock run that does not start says once that it cost nothing, whether the arguments or a later check refused it.
+  const footer = mock ? `\n${MOCK_REFUSED}` : '';
   if (input === undefined) {
     const message = problemsMessage(problems);
-    throw new UsageError(showUsage ? `${message}\n\n${USAGE}` : message);
+    throw new UsageError(`${message}${footer}${showUsage ? `\n\n${USAGE}` : ''}`);
   }
-  return runCommand(input, problems, cwd, print);
+  try {
+    return await runCommand(input, problems, cwd, print);
+  } catch (error) {
+    throw error instanceof UsageError ? new UsageError(`${error.message}${footer}`) : error;
+  }
 }
 
 /** The client and the reads for the source of answers: the API with a token, else the invented creators. */
@@ -199,9 +247,6 @@ async function runCommand(input: Input, problems: string[], cwd: string, print: 
     if (isKnown(error)) {
       return stopped(session, error, undefined);
     }
-    if (error instanceof UsageError && source.kind === 'mock') {
-      throw new UsageError(`${error.message}\nMock mode: nothing was sent and nothing was spent. A run with a token spends nothing either: it stops on the same problem, before any paid call.`);
-    }
     throw error;
   }
 }
@@ -257,15 +302,26 @@ async function runCoverage(session: Session, { platform, budget }: CoverageInput
   print(
     `This run makes ${count(searches, 'search', 'searches')} and reads ${searches === 1 ? 'its total' : 'their totals'} (up to ${SEARCH_PAGE_HOLD} credits each): at most ${credits(round2(searches * SEARCH_PAGE_HOLD))}. Its budget is ${credits(budget)}.`,
   );
+  if (saved === undefined) {
+    countWritableOrRefuse(countFile, cwd);
+  }
   await readBalanceBefore(session);
+  let unsaved: number | undefined;
   const save = (withAudienceData: number) => {
     try {
       writeCount(countFile, { market: marketKey(market), withAudienceData, countedAt: new Date().toISOString() });
     } catch (error) {
-      throw new StoreWriteError(countFile, error);
+      unsaved = withAudienceData;
+      throw new StoreWriteError(shown, error);
     }
   };
-  const rerun = () => (existsSync(countFile) ? RERUN_SECOND_SEARCH : RERUN_COUNT);
+  const rerun = () => {
+    if (unsaved !== undefined) {
+      // A rerun would pay for the first search again and fail on the same write, so it is not the next step.
+      return `The first search found ${count(unsaved, 'creator')} with audience data, but the tool could not save that total, so a rerun pays for the first search again. Fix what keeps the tool from writing ${shown} first, then run the same command again.`;
+    }
+    return existsSync(countFile) ? RERUN_SECOND_SEARCH : RERUN_COUNT;
+  };
   let counted;
   try {
     counted = await untilInterrupted(stop, (shouldStop) => countCoverage(reads, market, { saved: saved?.withAudienceData, save, shouldStop }), {
@@ -290,6 +346,18 @@ async function runCoverage(session: Session, { platform, budget }: CoverageInput
   }
   await printBalanceChange(session);
   return code;
+}
+
+/** A count file that cannot be saved stops the run before the first search, which it would otherwise pay for on every rerun. */
+function countWritableOrRefuse(countFile: string, cwd: string): void {
+  try {
+    checkCountWritable(countFile);
+  } catch (error) {
+    const tmp = relative(cwd, countTmpOf(countFile));
+    throw new UsageError(
+      `The run did not start: the tool cannot save the count to ${tmp}: ${reason(error)}. Nothing was spent. A count saves its first total there before its second search, so that a rerun does not pay for the first search again. Make ${dirname(tmp)}/ writable, and remove ${tmp} if it is a folder, then run the same command again.`,
+    );
+  }
 }
 
 /** The first total an earlier count stopped after. A count file the tool cannot read stops the run before anything is sent. */
@@ -360,7 +428,10 @@ async function printBalanceChange({ input, client, balance, print }: Session): P
  * Runs `work` while this run holds the lock file at `path`, so two runs never write the same files or pay for the same
  * call at once.
  */
-async function whileLocked({ cwd, print }: Session, path: string, work: () => Promise<number>): Promise<number> {
+async function whileLocked({ input, cwd, print }: Session, path: string, work: () => Promise<number>): Promise<number> {
+  if (input.example) {
+    return work();
+  }
   const shown = relative(cwd, path);
   const lock = lockOrRefuse(path, shown);
   if ('heldBy' in lock) {
@@ -376,8 +447,11 @@ async function whileLocked({ cwd, print }: Session, path: string, work: () => Pr
   }
 }
 
-function heldMessage({ heldBy, file }: Held, cwd: string): string {
+function heldMessage({ heldBy, file, running }: Held, cwd: string): string {
   const shown = relative(cwd, file);
+  if (!running && heldBy !== undefined) {
+    return `Process ${heldBy.pid}, started ${heldBy.startedAt}, stopped while it was taking over a lock, and left ${shown}. While that file is there, no run starts. It is not running, so delete ${shown} and run the same command again.`;
+  }
   const who = heldBy === undefined ? 'Another run may be using the output files' : `Another run (process ${heldBy.pid}, started ${heldBy.startedAt}) is using the output files`;
   return `${who}: ${shown} is there. Wait for it to end. If no run is going, delete ${shown} and run the same command again.`;
 }

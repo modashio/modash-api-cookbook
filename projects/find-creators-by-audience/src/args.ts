@@ -33,7 +33,8 @@ export const COVERAGE_HOLD = round2(2 * SEARCH_PAGE_HOLD);
 export const USAGE = `Usage:
   npm run estimate -- [options]             free, and sends nothing: the most each paid command can cost, and what the budget covers
   npm run locations -- <platform> <text>    free: lists the locations that match the text, with the title --location takes
-  npm run coverage -- <platform> [options]  counts the creators in a market with audience data and without, with two searches
+  npm run coverage -- <platform> [options]  counts the creators in a market with audience data and without, with two searches.
+                                            A count that stopped after its first search resumes: a rerun makes only the second
   npm run find -- <platform> [options]      searches creators by their audience, and writes them to a results file
   npm run reports -- <results file> <n>     buys a full report for each of the top n creators in a results file that find wrote
   npm run find-example                      no token, no credits: estimate, coverage, find and reports on the invented creators, with each API call and what it costs
@@ -80,6 +81,13 @@ const takesOption: Record<Command, (name: string) => boolean> = {
 };
 
 export class UsageError extends Error {}
+
+/**
+ * The last line of a mock run that did not start. It makes no claim that a run with a token stops on the same
+ * problems: some, such as a results file of real creators, are mock mode's own.
+ */
+export const MOCK_REFUSED =
+  'Mock mode: nothing was sent and nothing was spent. A run with a token checks its input too before its first paid call, so a run it refuses spends nothing either.';
 
 /** Where the answers come from: the API with a token, else the fixtures (mock mode). */
 export type Source = { kind: 'mock'; fixtures: Fixtures; byDefault: boolean } | { kind: 'live'; apiToken: string };
@@ -141,12 +149,20 @@ export type Input = EstimateInput | SendingInput;
 export const problemsMessage = (problems: string[]): string =>
   problems.length === 1 ? (problems[0] ?? '') : `The run did not start:\n${problems.map((p) => `  - ${p}`).join('\n')}`;
 
+/** The checked input, or undefined when nothing more can be checked, and every problem found. `mock` is true for a mock run. */
+export interface Parsed {
+  input: Input | undefined;
+  problems: string[];
+  showUsage: boolean;
+  mock: boolean;
+}
+
 /**
  * Nothing is written and no call is made before the arguments and the environment pass. Their problems are listed
  * together, and the free location lookups add theirs to the same list. `input` is undefined when there is no source of
  * answers, or no platform or results file, so nothing more can be checked.
  */
-export function parseInput(args: Args, env: NodeJS.ProcessEnv, example: boolean): { input: Input | undefined; problems: string[]; showUsage: boolean } {
+export function parseInput(args: Args, env: NodeJS.ProcessEnv, example: boolean): Parsed {
   const problems: string[] = [...args.problems];
   const { command, given } = args;
   problems.push(...uniq(given).filter((name) => !takesOption[command](name)).map((name) => refusedOption(command, name)));
@@ -155,9 +171,10 @@ export function parseInput(args: Args, env: NodeJS.ProcessEnv, example: boolean)
     throw new UsageError('find-example runs its own commands.');
   }
   if (command === 'estimate') {
-    return checkEstimate(args, budgetOf(args, env, option, problems), option, problems);
+    return { ...checkEstimate(args, budgetOf(args, env, option, problems), option, problems), mock: false };
   }
   const source = sourceFor(args, env, example, problems);
+  const mock = source?.kind === 'mock';
   if (command === 'reports') {
     const budget = budgetOf(args, env, option, problems);
     const { resultsFile, count, showUsage } = readReportsPositionals(args.values, problems);
@@ -165,22 +182,22 @@ export function parseInput(args: Args, env: NodeJS.ProcessEnv, example: boolean)
       problems.push(`reports buys reports of ${REPORT_COST} credit each, so --max-credits must be ${REPORT_COST} or more, got ${budget}.`);
     }
     const input = source === undefined || resultsFile === undefined ? undefined : { command, source, example, resultsFile, count, budget };
-    return { input, problems, showUsage };
+    return { input, problems, showUsage, mock };
   }
   const { platform, text, showUsage } = readPositionals(command, args.values, problems);
   if (command === 'locations') {
     const input = source === undefined || platform === undefined ? undefined : { command, source, example, platform, text };
-    return { input, problems, showUsage };
+    return { input, problems, showUsage, mock };
   }
   const budget = budgetOf(args, env, option, problems);
   if (command === 'coverage') {
     const market = checkCoverage(args, budget, option, problems);
     const input = source === undefined || platform === undefined ? undefined : { command, source, example, platform, market, budget };
-    return { input, problems, showUsage };
+    return { input, problems, showUsage, mock };
   }
   const { filters, sortBy, pages } = checkFind(args, platform, option, problems);
   const input = source === undefined || platform === undefined ? undefined : { command, source, example, brief: { ...filters, platform, sortBy }, pages, budget };
-  return { input, problems, showUsage };
+  return { input, problems, showUsage, mock };
 }
 
 /** Says what is wrong with an option the command does not read. --reports on find gets the command that does it. */
@@ -286,7 +303,7 @@ export function readArgs(argv: string[]): Args | 'help' {
     throw new UsageError(`${problem} Use ${COMMANDS.join(', ')}.\n\n${USAGE}`);
   }
   if (command === 'find-example' && (rest.length > 0 || optionTokens.length > 0)) {
-    throw new UsageError(`find-example takes no arguments and no options: it runs one fixed count and one fixed search. Use coverage and find for your own.\n\n${USAGE}`);
+    throw new UsageError(`find-example takes no arguments and no options: it runs one fixed count and one fixed search. Use coverage and find for your own.\n${MOCK_REFUSED}\n\n${USAGE}`);
   }
   problems.push(...repeatedOptions(given).map((name) => `--${name} is given more than once. It takes one value.`));
   return { command, values: rest, options, given, problems };

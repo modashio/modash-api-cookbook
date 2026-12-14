@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { takeLock, takeoverFileOf } from '../src/lock.js';
+import { type Held, type Lock, type LockStep, takeLock, takeoverFileOf } from '../src/lock.js';
 
 const PROJECT = fileURLToPath(new URL('..', import.meta.url));
 const LOCK_MODULE = fileURLToPath(new URL('../src/lock.ts', import.meta.url));
@@ -87,8 +87,23 @@ describe('the lock file', () => {
     writeFileSync(path, stale);
     writeFileSync(takeoverFileOf(path), holderText(process.pid));
     const held = takeLock(path, new Date());
-    assert.deepEqual(held, { heldBy: { pid: process.pid, startedAt: '2026-01-10T09:00:00.000Z' }, file: takeoverFileOf(path) });
+    assert.deepEqual(held, { heldBy: { pid: process.pid, startedAt: '2026-01-10T09:00:00.000Z' }, file: takeoverFileOf(path), running: true });
     assert.equal(readFileSync(path, 'utf8'), stale);
+  });
+
+  it('refuses a takeover file left by a run that stopped, also when the lock is gone, and creates no lock', () => {
+    const ended = endedPid();
+    writeFileSync(takeoverFileOf(path), holderText(ended));
+    assert.deepEqual(takeLock(path, new Date()), { heldBy: { pid: ended, startedAt: '2026-01-10T09:00:00.000Z' }, file: takeoverFileOf(path), running: false });
+    assert.ok(!existsSync(path));
+    writeFileSync(path, holderText(endedPid()));
+    assert.equal((takeLock(path, new Date()) as Held).file, takeoverFileOf(path));
+  });
+
+  it('refuses a takeover file that is empty, as a run may have just created it', () => {
+    writeFileSync(takeoverFileOf(path), '');
+    assert.deepEqual(takeLock(path, new Date()), { heldBy: undefined, file: takeoverFileOf(path), running: true });
+    assert.ok(!existsSync(path));
   });
 
   it('lets exactly one of many runs take over the same stale lock at once, and no run removes the lock another took', { timeout: 120_000 }, async () => {
@@ -100,5 +115,83 @@ describe('the lock file', () => {
       assert.deepEqual(outcomes.filter((outcome) => outcome !== 'won' && outcome !== 'held'), [], `round ${round}: ${outcomes.join(', ')}`);
       assert.ok(!existsSync(path) && !existsSync(takeoverFileOf(path)));
     }
+  });
+});
+
+/**
+ * Two runs in every order: the slow run finds the stale lock, and at `step` it waits while `meanwhile` acts as the
+ * other runs. Each run is a call of takeLock, with its own start time, so their lock texts differ.
+ */
+describe('a run that is slow to take over a stale lock', () => {
+  let dir: string;
+  let path: string;
+  const at = (second: number) => new Date(Date.UTC(2026, 0, 10, 9, 0, second));
+  const slowRun = (step: LockStep, meanwhile: () => void): Lock | Held =>
+    takeLock(path, at(1), (reached) => {
+      if (reached === step) {
+        meanwhile();
+      }
+    });
+  const take = (second: number): Lock => {
+    const lock = takeLock(path, at(second));
+    assert.ok(!('heldBy' in lock), `the run at second ${second} was refused`);
+    return lock;
+  };
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'audience-lockorder-'));
+    path = join(dir, 'run.lock');
+    writeFileSync(path, holderText(endedPid()));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('leaves the lock of a run that took it after another took over and released it', () => {
+    let newOwner = '';
+    const slow = slowRun('stale-seen', () => {
+      take(2).release();
+      take(3);
+      newOwner = readFileSync(path, 'utf8');
+    });
+    assert.ok('heldBy' in slow && slow.running && slow.file === path);
+    assert.equal(readFileSync(path, 'utf8'), newOwner);
+    assert.ok(!existsSync(takeoverFileOf(path)));
+  });
+
+  it('leaves a lock that a run has created and not yet written, and takes nothing', () => {
+    const slow = slowRun('stale-seen', () => {
+      take(2).release();
+      writeFileSync(path, '', { flag: 'wx' });
+    });
+    assert.deepEqual(slow, { heldBy: undefined, file: path, running: true });
+    assert.equal(readFileSync(path, 'utf8'), '');
+  });
+
+  it('takes a lock that is gone without removing anything, and the next run is refused', () => {
+    const slow = slowRun('stale-seen', () => take(2).release());
+    assert.ok(!('heldBy' in slow) && slow.tookOverFrom === undefined);
+    const next = takeLock(path, at(3));
+    assert.ok('heldBy' in next && next.heldBy?.startedAt === at(1).toISOString());
+    slow.release();
+    assert.ok(!existsSync(path));
+  });
+
+  it('keeps a run that starts while the takeover is going from taking the lock', () => {
+    let during: Lock | Held | undefined;
+    const slow = slowRun('guard-taken', () => {
+      during = takeLock(path, at(2));
+    });
+    assert.ok(during !== undefined && 'heldBy' in during && during.file === takeoverFileOf(path));
+    assert.ok(!('heldBy' in slow) && slow.tookOverFrom !== undefined);
+    assert.equal(JSON.parse(readFileSync(path, 'utf8')).startedAt, at(1).toISOString());
+  });
+
+  it('refuses the stale lock a second slow run found once the first took it over', () => {
+    let second: Lock | Held | undefined;
+    const first = slowRun('stale-seen', () => {
+      second = takeLock(path, at(2));
+    });
+    assert.ok(second !== undefined && !('heldBy' in second));
+    assert.ok('heldBy' in first && first.running);
+    assert.equal(JSON.parse(readFileSync(path, 'utf8')).startedAt, at(2).toISOString());
   });
 });

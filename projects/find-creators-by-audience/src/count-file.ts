@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
 import * as z from 'zod';
 
@@ -33,10 +33,23 @@ export function countFileFor(folder: string, market: Market): string {
 /** The lock that keeps two counts of the same market apart. */
 export const countLockOf = (countFile: string): string => countFile.replace(/\.json$/, '.lock');
 
+/** The file `writeCount` writes first and then renames, so a crash never leaves half a count file. */
+export const countTmpOf = (path: string): string => `${path}.tmp`;
+
 /** Writes the count in one step, so a crash leaves the old file or the new one, never half of one. */
 export function writeCount(path: string, count: StoredCount): void {
-  writeFileSync(`${path}.tmp`, `${JSON.stringify(count, null, 2)}\n`);
-  renameSync(`${path}.tmp`, path);
+  writeFileSync(countTmpOf(path), `${JSON.stringify(count, null, 2)}\n`);
+  renameSync(countTmpOf(path), path);
+}
+
+/**
+ * Writes and removes the file `writeCount` starts with, so a folder or a file in the way is found before the first
+ * search is paid for, not after. Throws the error the write gave.
+ */
+export function checkCountWritable(path: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(countTmpOf(path), '');
+  rmSync(countTmpOf(path));
 }
 
 /** The first total an earlier count of `market` stored, or undefined. Throws an Error that says what is wrong with the file. */

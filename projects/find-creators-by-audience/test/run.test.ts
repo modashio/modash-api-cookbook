@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 
-import { UsageError } from '../src/args.js';
+import { MOCK_REFUSED, UsageError } from '../src/args.js';
 import { untilInterrupted } from '../src/interrupt.js';
 import { run } from '../src/run.js';
 
@@ -44,6 +44,8 @@ async function withApi(answer: (sent: Sent) => { status: number; body: unknown }
   }
   return requests;
 }
+
+const escape = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** How many times the last `withApi` read the balance. */
 let accountReads = 0;
@@ -246,12 +248,48 @@ describe('command line', () => {
   it('ends a mock run that stops early by saying it was mock mode', async () => {
     await assert.rejects(
       go('find', 'instagram', '--location', 'Atlantis=20'),
-      problems(/no location titled "Atlantis"/, /\nMock mode: nothing was sent and nothing was spent\. A run with a token spends nothing either: it stops on the same problem, before any paid call\.$/),
+      problems(/no location titled "Atlantis"/, new RegExp(`\\n${escape(MOCK_REFUSED)}$`)),
     );
     assert.equal(await findThenReports((...argv) => go(...argv, '--max-credits', '1.5'), 2, 'instagram', '--gender', 'female=60'), 1);
     assert.match(lines.at(-1) ?? '', /^Mock mode: the answers came from the invented creators, and nothing was spent\. A run with a token costs 1 credit for this\./);
     lines = [];
     assert.equal(await go('coverage', 'instagram', '--followers', '10000+', '--max-credits', '0.3'), 0);
+  });
+
+  it('ends every mock run that does not start with one line that says it cost nothing, also when the arguments are refused', async () => {
+    const refused = [
+      ['find', 'nonsense', '--gender', 'female=60', '--mock'],
+      ['find', '--mock'],
+      ['find', 'instagram'],
+      ['coverage', 'Myspace', '--mock'],
+      ['reports', '--mock'],
+      ['find-example', 'tiktok'],
+      ['find-example', '--reports', '3'],
+    ];
+    for (const argv of refused) {
+      await assert.rejects(go(...argv), (error: unknown) => {
+        assert.ok(error instanceof UsageError, argv.join(' '));
+        assert.equal(error.message.split(MOCK_REFUSED).length, 2, `${argv.join(' ')}: ${error.message}`);
+        assert.doesNotMatch(error.message, /same problem/);
+        return true;
+      });
+    }
+    // No mock line on a run with a token, or on estimate, which sends nothing in any mode.
+    for (const argv of [['find', 'nonsense', '--gender', 'female=60'], ['estimate', '--pages', '0']]) {
+      await assert.rejects(run({ argv, env: { MODASH_API_TOKEN: 'test-token' }, cwd: dir, print }), (error: unknown) => error instanceof UsageError && !error.message.includes('Mock mode'));
+    }
+  });
+
+  it('refuses the results of a run with a token in mock mode without saying a run with a token would refuse them', async () => {
+    await withApi(exampleApi, async () => {
+      assert.equal(await live('find', 'instagram', '--gender', 'female=60'), 0);
+    });
+    await assert.rejects(go('reports', resultsPath(), '1', '--mock'), (error: unknown) => {
+      assert.ok(error instanceof UsageError);
+      assert.match(error.message, /holds real creators, and this is mock mode/);
+      assert.ok(error.message.endsWith(`\n${MOCK_REFUSED}`));
+      return true;
+    });
   });
 
   it('says so when it stops reading pages because every result on a page was a repeat', async () => {
@@ -984,11 +1022,71 @@ describe('one find at a time', () => {
     holdLock('mock/run.lock.takeover', ended);
     await assert.rejects(go('find', 'instagram', '--gender', 'female=60'), (error: unknown) => {
       assert.ok(error instanceof UsageError);
-      assert.match(error.message, /output\/mock\/run\.lock\.takeover is there\..*If no run is going, delete output\/mock\/run\.lock\.takeover and run the same command again\./);
+      assert.match(error.message, new RegExp(`^Process ${ended}, started 2026-01-10T09:00:00\\.000Z, stopped while it was taking over a lock, and left output/mock/run\\.lock\\.takeover\\.`));
+      assert.match(error.message, /It is not running, so delete output\/mock\/run\.lock\.takeover and run the same command again\./);
       return true;
     });
     assert.ok(existsSync(lockIn('mock/run.lock')));
     assert.deepEqual(jsonlFiles(), []);
+  });
+});
+
+describe('find-example and other runs in its folder', () => {
+  let dir: string;
+  let lines: string[];
+  const print = (line: string) => lines.push(line);
+  const go = (...argv: string[]) => run({ argv, env: {}, cwd: dir, print });
+  const example = (...name: string[]) => join(dir, 'output', 'example', ...name);
+  const sample = () => readFileSync(new URL('../sample-output/find-example.txt', import.meta.url), 'utf8');
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'audience-example-'));
+    lines = [];
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('refuses to start while another run holds its folder, and deletes nothing', async () => {
+    assert.equal(await go('find-example'), 0);
+    writeFileSync(example('run.lock'), JSON.stringify({ pid: process.pid, startedAt: '2026-01-10T09:00:00.000Z' }));
+    const before = readdirSync(example(), { recursive: true, encoding: 'utf8' }).sort();
+    lines = [];
+    await assert.rejects(go('find-example'), (error: unknown) => {
+      assert.ok(error instanceof UsageError);
+      assert.match(error.message, /^Another run \(process \d+, started 2026-01-10T09:00:00\.000Z\) is using the output files: output\/example\/run\.lock is there\./);
+      assert.ok(error.message.endsWith(`\n${MOCK_REFUSED}`));
+      return true;
+    });
+    assert.deepEqual(lines, []);
+    assert.deepEqual(readdirSync(example(), { recursive: true, encoding: 'utf8' }).sort(), before);
+  });
+
+  it('does not reset its folder under a reports run on its results, or a second find-example', async () => {
+    assert.equal(await go('find-example'), 0);
+    const [results = ''] = readdirSync(example()).filter((name) => name.endsWith('.jsonl'));
+    const kept = readFileSync(example(results), 'utf8');
+    const [reportsRun, exampleRun] = await Promise.allSettled([go('reports', join('output', 'example', results), '2', '--mock'), go('find-example')]);
+    assert.deepEqual(reportsRun, { status: 'fulfilled', value: 0 });
+    assert.ok(exampleRun?.status === 'rejected' && exampleRun.reason instanceof UsageError && /output\/example\/run\.lock is there/.test(exampleRun.reason.message));
+    assert.equal(readFileSync(example(results), 'utf8'), kept);
+    const [first, second] = await Promise.allSettled([go('find-example'), go('find-example')]);
+    assert.deepEqual(first, { status: 'fulfilled', value: 0 });
+    assert.ok(second?.status === 'rejected' && second.reason instanceof UsageError && /output\/example\/run\.lock is there/.test(second.reason.message));
+    assert.ok(!existsSync(example('run.lock')));
+  });
+
+  it('removes only the files it writes, keeps any other file in its folder, and prints the sample output', async () => {
+    mkdirSync(example('reports'), { recursive: true });
+    writeFileSync(example('notes.txt'), 'kept');
+    writeFileSync(example('reports', 'notes.txt'), 'kept');
+    writeFileSync(example('results-instagram-00000000.jsonl'), 'an earlier example\n');
+    assert.equal(await go('find-example'), 0);
+    assert.equal(`${lines.join('\n')}\n`, sample());
+    assert.equal(readFileSync(example('notes.txt'), 'utf8'), 'kept');
+    assert.equal(readFileSync(example('reports', 'notes.txt'), 'utf8'), 'kept');
+    assert.ok(!existsSync(example('results-instagram-00000000.jsonl')));
+    lines = [];
+    assert.equal(await go('find-example'), 0);
+    assert.equal(`${lines.join('\n')}\n`, sample());
   });
 });
 
@@ -1185,6 +1283,70 @@ describe('a count that stops halfway', () => {
       });
     });
     assert.deepEqual(requests, []);
+  });
+
+  it('stops before the first search when the count cannot be saved, and says what to fix', async () => {
+    const market = ['coverage', 'tiktok', '--followers', '10000+'];
+    // The count file's name comes from the market, so a first count that stops on Ctrl-C names it.
+    await withApi(
+      () => {
+        process.emit('SIGINT');
+        return totals(900)();
+      },
+      async () => {
+        assert.equal(await live(...market), 130);
+      },
+    );
+    const [name = ''] = countFiles('output');
+    rmSync(join(dir, 'output', name));
+    mkdirSync(join(dir, 'output', `${name}.tmp`));
+    for (const attempt of [1, 2]) {
+      const requests = await withApi(totals(1000, 1000), async () => {
+        await assert.rejects(live(...market), (error: unknown) => {
+          assert.ok(error instanceof UsageError, `attempt ${attempt}`);
+          assert.match(error.message, new RegExp(`^The run did not start: the tool cannot save the count to output/${escape(name)}\\.tmp: .*Nothing was spent\\.`));
+          assert.match(error.message, new RegExp(`remove output/${escape(name)}\\.tmp if it is a folder, then run the same command again\\.$`));
+          return true;
+        });
+      });
+      assert.deepEqual(requests, []);
+    }
+    // Mock counts keep their files in output/mock/, under the same name.
+    mkdirSync(join(dir, 'output', 'mock', `${name}.tmp`), { recursive: true });
+    await assert.rejects(go(...market), (error: unknown) => error instanceof UsageError && error.message.endsWith(`\n${MOCK_REFUSED}`));
+  });
+
+  it('when the first total cannot be saved after its search, prints it and says to fix the folder before a rerun', async () => {
+    let tmp = '';
+    await withApi(
+      () => {
+        process.emit('SIGINT');
+        return totals(900)();
+      },
+      async () => {
+        assert.equal(await live('coverage', 'tiktok', '--followers', '10000+'), 130);
+      },
+    );
+    const [name = ''] = countFiles('output');
+    rmSync(join(dir, 'output', name));
+    tmp = join(dir, 'output', `${name}.tmp`);
+    const requests = await withApi(
+      () => {
+        // The folder fills up after the check: the first search is answered, and its total cannot be saved.
+        mkdirSync(tmp);
+        return totals(700)();
+      },
+      async () => {
+        assert.equal(await live('coverage', 'tiktok', '--followers', '10000+'), 1);
+      },
+    );
+    assert.deepEqual(requests.map(hasAudienceData), [true]);
+    assert.match(out(), new RegExp(`Stopped: could not write to output/${escape(name)}: `));
+    assert.match(
+      out(),
+      new RegExp(`The first search found 700 creators with audience data, but the tool could not save that total, so a rerun pays for the first search again\\. Fix what keeps the tool from writing output/${escape(name)} first, then run the same command again\\.`),
+    );
+    assert.doesNotMatch(out(), /Run the same command again to count the market/);
   });
 
   it('lets one of two counts of the same market go, and a count of another market beside them', async () => {

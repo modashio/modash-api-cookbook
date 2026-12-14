@@ -19,26 +19,44 @@ export interface Lock {
 
 /** The lock was not taken. `file` is the file that keeps this run out: the lock, or the takeover file beside it. */
 export interface Held {
+  /** The run the file names, or undefined when the file is empty or the tool cannot read it. */
   heldBy: Holder | undefined;
   file: string;
+  /** False when the file names a run that is no longer running: only a person can tell that it is safe to delete. */
+  running: boolean;
 }
+
+/** The points where a test can let another run act, to check every order of two runs. */
+export type LockStep = 'stale-seen' | 'guard-taken';
 
 /**
  * Takes the lock file at `path` for this process, so two runs never write the same files or buy the same report at
- * once. When another live run holds it, returns that run, or undefined when the file does not say which run it is. A
- * lock whose run is no longer alive is taken over.
+ * once. A lock whose run is no longer alive is taken over. Every other lock is respected: one held by a live run, one
+ * whose run the file does not name, and a takeover file beside it.
  */
-export function takeLock(path: string, startedAt: Date): Lock | Held {
+export function takeLock(path: string, startedAt: Date, pause: (step: LockStep) => void = () => {}): Lock | Held {
   mkdirSync(dirname(path), { recursive: true });
   const mine = `${JSON.stringify({ pid: process.pid, startedAt: startedAt.toISOString() })}\n`;
-  if (create(path, mine)) {
-    return lockOn(path, mine, undefined);
+  const guard = takeoverFileOf(path);
+  // A lock released between the create and the read is free again, so the create is tried once more.
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const guarded = heldIn(guard);
+    if (guarded !== undefined) {
+      return guarded;
+    }
+    if (create(path, mine)) {
+      return lockOn(path, mine, undefined);
+    }
+    const holder = heldIn(path);
+    if (holder?.running === true) {
+      return holder;
+    }
+    if (holder !== undefined) {
+      pause('stale-seen');
+      return takeOver(path, guard, mine, pause);
+    }
   }
-  const holder = holderIn(readOrEmpty(path));
-  if (holder === undefined || isAlive(holder.pid)) {
-    return { heldBy: holder, file: path };
-  }
-  return takeOver(path, mine);
+  return { heldBy: undefined, file: path, running: true };
 }
 
 /** The file a run creates before it removes a stale lock. Only the run that creates it may remove the lock. */
@@ -48,25 +66,42 @@ export const takeoverFileOf = (path: string): string => `${path}.takeover`;
  * Removes a lock whose run is no longer alive, and takes the lock. Two runs can find the same stale lock at once, and
  * a check of the file followed by its removal would let the slower run remove the lock the faster one just took. So
  * the takeover file decides first: one run creates it, the other is refused as if the lock were held. While it is
- * there, no other run removes the lock, so the lock read here is the one removed. A takeover file left by a run that
- * ended halfway keeps every run out until it is deleted, and the refusal names it.
+ * there, no other run removes the lock, so the lock read here is the one removed. Under it, the lock is read again:
+ * only a lock that names a run that is no longer alive is removed. A lock that is gone is created without removing
+ * anything, and an empty one, which a run may have just created, or one the tool cannot read, is left alone.
  */
-function takeOver(path: string, mine: string): Lock | Held {
-  const guard = takeoverFileOf(path);
+function takeOver(path: string, guard: string, mine: string, pause: (step: LockStep) => void): Lock | Held {
   if (!create(guard, mine)) {
-    return { heldBy: holderIn(readOrEmpty(guard)), file: guard };
+    return heldIn(guard) ?? { heldBy: undefined, file: guard, running: true };
   }
   try {
-    const text = readOrEmpty(path);
-    const holder = holderIn(text);
-    if (text !== '' && (holder === undefined || isAlive(holder.pid))) {
-      return { heldBy: holder, file: path };
+    pause('guard-taken');
+    const holder = heldIn(path);
+    if (holder?.running === true) {
+      return holder;
     }
-    rmSync(path, { force: true });
-    return create(path, mine) ? lockOn(path, mine, holder) : { heldBy: holderIn(readOrEmpty(path)), file: path };
+    if (holder !== undefined) {
+      rmSync(path, { force: true });
+    }
+    return create(path, mine) ? lockOn(path, mine, holder?.heldBy) : (heldIn(path) ?? { heldBy: undefined, file: path, running: true });
   } finally {
     rmSync(guard, { force: true });
   }
+}
+
+/** The run that `file` names, or undefined when there is no file. An empty file or one the tool cannot read counts as running. */
+function heldIn(file: string): Held | undefined {
+  let text;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch (error) {
+    if (systemCode(error) === 'ENOENT') {
+      return undefined;
+    }
+    return { heldBy: undefined, file, running: true };
+  }
+  const heldBy = holderIn(text);
+  return { heldBy, file, running: heldBy === undefined || isAlive(heldBy.pid) };
 }
 
 function create(path: string, text: string): boolean {
