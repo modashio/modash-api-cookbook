@@ -5,7 +5,6 @@ import { compact, sortBy } from 'lodash-es';
 
 import {
   type Args,
-  COVERAGE_HOLD,
   type CoverageInput,
   type FindInput,
   type Input,
@@ -19,13 +18,14 @@ import {
   UsageError,
 } from './args.js';
 import { describeBrief, type ResolvedBrief } from './audience.js';
+import { clearCount, countFileFor, countLockOf, marketKey, readCount, type StoredCount, writeCount } from './count-file.js';
 import { countCoverage, describeMarket, type Market } from './coverage.js';
 import { isKnown, type KnownError } from './error-kind.js';
 import { reason } from './error-message.js';
 import { exitOf, type RunEnd } from './exit.js';
 import { untilInterrupted } from './interrupt.js';
 import { resolveLocations } from './locations.js';
-import { takeLock } from './lock.js';
+import { type Held, takeLock } from './lock.js';
 import { liveTransport, ModashClient, type ModashRequest } from './modash/client.js';
 import { mockTransport } from './modash/mock.js';
 import { LOCATIONS_LIMIT, MAX_SEARCH_PAGES, modashReads, type ModashReads, REPORT_COST, SEARCH_PAGE_HOLD } from './modash/reads.js';
@@ -39,6 +39,7 @@ import {
   creditsLine,
   estimateLines,
   findPlanLine,
+  liveCostLine,
   pageLines,
   type Print,
   printIfAny,
@@ -84,7 +85,8 @@ const MOCK_END = 'the answers came from the invented creators, and nothing was s
 const NO_TOKEN_NOTE = `MODASH_API_TOKEN is not set, so this is mock mode: ${MOCK_NOTE} To search real creators, set a token from https://marketer.modash.io/developer.`;
 const RERUN_FIND = 'Run the same command again to carry on: it reads on from the next page, and pays for no page twice.';
 const RERUN_REPORTS = 'Run the same command again to carry on: reports already bought are not bought again.';
-const RERUN_COUNT = 'A count writes nothing: run it again.';
+const RERUN_COUNT = 'Run the same command again to count the market.';
+const RERUN_SECOND_SEARCH = 'Run the same command again to carry on: it keeps the first total and makes only the second search.';
 /** How the tool reads and writes a results file: one row per creator. */
 const CREATOR_ROWS = { keyOf: creatorKey, rowIn: creatorIn };
 
@@ -176,35 +178,48 @@ async function runCommand(input: Input, problems: string[], cwd: string, print: 
       case 'coverage': {
         const market = await resolveMarket(input, session.reads, problems);
         throwProblems(problems);
-        return await runCoverage(session, input, market);
+        // Two counts of one market would both pay for the same searches, so each market has its own lock.
+        const countFile = countFileFor(outputRoot(input, cwd), market);
+        return await whileLocked(session, countLockOf(countFile), () => runCoverage(session, input, market, countFile));
       }
       case 'find': {
         const brief = await resolveBrief(input, session.reads, problems);
         throwProblems(problems);
-        const root = join(cwd, OUTPUT, ...(example ? ['example'] : source.kind === 'mock' ? ['mock'] : []));
-        return await whileLocked(session, root, () => runFind(session, input, root, brief));
+        const root = outputRoot(input, cwd);
+        return await whileLocked(session, join(root, 'run.lock'), () => runFind(session, input, root, brief));
       }
       case 'reports': {
         const target = readResultsFile(input, cwd, problems);
         throwProblems(problems);
-        return target === undefined ? 2 : await whileLocked(session, dirname(target.path), () => runReports(session, input, target));
+        return target === undefined ? 2 : await whileLocked(session, join(dirname(target.path), 'run.lock'), () => runReports(session, input, target));
       }
     }
   } catch (error) {
-    // The locations command or a count stopped. Neither writes anything.
+    // The locations command stopped. It writes nothing, and its lookup is free.
     if (isKnown(error)) {
-      print(`Stopped: ${error.message}`);
-      const { code, next } = exitOf({ stoppedBy: error, interrupted: session.stop.signal.aborted }, undefined);
-      const spent = source.kind === 'mock' ? `Mock mode: ${MOCK_END}` : creditsLine(session.client);
-      print(compact([code === 130 ? 'Stopped by Ctrl-C.' : undefined, spent, next]).join(' '));
-      await printBalanceChange(session);
-      return code;
+      return stopped(session, error, undefined);
     }
     if (error instanceof UsageError && source.kind === 'mock') {
-      throw new UsageError(`${error.message}\nMock mode: nothing was sent and nothing was spent.`);
+      throw new UsageError(`${error.message}\nMock mode: nothing was sent and nothing was spent. A run with a token spends nothing either: it stops on the same problem, before any paid call.`);
     }
     throw error;
   }
+}
+
+/** Where a run writes: `output/` with a token, `output/mock/` in mock mode, and `output/example/` for find-example. */
+const outputRoot = ({ source, example }: SendingInput, cwd: string): string => join(cwd, OUTPUT, ...(example ? ['example'] : source.kind === 'mock' ? ['mock'] : []));
+
+/** What the run spent with a token, or in mock mode what the same run costs with one. */
+const spentLine = ({ input, client }: Session): string => (input.source.kind === 'mock' ? `Mock mode: ${MOCK_END} ${liveCostLine(client)}` : creditsLine(client));
+
+/** Prints why a run stopped on an error, what it spent and what to do next, and gives its exit code. */
+async function stopped(session: Session, error: KnownError, rerun: string | undefined): Promise<number> {
+  const { print, stop } = session;
+  print(`Stopped: ${error.message}`);
+  const { code, next } = exitOf({ stoppedBy: error, interrupted: stop.signal.aborted }, rerun);
+  print(compact([code === 130 ? 'Stopped by Ctrl-C.' : undefined, spentLine(session), next]).join(' '));
+  await printBalanceChange(session);
+  return code;
 }
 
 async function runLocations({ reads, print }: Session, { platform, text, source }: LocationsInput): Promise<number> {
@@ -214,37 +229,85 @@ async function runLocations({ reads, print }: Session, { platform, text, source 
   }
   const more = cutOff ? ` Only the first ${number(LOCATIONS_LIMIT)} are listed: type more of the name to narrow it.` : '';
   const dropped = unreadable > 0 ? ` ${count(unreadable, 'entry', 'entries')} had no id or no title and ${unreadable === 1 ? 'is' : 'are'} not listed.` : '';
-  const mock = source.kind === 'mock' ? ' This was mock mode: the list is invented, and so are its ids.' : '';
+  const cost = source.kind === 'mock' ? ' This was mock mode: the list is invented, and so are its ids. A run with a token costs nothing for this: the lookup is free.' : ' The lookup is free.';
   print(
     found.length === 0
-      ? `The ${platform} locations dictionary returned nothing for "${text}".${mock}`
-      : `${count(found.length, 'location')} for "${text}". Give --location a title from this list, in full. The lookup is free.${more}${dropped}${mock}`,
+      ? `The ${platform} locations dictionary returned nothing for "${text}".${cost}`
+      : `${count(found.length, 'location')} for "${text}". Give --location a title from this list, in full.${more}${dropped}${cost}`,
   );
   return 0;
 }
 
-/** Two searches of one market: the creators with audience data, then every creator. Nothing is written to disk. */
-async function runCoverage(session: Session, { source, platform, budget }: CoverageInput, market: Market): Promise<number> {
-  const { client, reads, stop, print } = session;
+/**
+ * Two searches of one market: the creators with audience data, then every creator. The first total is kept in the
+ * count file as soon as it is answered, so a count that stops before the second search pays only for that search on
+ * a rerun. The file is deleted when the count is done, so the next count asks both totals afresh.
+ */
+async function runCoverage(session: Session, { platform, budget }: CoverageInput, market: Market, countFile: string): Promise<number> {
+  const { reads, stop, cwd, print } = session;
+  const shown = relative(cwd, countFile);
   print(`Market: ${describeMarket(market)}.`);
-  print(`This run makes 2 searches and reads their totals (up to ${SEARCH_PAGE_HOLD} credits each): at most ${credits(COVERAGE_HOLD)}. Its budget is ${credits(budget)}.`);
+  const saved = earlierCount(countFile, market, shown);
+  if (saved !== undefined) {
+    print(
+      `An earlier count of this market stopped after its first search, which found ${count(saved.withAudienceData, 'creator')} with audience data at ${saved.countedAt}. This run makes only the second search. To count both afresh, delete ${shown}.`,
+    );
+  }
+  const searches = saved === undefined ? 2 : 1;
+  print(
+    `This run makes ${count(searches, 'search', 'searches')} and reads ${searches === 1 ? 'its total' : 'their totals'} (up to ${SEARCH_PAGE_HOLD} credits each): at most ${credits(round2(searches * SEARCH_PAGE_HOLD))}. Its budget is ${credits(budget)}.`,
+  );
   await readBalanceBefore(session);
-  const spent = () => (source.kind === 'mock' ? `Mock mode: ${MOCK_END}` : creditsLine(client));
-  const stopLine = () => `Stopped by Ctrl-C. ${spent()} ${RERUN_COUNT}`;
-  const { value: coverage, pressed } = await untilInterrupted(stop, (shouldStop) => countCoverage(reads, market, shouldStop), {
-    onFirst: () => print('\nStopping after the call in progress. Press Ctrl-C again to stop now.'),
-    onSecond: () => print(`\n${stopLine()}`),
-  });
-  const { code } = exitOf({ interrupted: pressed }, RERUN_COUNT);
+  const save = (withAudienceData: number) => {
+    try {
+      writeCount(countFile, { market: marketKey(market), withAudienceData, countedAt: new Date().toISOString() });
+    } catch (error) {
+      throw new StoreWriteError(countFile, error);
+    }
+  };
+  const rerun = () => (existsSync(countFile) ? RERUN_SECOND_SEARCH : RERUN_COUNT);
+  let counted;
+  try {
+    counted = await untilInterrupted(stop, (shouldStop) => countCoverage(reads, market, { saved: saved?.withAudienceData, save, shouldStop }), {
+      onFirst: () => print('\nStopping after the call in progress. Press Ctrl-C again to stop now.'),
+      onSecond: () => print(`\nStopped by Ctrl-C. ${spentLine(session)} ${rerun()}`),
+    });
+  } catch (error) {
+    if (!isKnown(error)) {
+      throw error;
+    }
+    return stopped(session, error, rerun());
+  }
+  const { value: coverage, pressed } = counted;
+  const { code } = exitOf({ interrupted: pressed }, undefined);
   if (coverage === undefined) {
-    print(stopLine());
+    print(`Stopped by Ctrl-C. ${spentLine(session)} ${rerun()}`);
   } else {
+    forgetCount(countFile, shown, print);
     print(coverageLines(coverage, platform));
     // When Ctrl-C came during the last call, the count is whole. The exit code still says the run was interrupted.
-    print(code === 130 ? `Stopped by Ctrl-C. ${spent()}` : doneLine(session, undefined));
+    print(code === 130 ? `Stopped by Ctrl-C. ${spentLine(session)}` : doneLine(session, undefined));
   }
   await printBalanceChange(session);
   return code;
+}
+
+/** The first total an earlier count stopped after. A count file the tool cannot read stops the run before anything is sent. */
+function earlierCount(countFile: string, market: Market, shown: string): StoredCount | undefined {
+  try {
+    return readCount(countFile, market);
+  } catch (error) {
+    throw new UsageError(`${reason(error)}. Delete ${shown} to count the market from its first search.`);
+  }
+}
+
+/** A done count deletes its file. One that cannot be deleted would be read as the first total of the next count. */
+function forgetCount(countFile: string, shown: string, print: Print): void {
+  try {
+    clearCount(countFile);
+  } catch (error) {
+    print(`Warning: could not delete ${shown}: ${reason(error)}. Delete it by hand, or the next count of this market keeps its first total.`);
+  }
 }
 
 const RERUN_LOOKUP = 'Run the same command again: the lookup is free.';
@@ -294,17 +357,14 @@ async function printBalanceChange({ input, client, balance, print }: Session): P
 }
 
 /**
- * Runs `work` while this run holds the lock file in `root`, so two runs never write the same results file or buy the
- * same report at once.
+ * Runs `work` while this run holds the lock file at `path`, so two runs never write the same files or pay for the same
+ * call at once.
  */
-async function whileLocked({ cwd, print }: Session, root: string, work: () => Promise<number>): Promise<number> {
-  const path = join(root, 'run.lock');
+async function whileLocked({ cwd, print }: Session, path: string, work: () => Promise<number>): Promise<number> {
   const shown = relative(cwd, path);
   const lock = lockOrRefuse(path, shown);
   if ('heldBy' in lock) {
-    const { heldBy } = lock;
-    const who = heldBy === undefined ? 'Another run may be using the output files' : `Another run (process ${heldBy.pid}, started ${heldBy.startedAt}) is using the output files`;
-    throw new UsageError(`${who}: ${shown} is there. Wait for it to end. If no run is going, delete ${shown} and run the same command again.`);
+    throw new UsageError(heldMessage(lock, cwd));
   }
   if (lock.tookOverFrom !== undefined) {
     print(`Took over ${shown} from process ${lock.tookOverFrom.pid}, started ${lock.tookOverFrom.startedAt}, which is no longer running.`);
@@ -314,6 +374,12 @@ async function whileLocked({ cwd, print }: Session, root: string, work: () => Pr
   } finally {
     lock.release();
   }
+}
+
+function heldMessage({ heldBy, file }: Held, cwd: string): string {
+  const shown = relative(cwd, file);
+  const who = heldBy === undefined ? 'Another run may be using the output files' : `Another run (process ${heldBy.pid}, started ${heldBy.startedAt}) is using the output files`;
+  return `${who}: ${shown} is there. Wait for it to end. If no run is going, delete ${shown} and run the same command again.`;
 }
 
 /** A folder the lock file cannot be written to stops the run before it pays for anything. */
@@ -486,13 +552,13 @@ function doneLine({ input, client }: Session, shown: string | undefined): string
     return `${where}${creditsLine(client)}`;
   }
   const why = input.source.byDefault ? ', because no token is set' : '';
-  return `${where}This was mock mode${why}: ${MOCK_END} A run with a token costs ${credits(round2(client.spent))} for this.`;
+  return `${where}This was mock mode${why}: ${MOCK_END} ${liveCostLine(client)}`;
 }
 
 /** The last line of a run that stopped early: what it spent, what is saved, and what to do next, when anything helps. */
-function ending({ input, client, cwd }: Session, resultsFile: string, stoppedBy: KnownError | undefined, next: string | undefined): string {
-  const shown = relative(cwd, resultsFile);
-  const spent = input.source.kind === 'mock' ? `Mock mode: ${MOCK_END}` : creditsLine(client);
+function ending(session: Session, resultsFile: string, stoppedBy: KnownError | undefined, next: string | undefined): string {
+  const shown = relative(session.cwd, resultsFile);
+  const spent = spentLine(session);
   const saved = existsSync(resultsFile) && !(stoppedBy instanceof StoreWriteError);
   const where = saved ? `Every result answered so far is in ${shown}.` : `Not every answer could be written to ${shown}.`;
   return compact([spent, where, next]).join(' ');

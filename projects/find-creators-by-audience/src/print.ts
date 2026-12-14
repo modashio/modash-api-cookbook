@@ -151,6 +151,17 @@ export function creditsLine(client: ModashClient): string {
 }
 
 /**
+ * What the same run costs with a token, the last words of every mock run. A call with no clear answer is shown apart,
+ * as `creditsLine` shows it on a live run: the tool cannot say whether it was billed.
+ */
+export function liveCostLine({ spent, unconfirmed }: Pick<ModashClient, 'spent' | 'unconfirmed'>): string {
+  const confirmed = round2(spent - unconfirmed);
+  const held = round2(unconfirmed);
+  const more = held > 0 ? `, and up to ${credits(held)} more for calls that got no clear answer` : '';
+  return `A run with a token costs ${credits(confirmed)} for this${more}.`;
+}
+
+/**
  * What the account's balance did during the run, from `billing.credits` in `GET /user/info` read before the first paid
  * call and again at the end. Printed only after a call with no clear answer, to settle what it cost. The tool shows
  * the change and does not guess at other use of the same token.

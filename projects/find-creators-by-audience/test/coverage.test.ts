@@ -70,10 +70,21 @@ describe('market count', () => {
     assert.equal(searches, 1);
   });
 
-  it('stops between the two searches when asked to, and gives no count', async () => {
+  it('stops between the two searches when asked to, and gives no count, with the first total kept', async () => {
     const calls: number[] = [];
+    const saved: number[] = [];
     const client = new ModashClient(mockTransport(loadFixtures()), { spacingMs: 0, budget: 0.3, onCall: (_request, credits) => calls.push(credits) });
-    assert.equal(await countCoverage(modashReads(client), market, () => true), undefined);
+    assert.equal(await countCoverage(modashReads(client), market, { save: (total) => saved.push(total), shouldStop: () => true }), undefined);
     assert.deepEqual(calls, [0.05]);
+    assert.deepEqual(saved, [5]);
+  });
+
+  it('uses a saved first total, and makes only the second search', async () => {
+    const calls: number[] = [];
+    const saved: number[] = [];
+    const client = new ModashClient(mockTransport(loadFixtures()), { spacingMs: 0, budget: 0.15, onCall: (_request, credits) => calls.push(credits) });
+    assert.deepEqual(await countCoverage(modashReads(client), market, { saved: 4, save: (total) => saved.push(total) }), { withAudienceData: 4, all: 7 });
+    assert.deepEqual(calls, [0.07]);
+    assert.deepEqual(saved, []);
   });
 });

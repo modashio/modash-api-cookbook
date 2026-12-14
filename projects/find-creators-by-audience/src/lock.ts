@@ -17,28 +17,56 @@ export interface Lock {
   tookOverFrom: Holder | undefined;
 }
 
+/** The lock was not taken. `file` is the file that keeps this run out: the lock, or the takeover file beside it. */
+export interface Held {
+  heldBy: Holder | undefined;
+  file: string;
+}
+
 /**
  * Takes the lock file at `path` for this process, so two runs never write the same files or buy the same report at
  * once. When another live run holds it, returns that run, or undefined when the file does not say which run it is. A
  * lock whose run is no longer alive is taken over.
  */
-export function takeLock(path: string, startedAt: Date): Lock | { heldBy: Holder | undefined } {
+export function takeLock(path: string, startedAt: Date): Lock | Held {
   mkdirSync(dirname(path), { recursive: true });
   const mine = `${JSON.stringify({ pid: process.pid, startedAt: startedAt.toISOString() })}\n`;
   if (create(path, mine)) {
     return lockOn(path, mine, undefined);
   }
-  const text = readOrEmpty(path);
-  const holder = holderIn(text);
+  const holder = holderIn(readOrEmpty(path));
   if (holder === undefined || isAlive(holder.pid)) {
-    return { heldBy: holder };
+    return { heldBy: holder, file: path };
   }
-  // Another run may take the same stale lock over at the same moment. The file is removed only while it still names
-  // the dead run, and `create` lets one of the two win.
-  if (readOrEmpty(path) === text) {
+  return takeOver(path, mine);
+}
+
+/** The file a run creates before it removes a stale lock. Only the run that creates it may remove the lock. */
+export const takeoverFileOf = (path: string): string => `${path}.takeover`;
+
+/**
+ * Removes a lock whose run is no longer alive, and takes the lock. Two runs can find the same stale lock at once, and
+ * a check of the file followed by its removal would let the slower run remove the lock the faster one just took. So
+ * the takeover file decides first: one run creates it, the other is refused as if the lock were held. While it is
+ * there, no other run removes the lock, so the lock read here is the one removed. A takeover file left by a run that
+ * ended halfway keeps every run out until it is deleted, and the refusal names it.
+ */
+function takeOver(path: string, mine: string): Lock | Held {
+  const guard = takeoverFileOf(path);
+  if (!create(guard, mine)) {
+    return { heldBy: holderIn(readOrEmpty(guard)), file: guard };
+  }
+  try {
+    const text = readOrEmpty(path);
+    const holder = holderIn(text);
+    if (text !== '' && (holder === undefined || isAlive(holder.pid))) {
+      return { heldBy: holder, file: path };
+    }
     rmSync(path, { force: true });
+    return create(path, mine) ? lockOn(path, mine, holder) : { heldBy: holderIn(readOrEmpty(path)), file: path };
+  } finally {
+    rmSync(guard, { force: true });
   }
-  return create(path, mine) ? lockOn(path, mine, holder) : { heldBy: holderIn(readOrEmpty(path)) };
 }
 
 function create(path: string, text: string): boolean {
@@ -56,7 +84,7 @@ function create(path: string, text: string): boolean {
 function lockOn(path: string, mine: string, tookOverFrom: Holder | undefined): Lock {
   const release = () => {
     process.off('exit', release);
-    // Only this run's own lock: another run may have taken over a lock this run held too long to look alive.
+    // Only this run's own lock. While this process is alive, no other run takes the lock over, so it is still this run's.
     if (readOrEmpty(path) === mine) {
       try {
         rmSync(path, { force: true });

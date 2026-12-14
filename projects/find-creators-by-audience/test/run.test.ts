@@ -133,7 +133,8 @@ describe('command line', () => {
     assert.match(out(), /Market: instagram, creators in United States, 10,000 to 500,000 followers\./);
     assert.match(out(), /Creators with audience data: +5\nAll creators: +7\nWithout audience data: +2 {3}\(28\.57% of all creators\)/);
     assert.equal(lines.at(-1), 'This was mock mode, because no token is set: the answers came from the invented creators, and nothing was spent. A run with a token costs 0.12 credits for this.');
-    assert.equal(existsSync(join(dir, 'output')), false);
+    // A done count leaves no count file and no lock behind, so the next count asks both totals afresh.
+    assert.deepEqual(readdirSync(join(dir, 'output', 'mock')), []);
   });
 
   it('coverage sends two searches that differ only in hasAudienceData, and prints the credits', async () => {
@@ -243,9 +244,12 @@ describe('command line', () => {
   });
 
   it('ends a mock run that stops early by saying it was mock mode', async () => {
-    await assert.rejects(go('find', 'instagram', '--location', 'Atlantis=20'), problems(/no location titled "Atlantis"/, /\nMock mode: nothing was sent and nothing was spent\.$/));
+    await assert.rejects(
+      go('find', 'instagram', '--location', 'Atlantis=20'),
+      problems(/no location titled "Atlantis"/, /\nMock mode: nothing was sent and nothing was spent\. A run with a token spends nothing either: it stops on the same problem, before any paid call\.$/),
+    );
     assert.equal(await findThenReports((...argv) => go(...argv, '--max-credits', '1.5'), 2, 'instagram', '--gender', 'female=60'), 1);
-    assert.match(lines.at(-1) ?? '', /^Mock mode: the answers came from the invented creators, and nothing was spent\./);
+    assert.match(lines.at(-1) ?? '', /^Mock mode: the answers came from the invented creators, and nothing was spent\. A run with a token costs 1 credit for this\./);
     lines = [];
     assert.equal(await go('coverage', 'instagram', '--followers', '10000+', '--max-credits', '0.3'), 0);
   });
@@ -440,12 +444,20 @@ describe('command line', () => {
   it('a mock run the budget stops says nothing was spent, and carries on from its results file as a run with a token does', async () => {
     const withBudget = (...argv: string[]) => go(...argv, '--max-credits', '1.5');
     assert.equal(await findThenReports(withBudget, 2, 'instagram', '--gender', 'female=60'), 1);
-    assert.equal(lines.at(-1), `Mock mode: the answers came from the invented creators, and nothing was spent. Every result answered so far is in ${resultsPath()}.`);
+    assert.equal(
+      lines.at(-1),
+      `Mock mode: the answers came from the invented creators, and nothing was spent. A run with a token costs 1 credit for this. Every result answered so far is in ${resultsPath()}.`,
+    );
     assert.doesNotMatch(out(), /Credits this run|Run the same command again/);
     lines = [];
     assert.equal(await go('reports', resultsPath(), '2'), 0);
     assert.deepEqual(lines.filter((line) => line.startsWith('report @')).map((line) => line.split('\n')[0]), ['report @example_dancer (bought by an earlier run, so free now)', 'report @example_runner']);
     assert.match(out(), /Reports: 1 bought, 1 kept from an earlier run\./);
+    // A report kept from the earlier run is free with a token too, so only the one bought is in the cost.
+    assert.match(lines.at(-1) ?? '', /A run with a token costs 1 credit for this\.$/);
+    lines = [];
+    assert.equal(await go('reports', resultsPath(), '2'), 0);
+    assert.match(lines.at(-1) ?? '', /A run with a token costs 0 credits for this\.$/);
   });
 
   it('stops when the API refuses the token, without printing it', async () => {
@@ -612,10 +624,13 @@ describe('command line', () => {
   it('locations lists ids and titles, and says the list is invented in mock mode', async () => {
     assert.equal(await go('locations', 'instagram', 'united'), 0);
     assert.deepEqual(lines.slice(1, 4), ['      1001  United States', '      1002  United Kingdom', '      2001  Example City, United States']);
-    assert.equal(lines.at(-1), '3 locations for "united". Give --location a title from this list, in full. The lookup is free. This was mock mode: the list is invented, and so are its ids.');
+    assert.equal(
+      lines.at(-1),
+      '3 locations for "united". Give --location a title from this list, in full. This was mock mode: the list is invented, and so are its ids. A run with a token costs nothing for this: the lookup is free.',
+    );
     lines = [];
     assert.equal(await go('locations', 'tiktok', 'atlantis'), 0);
-    assert.match(lines.at(-1) ?? '', /^The tiktok locations dictionary returned nothing for "atlantis"\./);
+    assert.match(lines.at(-1) ?? '', /^The tiktok locations dictionary returned nothing for "atlantis"\. This was mock mode.*A run with a token costs nothing for this: the lookup is free\.$/);
   });
 
   it('the first Ctrl-C asks the run to stop after the call in progress, and a second signal from the same press is ignored', async () => {
@@ -663,7 +678,7 @@ describe('command line', () => {
       },
     );
     assert.equal(requests.length, 1);
-    assert.equal(lines.at(-1), 'Stopped by Ctrl-C. Credits this run: 0.01. A count writes nothing: run it again.');
+    assert.equal(lines.at(-1), 'Stopped by Ctrl-C. Credits this run: 0.01. Run the same command again to carry on: it keeps the first total and makes only the second search.');
     assert.equal(process.listenerCount('SIGINT'), 0);
   });
 
@@ -957,10 +972,23 @@ describe('one find at a time', () => {
     assert.ok(!existsSync(lockIn('run.lock')));
   });
 
-  it('takes no lock for coverage and locations, which write nothing', async () => {
+  it('lets coverage, which locks only its own market, and locations, which writes nothing, run beside a find', async () => {
     holdLock('mock/run.lock', process.pid);
     assert.equal(await go('coverage', 'instagram', '--followers', '10000+'), 0);
     assert.equal(await go('locations', 'instagram', 'united'), 0);
+  });
+
+  it('names the takeover file when a run stopped halfway through taking over a stale lock', async () => {
+    const ended = spawnSync(process.execPath, ['-e', '']).pid ?? 0;
+    holdLock('mock/run.lock', ended);
+    holdLock('mock/run.lock.takeover', ended);
+    await assert.rejects(go('find', 'instagram', '--gender', 'female=60'), (error: unknown) => {
+      assert.ok(error instanceof UsageError);
+      assert.match(error.message, /output\/mock\/run\.lock\.takeover is there\..*If no run is going, delete output\/mock\/run\.lock\.takeover and run the same command again\./);
+      return true;
+    });
+    assert.ok(existsSync(lockIn('mock/run.lock')));
+    assert.deepEqual(jsonlFiles(), []);
   });
 });
 
@@ -1048,5 +1076,149 @@ describe('what a run says after it stops', () => {
     );
     assert.match(lines.at(-1) ?? '', /Once the problem above is fixed, the same command carries on from there\.$/);
     assert.doesNotMatch(out(), /Run the same command again/);
+  });
+});
+
+describe('a count that stops halfway', () => {
+  let dir: string;
+  let lines: string[];
+  const print = (line: string) => lines.push(line);
+  const go = (...argv: string[]) => run({ argv, env: {}, cwd: dir, print });
+  const live = (...argv: string[]) => run({ argv: [...argv, '--max-credits', '5'], env: { MODASH_API_TOKEN: 'test-token' }, cwd: dir, print });
+  const out = () => lines.join('\n');
+  const countFiles = (folder: string) => (existsSync(join(dir, folder)) ? readdirSync(join(dir, folder)).filter((name) => /^count-.*\.json$/.test(name)) : []);
+  const stored = (folder: string): unknown => JSON.parse(readFileSync(join(dir, folder, countFiles(folder)[0] ?? ''), 'utf8'));
+  const hasAudienceData = ({ body }: Sent) => (body as { filter: { influencer: { hasAudienceData: boolean } } }).filter.influencer.hasAudienceData;
+  /** Answers each search with the next total. */
+  const totals = (...next: number[]) => () => ({ status: 200, body: { error: false, total: next.shift(), lookalikes: [result(1)], directs: [] } });
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'audience-count-'));
+    lines = [];
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('keeps the first total after Ctrl-C, pays only for the second search on a rerun, then counts afresh', async () => {
+    let requests = await withApi(
+      () => {
+        process.emit('SIGINT');
+        return totals(900)();
+      },
+      async () => {
+        assert.equal(await live('coverage', 'tiktok', '--followers', '10000+'), 130);
+      },
+    );
+    assert.deepEqual(requests.map(hasAudienceData), [true]);
+    assert.deepEqual(countFiles('output').length, 1);
+    assert.deepEqual(Object.keys(stored('output') as object), ['market', 'withAudienceData', 'countedAt']);
+    assert.equal((stored('output') as { withAudienceData: number }).withAudienceData, 900);
+    assert.ok(!readdirSync(join(dir, 'output')).some((name) => name.endsWith('.lock') || name.endsWith('.tmp')));
+
+    lines = [];
+    requests = await withApi(totals(1000), async () => {
+      assert.equal(await live('coverage', 'tiktok', '--followers', '10000+'), 0);
+    });
+    assert.deepEqual(requests.map(hasAudienceData), [false]);
+    assert.match(out(), /An earlier count of this market stopped after its first search, which found 900 creators with audience data at \S+\. This run makes only the second search\. To count both afresh, delete output\/count-tiktok-[0-9a-f]{8}\.json\./);
+    assert.match(out(), /This run makes 1 search and reads its total \(up to 0\.15 credits each\): at most 0\.15 credits\./);
+    assert.match(out(), /Creators with audience data: +900\nAll creators: +1,000/);
+    assert.equal(lines.at(-1), 'Credits this run: 0.01.');
+    assert.deepEqual(countFiles('output'), []);
+
+    requests = await withApi(totals(800, 950), async () => {
+      assert.equal(await live('coverage', 'tiktok', '--followers', '10000+'), 0);
+    });
+    assert.deepEqual(requests.map(hasAudienceData), [true, false]);
+  });
+
+  it('keeps the first total when the second search gets no answer, and says a rerun makes only that search', async () => {
+    const answers = [totals(900)];
+    const requests = await withApi(
+      () => {
+        const answer = answers.shift();
+        if (answer === undefined) {
+          throw new TypeError('fetch failed');
+        }
+        return answer();
+      },
+      async () => {
+        assert.equal(await live('coverage', 'tiktok', '--followers', '10000+'), 1);
+      },
+      [1000, 999.99],
+    );
+    assert.deepEqual(requests.map(hasAudienceData), [true, false]);
+    assert.match(out(), /\nCredits this run: 0\.01, and up to 0\.15 more for calls that got no clear answer\. Run the same command again to carry on: it keeps the first total and makes only the second search\.\n/);
+    assert.match(lines.at(-1) ?? '', /^billing\.credits went from 1000 to 999\.99/);
+    assert.equal(countFiles('output').length, 1);
+  });
+
+  it('says to count again from the start when the first search fails, and keeps no file', async () => {
+    await withApi(
+      () => {
+        throw new TypeError('fetch failed');
+      },
+      async () => {
+        assert.equal(await live('coverage', 'tiktok', '--followers', '10000+'), 1);
+      },
+    );
+    assert.match(out(), /\nCredits this run: 0, and up to 0\.15 more for calls that got no clear answer\. Run the same command again to count the market\.\n/);
+    assert.deepEqual(countFiles('output'), []);
+  });
+
+  it('stops before anything is sent when the count file cannot be read', async () => {
+    await withApi(
+      () => {
+        process.emit('SIGINT');
+        return totals(900)();
+      },
+      async () => {
+        assert.equal(await live('coverage', 'tiktok', '--followers', '10000+'), 130);
+      },
+    );
+    const [name = ''] = countFiles('output');
+    writeFileSync(join(dir, 'output', name), '{"market":');
+    const requests = await withApi(totals(1000), async () => {
+      await assert.rejects(live('coverage', 'tiktok', '--followers', '10000+'), (error: unknown) => {
+        assert.ok(error instanceof UsageError);
+        assert.match(error.message, new RegExp(`is not JSON: .*Delete output/${name} to count the market from its first search\\.`));
+        return true;
+      });
+    });
+    assert.deepEqual(requests, []);
+  });
+
+  it('lets one of two counts of the same market go, and a count of another market beside them', async () => {
+    const requests = await withApi(totals(1, 2, 3, 4, 5, 6), async () => {
+      const [first, second, other] = await Promise.allSettled([
+        live('coverage', 'tiktok', '--followers', '10000+'),
+        live('coverage', 'tiktok', '--followers', '10000+'),
+        live('coverage', 'tiktok', '--followers', '20000+'),
+      ]);
+      assert.deepEqual(first, { status: 'fulfilled', value: 0 });
+      assert.ok(second?.status === 'rejected' && second.reason instanceof UsageError);
+      assert.match(second.status === 'rejected' ? String(second.reason.message) : '', /Another run \(process \d+, started \S+\) is using the output files: output\/count-tiktok-[0-9a-f]{8}\.lock is there\./);
+      assert.deepEqual(other, { status: 'fulfilled', value: 0 });
+    });
+    assert.equal(requests.length, 4);
+    assert.deepEqual(readdirSync(join(dir, 'output')), []);
+  });
+
+  it('keeps mock counts and counts with a token apart, and a mock count that stops ends with what a token run costs', async () => {
+    await withApi(
+      () => {
+        process.emit('SIGINT');
+        return totals(900)();
+      },
+      async () => {
+        assert.equal(await live('coverage', 'instagram', '--followers', '10000+'), 130);
+      },
+    );
+    assert.equal(countFiles('output').length, 1);
+    lines = [];
+    assert.equal(await go('coverage', 'instagram', '--followers', '10000+'), 0);
+    assert.doesNotMatch(out(), /An earlier count/);
+    assert.match(out(), /Creators with audience data: +6/);
+    assert.deepEqual(countFiles('output/mock'), []);
+    assert.equal(countFiles('output').length, 1);
   });
 });

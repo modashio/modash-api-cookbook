@@ -41,8 +41,10 @@ Setting `MODASH_API_TOKEN` in your shell works too. With no token set, `location
 come from the invented creators. Their last line says so again. Mock mode changes only where the
 answers come from: the results file, the kept reports, the lock and the rerun work as in a live run,
 in `output/mock/`. `npm run find -- -h` (or `estimate`, `coverage`, `reports`, `locations`) prints
-every option. A mock `coverage`, `find` or `reports` that finishes also says nothing was spent and
-what the same run costs with a token.
+every option. Every mock run ends by saying that nothing was spent and what the same run costs with a
+token: also a run that stops early, on an error or on Ctrl-C, and a run whose answers an earlier run
+already paid for. A call that got no clear answer is shown apart from the cost that is certain. A
+`locations` lookup is free in both modes.
 
 `estimate` sends nothing and reads no token. It takes `--pages`, `--reports` and `--max-credits`, and
 prints the most that `coverage`, `find` and `reports` can cost with them, and whether each fits the
@@ -64,7 +66,9 @@ with the id search takes. `npm run locations` prints the titles, and step 3 expl
 | `--max-credits <n>` | Most credits this run may spend. `MODASH_CREDIT_BUDGET` by default, or 10. Must be 0.15 or more. |
 | `--mock` | Answer from the invented creators, with no token and no network. On by default when no token is set; pass it to keep a run with a token off the network. The only switch for mock mode: there is no environment variable for it. |
 
-`coverage` takes a platform and at least one of its two options. It writes nothing to disk.
+`coverage` takes a platform and at least one of its two options. It keeps its first total in a count
+file until the count is done, so a count that stops halfway does not pay for that search again: see
+**Resume** below.
 
 | Option | What it does |
 | --- | --- |
@@ -85,11 +89,13 @@ that `find` ran. n must not be more than the creators in the file.
 
 - **Checks first.** Before anything is bought or written, the tool reads every option and looks up every location, which is free. If an option, a share or a location is wrong, the run does not start, and it lists the problems it found together.
 - **Budget.** Before each page, the tool sets aside 0.15 credits of your budget, the most a page can cost, and frees what the page did not cost when its answer comes back. Before each report it sets aside 1 credit. The run stops before any call that could take it over the budget, and says before the first paid call what it can cost at most.
-- **Output folder.** The tool checks that it can write to its output folder before it pays for anything. If it cannot, the run does not start. A live run writes to `output/`, a mock run to `output/mock/`, and `find-example` to `output/example/`, which it deletes first.
+- **Output folder.** The tool checks that it can write to its output folder before it pays for anything. If it cannot, the run does not start. A live run writes to `output/`, a mock run to `output/mock/`, and `find-example` to `output/example/`, which it deletes first. The files, the locks and the rerun work the same in all three: only where the answers come from changes.
 - **Results** go to one file per search, such as `output/results-instagram-1a2b3c4d.jsonl`: JSONL, one JSON record per line, one line per creator, written as each page and each report is answered. The run prints the file's name before the first paid call and again at the end. The name ends in a short hash of the search, so the same search finds its file again and two searches never mix. Beside it, `find` writes the search itself, such as `output/results-instagram-1a2b3c4d.search.json`, which `reports` reads to compare each report with what you asked for. It also holds how far the search was read, so a rerun of `find` reads on from there.
 - **Reports** are kept in a `reports/` folder beside the results file, one file per creator, with only the fields the tool reads. A creator whose report is there, or on its line in the results file, is not bought again, by this search or another. Delete the file to buy a fresh one.
-- **Resume.** Run the same command again. A rerun of `find` reads on from the page after the last one it stored, and pays for no page twice. When the search was read to the end of its results, or as far as `--pages` asks, the rerun sends nothing and says so: raise `--pages` to read on. A rerun of `reports` does not buy again the reports already bought. Ctrl-C lets the call in progress finish and records it, then stops and prints what the run spent. A call waiting to be sent again after a 429 (rate limit) or a server error is not sent again. Press Ctrl-C again, more than a second later, to stop at once: a second signal within one second counts as the same press, because `npm run` passes one Ctrl-C on twice. `coverage` does the same between its two searches.
-- **One run at a time.** `find` and `reports` hold `run.lock` in their output folder for the whole run, such as `output/run.lock`, so two runs never write the same results file or buy the same report. The file holds the run's process id and start time, and is removed when the run ends, also after an error or Ctrl-C. A second run while the first is going stops with exit 2 and names the file. If the run named in the file is no longer alive, the next run takes the lock over and says so. `estimate`, `coverage` and `locations` write nothing and take no lock.
+- **Resume.** Run the same command again. A rerun of `find` reads on from the page after the last one it stored, and pays for no page twice. When the search was read to the end of its results, or as far as `--pages` asks, the rerun sends nothing and says so: raise `--pages` to read on. A rerun of `reports` does not buy again the reports already bought. Ctrl-C lets the call in progress finish and records it, then stops and prints what the run spent. A call waiting to be sent again after a 429 (rate limit) or a server error is not sent again. Press Ctrl-C again, more than a second later, to stop at once: a second signal within one second counts as the same press, because `npm run` passes one Ctrl-C on twice.
+
+  `coverage` writes the first total to a count file, such as `output/count-instagram-1a2b3c4d.json`, in one step as soon as its search is answered. When the count stops before the second search, on Ctrl-C or on a failed call, a rerun of the same command uses that total, makes only the second search and says when the first one was counted. The file is deleted when the count is done, so the next count of the market makes both searches again. The two totals then come from two moments: to count both afresh, delete the file before the rerun. A count file the tool cannot read stops the run before anything is sent, and names the file to delete.
+- **One run at a time.** `find` and `reports` hold `run.lock` in their output folder for the whole run, such as `output/run.lock`, so two runs never write the same results file or buy the same report. `coverage` holds a lock for its market beside the count file, such as `output/count-instagram-1a2b3c4d.lock`, so two counts of one market never pay for the same search, while a count of another market or a `find` can run beside it. Each lock file holds the run's process id and start time, and is removed when the run ends, also after an error or Ctrl-C. A second run while the first is going stops with exit 2 and names the file. If the run named in the file is no longer alive, the next run takes the lock over and says so. Only one run can take a lock over: it first creates a takeover file beside the lock, such as `output/run.lock.takeover`, and removes it straight after. A run that finds a takeover file stops with exit 2 and names it, so delete that file too if no run is going. `estimate` and `locations` write nothing and take no lock.
 - **Exit code.**
 
   | Code | Meaning |
@@ -500,7 +506,7 @@ The common ones first:
 
 - **No token, or a wrong one.** With no token the commands run in mock mode. A wrong or expired token stops the run with `api_token_invalid` (HTTP 401): copy it again from [marketer.modash.io/developer](https://marketer.modash.io/developer).
 - **`MODASH_API_TOKEN must be one line with no spaces`.** The token was pasted with a space or a line break inside it. The run does not start. Set it again as one line. A line break at the end is trimmed. The tool never prints the value.
-- **Two runs at once.** A second `find` or `reports` while one is going stops with exit 2 and names `output/run.lock`. Wait for the first to end. If no run is going, delete the file. A lock left by a run that is no longer alive is taken over by the next run.
+- **Two runs at once.** A second `find` or `reports` while one is going stops with exit 2 and names `output/run.lock`. A second count of the same market names its `count-….lock` file. Wait for the first to end. If no run is going, delete the file the message names. A lock left by a run that is no longer alive is taken over by the next run.
 - **No credits left.** The run stops with `not_enough_credits` and prints what it spent. Top up, then run the same command again.
 - **A location not found.** The run does not start. Run `npm run locations` and copy a title in full.
 
@@ -516,7 +522,7 @@ The rest:
 - **A number not in plain digits,** such as `0x10` or `1e3`, is refused.
 - **`--credibility` on TikTok or YouTube** is refused before the run starts. See step 1.
 - **A follower value the API would round**, such as `12000`, is refused before the count starts. See step 2.
-- **A count is two totals, not a list.** `coverage` cannot say which creators lack audience data, and its two totals can differ by a little between calls. When the total with audience data is larger than the total of all creators, the tool prints both and gives no share. When both are 0, it says the search returned no creators. A count stopped by Ctrl-C or a failed call writes nothing: run it again.
+- **A count is two totals, not a list.** `coverage` cannot say which creators lack audience data, and its two totals can differ by a little between calls. When the total with audience data is larger than the total of all creators, the tool prints both and gives no share. When both are 0, it says the search returned no creators. A count that stops after its first search keeps that total: run the same command again, and it makes only the second search.
 - **A result with no `userId`.** It is left out, because no report can be asked for it, and the summary counts it. It is still charged as a result.
 - **A result the tool cannot read,** such as a follower count that is not a number. It is left out, the summary counts it, and the rest of the page is kept. It is still charged as a result.
 - **A page with fewer than 15 results, or none.** The tool reads on while the search's `total` says more results remain, up to `--pages`. An empty page costs nothing, at 0.01 credits a result, so the tool reads past it too, and the summary counts it. `--pages` caps how many pages are asked for, so a `total` that never fills cannot keep the run going.
@@ -559,10 +565,11 @@ The rest:
 | `src/run.ts`, `src/cli.ts` | The command line: each command's steps, the lock, Ctrl-C |
 | `src/args.ts` | Reading and checking the arguments and the environment, and the usage text |
 | `src/print.ts` | The lines the commands print |
-| `src/lock.ts` | The lock file that keeps two `find` or `reports` runs apart |
+| `src/lock.ts` | The lock file that keeps two `find` or `reports` runs, or two counts of one market, apart, and the takeover of a lock whose run ended |
 | `src/error-message.ts` | Reading the message and the code of anything thrown |
 | `src/error-kind.ts` | The one place that decides what an error means: stop the run, try again later, or go on |
 | `src/store.ts` | The results file: one line per creator, resume |
+| `src/count-file.ts` | The count file of a `coverage` run: the first total, kept until the count is done |
 | `src/search-file.ts` | The `.search.json` beside each results file: the search `find` ran, which `reports` reads |
 | `src/report-cache.ts` | The kept reports in the `reports/` folder beside the results, each with the id of its creator |
 | `src/config.ts` | The environment variables: token and credit budget |

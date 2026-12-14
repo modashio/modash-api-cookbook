@@ -87,12 +87,26 @@ export interface Coverage {
   all: number;
 }
 
+/** How `countCoverage` picks up a count an earlier run stopped halfway, and keeps the first total once it is paid for. */
+export interface CountSteps {
+  /** The first total, from an earlier run that stopped before the second search. */
+  saved?: number;
+  /** Keeps the first total as soon as it is answered. */
+  save?: (withAudienceData: number) => void;
+  shouldStop?: () => boolean;
+}
+
 /**
- * Two searches of the same market, one page each. Only the totals are read; each page is paid for by its results.
- * Returns undefined when `shouldStop` says to stop before the second search.
+ * Two searches of the same market, one page each. Only the totals are read; each page is paid for by its results. A
+ * saved first total is used instead of its search. Returns undefined when `shouldStop` says to stop before the second
+ * search.
  */
-export async function countCoverage(reads: ModashReads, market: Market, shouldStop: () => boolean = () => false): Promise<Coverage | undefined> {
-  const withAudienceData = (await reads.searchPage(market.platform, marketBody(market, true))).total;
+export async function countCoverage(reads: ModashReads, market: Market, { saved, save = () => {}, shouldStop = () => false }: CountSteps = {}): Promise<Coverage | undefined> {
+  let withAudienceData = saved;
+  if (withAudienceData === undefined) {
+    withAudienceData = (await reads.searchPage(market.platform, marketBody(market, true))).total;
+    save(withAudienceData);
+  }
   if (shouldStop()) {
     return undefined;
   }
