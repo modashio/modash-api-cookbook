@@ -64,7 +64,7 @@ const getReport = (client: ModashClient, platform: Platform, userId: string) =>
 export function modashReads(client: ModashClient): ModashReads {
   return {
     async findLocations(platform, query) {
-      const entries = (await findLocations(client, platform, query)).locations ?? [];
+      const entries = (await findLocations(client, platform, query)).locations;
       const locations = entries.flatMap((entry) => {
         const location = locationSchema.safeParse(entry).data;
         return location === undefined ? [] : [{ id: location.id, name: location.name ?? location.title, title: location.title }];

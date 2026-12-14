@@ -395,7 +395,7 @@ describe('command line', () => {
     assert.equal(resultLines().length, 2);
   });
 
-  it('a rerun reads the page again, keeps the report on the results file, and does not buy it again', async () => {
+  it('a rerun of a search read to its end sends nothing, and a rerun of reports does not buy a report again', async () => {
     await withApi(exampleApi, async () => {
       await findThenReports(live, 1, 'instagram', '--gender', 'female=60');
     });
@@ -403,7 +403,9 @@ describe('command line', () => {
     const requests = await withApi(exampleApi, async () => {
       assert.equal(await findThenReports(live, 1, 'instagram', '--gender', 'female=60'), 0);
     });
-    assert.deepEqual(requests.map((r) => r.method), ['POST']);
+    assert.deepEqual(requests, []);
+    assert.match(out(), /An earlier run read this search to the end of its results, so there is no page left to read and nothing is sent\. To search again from the first page, delete output\/results-instagram-[0-9a-f]{8}\.jsonl and output\/results-instagram-[0-9a-f]{8}\.search\.json\./);
+    assert.match(out(), /Next: npm run reports -- /);
     assert.match(out(), /report @example_1 \(bought by an earlier run, so free now\)/);
     assert.match(out(), /This run buys up to 0 reports \(1 credit each\): at most 0 credits\. Its budget is 5 credits\. 1 report was bought by an earlier run, so it is free\./);
     assert.equal(lines.at(-1), `Results in ${resultsPath()}. Credits this run: 0.`);
@@ -465,19 +467,108 @@ describe('command line', () => {
         assert.equal(await findThenReports(live, 1, 'instagram', '--gender', 'female=60'), 1);
       },
     );
-    assert.match(out(), /1 report failed\. Run the same command again to ask for it\.\n {2}error: @example_1: instagram\/profile\/1\/report: HTTP 503 retry_later/);
+    assert.match(out(), /1 report got no answer, a server error or "retry later"\. Run the same command again to ask for it\.\n {2}error: @example_1: instagram\/profile\/1\/report: HTTP 503 retry_later/);
     assert.equal(lines.at(-1), `Results in ${resultsPath()}. Credits this run: 0.`);
   });
 
-  it('does not say to run again when the API refused the report', async () => {
+  it('exits 0 and says what to do with the creator when the API refused the report, as a rerun gets the same answer', async () => {
     await withApi(
       (sent) => (sent.url.endsWith('/report') ? { status: 404, body: { error: true, code: 'not_found', message: 'Not found' } } : exampleApi(sent)),
       async () => {
-        assert.equal(await findThenReports(live, 1, 'instagram', '--gender', 'female=60'), 1);
+        assert.equal(await findThenReports(live, 1, 'instagram', '--gender', 'female=60'), 0);
       },
     );
-    assert.match(out(), /1 report failed\.\n {2}error: @example_1:/);
+    assert.match(out(), /1 report cannot give the shares, and a rerun gets the same answer: leave that creator out of the shortlist, or check it by hand on the platform\.\n {2}error: @example_1:/);
     assert.doesNotMatch(out(), /Run the same command again/);
+  });
+
+  it('records a report with no audience as an error on the creator, and does not buy it again', async () => {
+    const noAudience = (sent: Sent) => (sent.url.endsWith('/report') ? { status: 200, body: { error: false, profile: { userId: '1' } } } : exampleApi(sent));
+    await withApi(noAudience, async () => {
+      assert.equal(await findThenReports(live, 1, 'instagram', '--gender', 'female=60'), 0);
+    });
+    assert.match(out(), /Reports: 1 bought\. 0 creators to check by hand\.\n1 report cannot give the shares, and a rerun gets the same answer: .*\n {2}error: @example_1: the report has no audience data/);
+    const [top] = resultLines();
+    assert.match(top ?? '', /"report":null,"review":\[\],"reportError":"the report has no audience data"/);
+    lines = [];
+    const requests = await withApi(noAudience, async () => {
+      assert.equal(await live('reports', resultsPath(), '1'), 0);
+    });
+    assert.deepEqual(requests, []);
+    assert.match(out(), /error: @example_1: the report has no audience data/);
+  });
+
+  it('a find stopped on a page carries on from that page on a rerun, with the ranks going on', async () => {
+    const page = (sent: Sent) => (typeof sent.body === 'object' && sent.body !== null && 'page' in sent.body ? Number(sent.body.page) : -1);
+    const paged = (failOn?: number) => (sent: Sent) => {
+      if (!sent.url.endsWith('/search')) {
+        return exampleApi(sent);
+      }
+      const n = page(sent);
+      if (n === failOn) {
+        throw new TypeError('fetch failed');
+      }
+      return { status: 200, body: { error: false, total: 45, lookalikes: Array.from({ length: 15 }, (_, i) => result(n * 15 + i + 1)), directs: [] } };
+    };
+    const first = await withApi(paged(1), async () => {
+      assert.equal(await live('find', 'instagram', '--gender', 'female=60', '--pages', '3'), 1);
+    });
+    assert.deepEqual(first.map(page), [0, 1]);
+    assert.match(out(), /it reads on from the next page, and pays for no page twice\./);
+    lines = [];
+    const second = await withApi(paged(), async () => {
+      assert.equal(await live('find', 'instagram', '--gender', 'female=60', '--pages', '3'), 0);
+    });
+    assert.deepEqual(second.map(page), [1, 2]);
+    assert.match(out(), /An earlier run read 1 page of this search, so this run reads on from page 2\./);
+    assert.match(out(), /This run reads up to 2 pages of 15 results/);
+    assert.deepEqual(resultLines().map((line) => (JSON.parse(line) as { rank: number }).rank), Array.from({ length: 45 }, (_, i) => i + 1));
+    lines = [];
+    const third = await withApi(paged(), async () => {
+      assert.equal(await live('find', 'instagram', '--gender', 'female=60', '--pages', '3'), 0);
+    });
+    assert.deepEqual(third, []);
+    assert.match(out(), /An earlier run read this search to the end of its results/);
+  });
+
+  it('a find that read as many pages as --pages asks reads on only when --pages is raised', async () => {
+    const pages = (sent: Sent) =>
+      sent.url.endsWith('/search') ? { status: 200, body: { error: false, total: 9999, lookalikes: Array.from({ length: 15 }, (_, i) => result(Number((sent.body as { page: number }).page) * 15 + i + 1)), directs: [] } } : exampleApi(sent);
+    await withApi(pages, async () => {
+      assert.equal(await live('find', 'instagram', '--gender', 'female=60'), 0);
+    });
+    lines = [];
+    const same = await withApi(pages, async () => {
+      assert.equal(await live('find', 'instagram', '--gender', 'female=60'), 0);
+    });
+    assert.deepEqual(same, []);
+    assert.match(out(), /An earlier run read 1 page of this search, as many as --pages 1 asks for, so nothing is sent\. Give --pages 2 or more to read on\./);
+    const more = await withApi(pages, async () => {
+      assert.equal(await live('find', 'instagram', '--gender', 'female=60', '--pages', '2'), 0);
+    });
+    assert.deepEqual(more.map((r) => (r.body as { page: number }).page), [1]);
+  });
+
+  it('stops before anything is sent when the search file beside the results cannot be read', async () => {
+    await withApi(exampleApi, async () => {
+      assert.equal(await live('find', 'instagram', '--gender', 'female=60'), 0);
+    });
+    writeFileSync(join(dir, resultsPath().replace(/\.jsonl$/, '.search.json')), '{"mock": false}');
+    const requests = await withApi(exampleApi, async () => {
+      await assert.rejects(live('find', 'instagram', '--gender', 'female=60'), problems(/\.search\.json is not a search this tool wrote\. Run find again to write it\. Delete it and output\/results-instagram-[0-9a-f]{8}\.jsonl to search again from the first page\./));
+    });
+    assert.deepEqual(requests.filter((r) => r.url.endsWith('/search')), []);
+  });
+
+  it('stops with unexpected_response when the locations answer has no list, and does not call the location missing', async () => {
+    await withApi(
+      (sent) => (sent.url.includes('/locations?') ? { status: 200, body: { error: false } } : exampleApi(sent)),
+      async () => {
+        assert.equal(await live('find', 'instagram', '--location', 'United States=25'), 1);
+      },
+    );
+    assert.match(out(), /Stopped: instagram\/locations: .*unexpected_response/);
+    assert.doesNotMatch(out(), /not found|no location/i);
   });
 
   it('shows no shares for a result that carries none, as the reference lists for YouTube', async () => {
@@ -904,7 +995,7 @@ describe('what a run says after it stops', () => {
     await withApi(noAnswerOn('/search'), async () => {
       assert.equal(await live('find', 'instagram', '--gender', 'female=60'), 1);
     });
-    assert.match(out(), /Run the same command again to carry on: it reads the pages again, and keeps the reports already on the results\./);
+    assert.match(out(), /Run the same command again to carry on: it reads on from the next page, and pays for no page twice\./);
   });
 
   it('does not say to run again after an answer the tool cannot read, or a plan without the endpoint', async () => {

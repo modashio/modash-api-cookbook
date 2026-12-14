@@ -3,7 +3,13 @@ import { describe, it } from 'node:test';
 
 import type { ResolvedBrief } from '../src/audience.js';
 import type { ReportAudience } from '../src/modash/responses.js';
-import { matchedShares, reportShares, reviewOf } from '../src/shares.js';
+import { matchedShares, reportShares, reviewOf, type Shares } from '../src/shares.js';
+
+/** The shares of a report that has an audience. */
+function known(shares: Shares | null): Shares {
+  assert.ok(shares, 'the report has an audience');
+  return shares;
+}
 import { audience, brief } from './fakes.js';
 
 /** A report audience with every list empty. */
@@ -33,9 +39,8 @@ describe('shares read from a search result and a report', () => {
   });
 
   it('asks for a check when the report has no audience, or no figure for a filter', () => {
-    assert.deepEqual(reviewOf(brief, null), ['the report has no audience data']);
     const thin = reportShares(brief, { genders: [], ages: [], geoCountries: [], geoStates: [], geoSubdivisions: [], geoCities: [], credibility: null });
-    assert.deepEqual(reviewOf(brief, thin), [
+    assert.deepEqual(reviewOf(brief, known(thin)), [
       'the report gives no figure for the share in United States',
       'the report gives no figure for the female share',
       'the report gives no figure for the share aged 18-34',
@@ -46,15 +51,15 @@ describe('shares read from a search result and a report', () => {
   it('gives no figure for an age range when the report lacks one of its groups, and does not add up the rest', () => {
     const report = reportShares(brief, { ...thinAudience, genders: [{ code: 'FEMALE', weight: 0.7 }], ages: [{ code: '18-24', weight: 0.25 }], geoCountries: [{ name: 'United States', weight: 0.4 }], credibility: 0.8 });
     assert.equal(report?.age, null);
-    assert.deepEqual(reviewOf(brief, report), ['the report gives no figure for the share aged 18-34']);
+    assert.deepEqual(reviewOf(brief, known(report)), ['the report gives no figure for the share aged 18-34']);
   });
 
   it('accepts one location at its floor when the search asked for one of several', () => {
     const either: ResolvedBrief = { ...brief, locations: [...brief.locations, { title: 'Germany', name: 'Germany', id: 1003, share: 0.3 }] };
     const report = reportShares(either, audience(0.7));
-    assert.deepEqual(reviewOf(either, report), []);
+    assert.deepEqual(reviewOf(either, known(report)), []);
     const neither = reportShares(either, { ...thinAudience, genders: [{ code: 'FEMALE', weight: 0.7 }], ages: [{ code: '18-24', weight: 0.25 }, { code: '25-34', weight: 0.2 }], geoCountries: [{ name: 'United States', weight: 0.1 }], credibility: 0.8 });
-    assert.deepEqual(reviewOf(either, neither), ['the report puts the share in United States at 10%, under the 25% asked', 'the report gives no figure for the share in Germany']);
+    assert.deepEqual(reviewOf(either, known(neither)), ['the report puts the share in United States at 10%, under the 25% asked', 'the report gives no figure for the share in Germany']);
   });
 
   it('finds a country in a report by the code the search result gave, when the names differ', () => {
@@ -108,7 +113,7 @@ describe('shares read from a search result and a report', () => {
     const city: ResolvedBrief = { ...brief, locations: [{ title: 'Example City, United States', name: 'Example City', id: 2001, share: 0.1 }], gender: undefined, age: undefined, credibility: undefined };
     const report = { ...thinAudience, geoCountries: [{ name: 'United States', code: 'US', weight: 0.6 }], geoCities: [{ name: 'Example City', weight: 0.12 }] };
     assert.equal(reportShares(city, report)?.locations[0]?.share, 0.12);
-    assert.deepEqual(reviewOf(city, reportShares(city, report)), []);
+    assert.deepEqual(reviewOf(city, known(reportShares(city, report))), []);
   });
 });
 

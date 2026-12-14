@@ -1,4 +1,4 @@
-import { uniqBy } from 'lodash-es';
+import { isEqual, max, uniqBy } from 'lodash-es';
 import * as z from 'zod';
 
 import { describeBrief, PLATFORMS, type ResolvedBrief, searchBody } from './audience.js';
@@ -6,6 +6,7 @@ import { classify, isKnown, type KnownError, rerunHelps, stopsTheRun } from './e
 import { type ModashReads, SEARCH_PAGE_SIZE } from './modash/reads.js';
 import type { ReportProfile, SearchRow } from './modash/responses.js';
 import type { ReportCache } from './report-cache.js';
+import type { SearchProgress } from './search-file.js';
 import { matchedShares, PLACE_KINDS, reportShares, reviewOf } from './shares.js';
 import { type Store, StoreWriteError } from './store.js';
 
@@ -45,10 +46,14 @@ export const creatorIn = (value: unknown): Creator | undefined => creatorSchema.
 
 interface SearchOptions {
   brief: ResolvedBrief;
-  /** Pages of results to read. The run reads fewer when the results end sooner. */
+  /** Pages of results the search reads in all, over every run. The run reads fewer when the results end sooner. */
   pages: number;
   reads: ModashReads;
   store: Store<Creator>;
+  /** Where an earlier run of the same search stopped. */
+  progress: SearchProgress;
+  /** Saves the progress after each page is stored. Throws a StoreWriteError. */
+  saveProgress: (progress: SearchProgress) => void;
   /** Asked before each call. True ends the run there, with everything answered so far stored. */
   shouldStop?: () => boolean;
   onPage?: (page: PageOutcome) => void;
@@ -87,15 +92,18 @@ export interface SearchOutcome extends Stop {
 }
 
 /**
- * Reads the result pages in order until the API's total is reached or `pages` have been read, and stores each page as
- * it comes back. A page that fails ends the run. An empty page does not: the API can return one while its total says
- * more remain, and it costs nothing. A creator already in the store keeps the report an earlier run bought.
+ * Reads the result pages in order, from the page after the last one an earlier run stored, until the API's total is
+ * reached or `pages` have been read. Each page is stored as it comes back, then the progress, so a rerun pays for no
+ * page twice. A page that fails ends the run. An empty page does not: the API can return one while its total says
+ * more remain, and it costs nothing.
  */
-export async function searchCreators({ brief, pages, reads, store, shouldStop, onPage }: SearchOptions): Promise<SearchOutcome> {
+export async function searchCreators({ brief, pages, reads, store, progress, saveProgress, shouldStop, onPage }: SearchOptions): Promise<SearchOutcome> {
   const outcome: SearchOutcome = { creators: [], pagesRead: 0, withoutUserId: 0, unreadable: 0, repeated: 0, emptyPages: 0 };
+  // Ranks go on from the last one an earlier run stored.
+  let lastRank = max(store.all().map(({ rank }) => rank)) ?? 0;
   const seen = new Set<string>();
   try {
-    for (let page = 0; page < pages; page += 1) {
+    for (let page = progress.nextPage; page < pages; page += 1) {
       if (shouldStop?.()) {
         outcome.interrupted = true;
         return outcome;
@@ -115,9 +123,14 @@ export async function searchCreators({ brief, pages, reads, store, shouldStop, o
       for (const { userId } of fresh) {
         seen.add(userId);
       }
-      const creators = fresh.map((row, i) => {
-        const found = creatorFrom(row, outcome.creators.length + i + 1, brief);
-        return withStoredReport(found, store.get(creatorKey(found)));
+      const creators = fresh.map((row) => {
+        // A page an earlier run stored, read again because its progress could not be saved: each creator keeps its rank and report.
+        const before = store.get(creatorKey({ platform: brief.platform, userId: row.userId }));
+        if (before === undefined) {
+          lastRank += 1;
+          return creatorFrom(row, lastRank, brief);
+        }
+        return { ...creatorFrom(row, before.rank, brief), report: before.report, review: before.review, reportError: before.reportError };
       });
       store.put(creators);
       outcome.creators.push(...creators);
@@ -131,11 +144,13 @@ export async function searchCreators({ brief, pages, reads, store, shouldStop, o
         outcome.emptyPages += 1;
       }
       // A page can come back short, or empty, with more results to come, so the end is where the total says.
-      if (page * SEARCH_PAGE_SIZE + returned >= answer.total) {
-        return outcome;
-      }
-      if (withUserId.length > 0 && fresh.length === 0) {
+      const atEnd = page * SEARCH_PAGE_SIZE + returned >= answer.total;
+      const nothingNew = withUserId.length > 0 && fresh.length === 0;
+      saveProgress({ nextPage: page + 1, ended: atEnd || nothingNew });
+      if (nothingNew && !atEnd) {
         outcome.nothingNewOnPage = page;
+      }
+      if (atEnd || nothingNew) {
         return outcome;
       }
     }
@@ -168,14 +183,15 @@ function creatorFrom(row: SearchRow & { userId: string }, rank: number, brief: R
   };
 }
 
-/** A search run again keeps what the reports command wrote on the creator's row. */
-const withStoredReport = (found: Creator, stored: Creator | undefined): Creator =>
-  stored === undefined ? found : { ...found, report: stored.report, review: stored.review, reportError: stored.reportError };
-
+/** What a report on a creator says. A report with no audience was paid for, and can never give a share: it is an error on that creator. */
 const withReport = (creator: Creator, brief: ResolvedBrief, report: ReportProfile): Creator => {
   const shares = reportShares(brief, report.audience, creator.matched);
-  return { ...creator, report: shares, review: reviewOf(brief, shares), reportError: null };
+  return shares === null
+    ? { ...creator, report: null, review: [], reportError: NO_AUDIENCE }
+    : { ...creator, report: shares, review: reviewOf(brief, shares), reportError: null };
 };
+
+export const NO_AUDIENCE = 'the report has no audience data';
 
 interface ReportsOptions {
   brief: ResolvedBrief;
@@ -195,7 +211,7 @@ export interface ReportsOutcome extends Stop {
   reportsBought: number;
   /** Reports on the creator's row or in the reports folder, bought by an earlier run. */
   reportsKept: number;
-  /** One line per report that failed; `askAgain` when a later run can get it. */
+  /** One line per report that gave no shares; `askAgain` when a later run can get it. */
   reportErrors: { message: string; askAgain: boolean }[];
 }
 
@@ -214,11 +230,12 @@ export async function buyReports({ brief, creators, reads, store, cache, shouldS
       const kept = cache.get(brief.platform, creator.userId);
       if (creator.report !== null || kept !== undefined) {
         const reported = creator.report === null && kept !== undefined ? withReport(creator, brief, kept) : creator;
-        if (reported !== creator) {
+        if (!isEqual(reported, creator)) {
           store.put([reported]);
         }
         outcome.creators[i] = reported;
         outcome.reportsKept += 1;
+        noteNoAudience(outcome, reported);
         onReport?.(reported, 'kept');
         continue;
       }
@@ -257,6 +274,7 @@ export async function buyReports({ brief, creators, reads, store, cache, shouldS
       cache.set(brief.platform, creator.userId, report);
       outcome.creators[i] = reported;
       outcome.reportsBought += 1;
+      noteNoAudience(outcome, reported);
       onReport?.(reported, 'bought');
     }
   } catch (error) {
@@ -267,4 +285,11 @@ export async function buyReports({ brief, creators, reads, store, cache, shouldS
     outcome.stoppedBy = error;
   }
   return outcome;
+}
+
+/** A report with no audience was paid for and is kept, so no run buys it again. A rerun cannot get its shares. */
+function noteNoAudience(outcome: ReportsOutcome, creator: Creator): void {
+  if (creator.reportError === NO_AUDIENCE) {
+    outcome.reportErrors.push({ message: `@${creator.username ?? creator.userId}: ${NO_AUDIENCE}`, askAgain: false });
+  }
 }

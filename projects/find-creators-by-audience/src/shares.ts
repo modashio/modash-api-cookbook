@@ -125,13 +125,10 @@ function floors(brief: ResolvedBrief, shares: Shares): Floor[] {
 }
 
 /**
- * Why a person should look at a creator before they go on a list: the report has no audience, lacks a share the
- * search asked for, or gives one under the floor. With several locations, one at its floor is enough.
+ * Why a person should look at a creator before they go on a list: the report lacks a share the search asked for, or
+ * gives one under the floor. With several locations, one at its floor is enough.
  */
-export function reviewOf(brief: ResolvedBrief, report: Shares | null): string[] {
-  if (report === null) {
-    return ['the report has no audience data'];
-  }
+export function reviewOf(brief: ResolvedBrief, report: Shares): string[] {
   const all = floors(brief, report);
   const locationCount = brief.locations.length;
   const locationMet = all.slice(0, locationCount).some(isMet);

@@ -169,15 +169,17 @@ export function callLine(request: ModashRequest, cost: number): string {
   return `call  ${request.method} ${url.pathname}${url.search}${sent}  (${cost === 0 ? 'free' : credits(cost)})`;
 }
 
-/** Says to run again only for the reports a later run can get: a refused request fails the same way next time. */
+/**
+ * Says to run again only for the reports a later run can get. A refused request, or a report with no audience, gives
+ * the same answer next time, so for those it says what to do with the creator instead.
+ */
 function reportFailureLine(reportErrors: ReportsOutcome['reportErrors']): string {
-  const failed = `${count(reportErrors.length, 'report')} failed.`;
   const askAgain = reportErrors.filter((error) => error.askAgain).length;
-  if (askAgain === 0) {
-    return failed;
-  }
-  if (askAgain === reportErrors.length) {
-    return `${failed} Run the same command again to ask for ${askAgain === 1 ? 'it' : 'them'}.`;
-  }
-  return `${failed} Run the same command again to ask for the ${number(askAgain)} that got no answer, a server error or "retry later"; the others were refused.`;
+  const final = reportErrors.length - askAgain;
+  const them = (n: number) => (n === 1 ? 'it' : 'them');
+  return compact([
+    final > 0 &&
+      `${count(final, 'report')} cannot give the shares, and a rerun gets the same answer: leave ${final === 1 ? 'that creator' : 'those creators'} out of the shortlist, or check ${them(final)} by hand on the platform.`,
+    askAgain > 0 && `${count(askAgain, 'report')} got no answer, a server error or "retry later". Run the same command again to ask for ${them(askAgain)}.`,
+  ]).join(' ');
 }

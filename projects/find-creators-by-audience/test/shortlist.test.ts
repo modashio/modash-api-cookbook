@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { CreditBudgetExceededError, ModashApiError, NoAnswerError } from '../src/modash/errors.js';
 import type { SearchRow } from '../src/modash/responses.js';
 import { type ReportCache, reportCache } from '../src/report-cache.js';
-import { buyReports, type Creator, creatorIn, creatorKey, type ReportsOutcome, searchCreators } from '../src/shortlist.js';
+import { NO_PROGRESS, type SearchProgress } from '../src/search-file.js';
+import { buyReports, type Creator, creatorIn, creatorKey, NO_AUDIENCE, type ReportsOutcome, searchCreators } from '../src/shortlist.js';
 import { openStore, type Store, StoreWriteError } from '../src/store.js';
 import { brief, fakeReads, fullPage, reportOf, row } from './fakes.js';
 
@@ -19,13 +20,17 @@ interface FindThenReports {
   reads: ReturnType<typeof fakeReads>['reads'];
   store: Store<Creator>;
   cache: ReportCache;
+  /** Where an earlier run stopped. None by default. */
+  progress?: SearchProgress;
+  /** Each progress the search saves is pushed here. */
+  saved?: SearchProgress[];
   shouldStop?: () => boolean;
   onReport?: (creator: Creator, from: 'bought' | 'kept') => void;
 }
 
 /** find, then reports for the top `reports`, as a user runs the two commands. */
-async function findThenReports({ reports, cache, onReport, ...search }: FindThenReports) {
-  const found = await searchCreators(search);
+async function findThenReports({ reports, cache, onReport, progress = NO_PROGRESS, saved = [], ...search }: FindThenReports) {
+  const found = await searchCreators({ ...search, progress, saveProgress: (next) => saved.push(next) });
   const none: Omit<ReportsOutcome, 'creators'> = { reportsBought: 0, reportsKept: 0, reportErrors: [] };
   if (found.stoppedBy || found.interrupted || reports === 0) {
     return { ...found, ...none };
@@ -60,6 +65,57 @@ describe('searching, then buying reports', () => {
     assert.equal(outcome.pagesRead, 2);
     assert.deepEqual(outcome.creators.map((c) => c.rank), Array.from({ length: 17 }, (_, i) => i + 1));
     assert.equal(outcome.creators[16]?.username, 'example_17');
+  });
+
+  it('saves the progress after each page, and marks the search ended at the total', async () => {
+    const saved: SearchProgress[] = [];
+    const { reads } = fakeReads({ pages: [fullPage(1), fullPage(16), [row(31)]], total: 31 });
+    await shortlist({ brief, pages: 5, reports: 0, reads, store: store(), saved });
+    assert.deepEqual(saved, [
+      { nextPage: 1, ended: false },
+      { nextPage: 2, ended: false },
+      { nextPage: 3, ended: true },
+    ]);
+  });
+
+  it('carries on from the saved page, with the ranks going on from the stored ones', async () => {
+    const pages = [fullPage(1), fullPage(16), fullPage(31)];
+    const first = fakeReads({ pages, total: 45 });
+    await shortlist({ brief, pages: 1, reports: 0, reads: first.reads, store: store() });
+    const second = fakeReads({ pages, total: 45 });
+    const outcome = await shortlist({ brief, pages: 3, reports: 0, reads: second.reads, store: store(), progress: { nextPage: 1, ended: false } });
+    assert.deepEqual(second.asked.pages, [1, 2]);
+    assert.deepEqual(outcome.creators.map((c) => c.rank), Array.from({ length: 30 }, (_, i) => i + 16));
+    assert.equal(outcome.repeated, 0);
+  });
+
+  it('a page read again because its progress was not saved keeps the rank and the report of each creator, and is not a repeat', async () => {
+    const pages = [[row(1), row(2)], [row(3)]];
+    const first = fakeReads({ pages, total: 3 });
+    await shortlist({ brief, pages: 1, reports: 1, reads: first.reads, store: store() });
+    const again = fakeReads({ pages, total: 3 });
+    const outcome = await shortlist({ brief, pages: 2, reports: 0, reads: again.reads, store: store() });
+    assert.deepEqual(again.asked.pages, [0, 1]);
+    assert.equal(outcome.repeated, 0);
+    assert.equal(outcome.nothingNewOnPage, undefined);
+    assert.deepEqual(outcome.creators.map((c) => [c.userId, c.rank, c.report !== null]), [
+      ['1', 1, true],
+      ['2', 2, false],
+      ['3', 3, false],
+    ]);
+  });
+
+  it('records a report with no audience as an error a rerun cannot fix, and keeps it so no run buys it again', async () => {
+    const { reads, asked } = fakeReads({ report: () => ({ audience: null }) });
+    const cache = reportCache(join(dir, 'output', 'reports'), () => {});
+    const outcome = await shortlist({ brief, pages: 1, reports: 1, reads, store: store(), cache });
+    assert.deepEqual(outcome.reportErrors, [{ message: `@example_1: ${NO_AUDIENCE}`, askAgain: false }]);
+    assert.equal(outcome.reportsBought, 1);
+    assert.deepEqual(outcome.creators[0] && [outcome.creators[0].report, outcome.creators[0].review, outcome.creators[0].reportError], [null, [], NO_AUDIENCE]);
+    const rerun = await buyReports({ brief, creators: store().all().slice(0, 1), reads, store: store(), cache });
+    assert.deepEqual(asked.reports, ['1']);
+    assert.equal(rerun.reportsKept, 1);
+    assert.deepEqual(rerun.reportErrors, outcome.reportErrors);
   });
 
   it('reads on past a short page when the total says more results remain', async () => {

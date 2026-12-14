@@ -27,7 +27,7 @@ import { takeLock } from './lock.js';
 import { liveTransport, ModashClient, type ModashRequest } from './modash/client.js';
 import { ModashApiError, NoAnswerError } from './modash/errors.js';
 import { mockTransport } from './modash/mock.js';
-import { LOCATIONS_LIMIT, modashReads, type ModashReads, REPORT_COST, SEARCH_PAGE_HOLD } from './modash/reads.js';
+import { LOCATIONS_LIMIT, MAX_SEARCH_PAGES, modashReads, type ModashReads, REPORT_COST, SEARCH_PAGE_HOLD } from './modash/reads.js';
 import { number, round2 } from './numbers.js';
 import {
   balanceLine,
@@ -48,7 +48,7 @@ import {
   stopReason,
 } from './print.js';
 import { reportCache } from './report-cache.js';
-import { readSearch, resultsFileFor, writeSearch } from './search-file.js';
+import { NO_PROGRESS, readSearch, resultsFileFor, type SearchProgress, searchFileOf, type StoredSearch, writeSearch } from './search-file.js';
 import { buyReports, type Creator, creatorIn, creatorKey, searchCreators } from './shortlist.js';
 import { openStore, type Store, StoreWriteError } from './store.js';
 
@@ -81,7 +81,7 @@ const EXAMPLE_RUNS: ((cwd: string) => string[])[] = [
 const MOCK_NOTE = 'the answers come from the invented creators in fixtures/, and nothing is sent.';
 const MOCK_END = 'the answers came from the invented creators, and nothing was spent.';
 const NO_TOKEN_NOTE = `MODASH_API_TOKEN is not set, so this is mock mode: ${MOCK_NOTE} To search real creators, set a token from https://marketer.modash.io/developer.`;
-const RERUN_FIND = 'Run the same command again to carry on: it reads the pages again, and keeps the reports already on the results.';
+const RERUN_FIND = 'Run the same command again to carry on: it reads on from the next page, and pays for no page twice.';
 const RERUN_REPORTS = 'Run the same command again to carry on: reports already bought are not bought again.';
 const FIX_FIRST = 'Once the problem above is fixed, the same command carries on from there.';
 
@@ -326,17 +326,39 @@ function lockOrRefuse(path: string, shown: string): ReturnType<typeof takeLock> 
 async function runFind(session: Session, { source, pages, budget }: FindInput, root: string, brief: ResolvedBrief): Promise<number> {
   const { reads, stop, cwd, print } = session;
   print(`Search: ${describeBrief(brief)}.`);
-  print(findPlanLine(pages, budget));
-
   const resultsFile = resultsFileFor(root, brief);
   const shown = relative(cwd, resultsFile);
-  const store = writableStore(resultsFile, shown, () => writeSearch(resultsFile, { mock: source.kind === 'mock', brief }));
+  const progress = earlierProgress(resultsFile, cwd);
+  const nothingLeft = nothingLeftLine(progress, pages, shown, relative(cwd, searchFileOf(resultsFile)));
+  if (nothingLeft !== undefined) {
+    print(nothingLeft);
+    if (existsSync(resultsFile) && creatorsIn(resultsFile).length > 0) {
+      print(reportsNextLine(shown));
+    }
+    print(doneLine(session, shown));
+    return 0;
+  }
+  if (progress.nextPage > 0) {
+    print(`An earlier run read ${count(progress.nextPage, 'page')} of this search, so this run reads on from page ${progress.nextPage + 1}.`);
+  }
+  print(findPlanLine(pages - progress.nextPage, budget));
+
+  const search = (next: SearchProgress): StoredSearch => ({ mock: source.kind === 'mock', brief, progress: next });
+  const store = writableStore(resultsFile, shown, () => writeSearch(resultsFile, search(progress)));
+  const saveProgress = (next: SearchProgress) => {
+    try {
+      writeSearch(resultsFile, search(next));
+    } catch (error) {
+      throw new StoreWriteError(searchFileOf(resultsFile), error);
+    }
+  };
   print(`Results go to ${shown}.`);
   await readBalanceBefore(session);
 
   const { value: outcome, pressed } = await untilInterrupted(
     stop,
-    (shouldStop) => searchCreators({ brief, pages, reads, store, shouldStop, onPage: (page) => printIfAny(print, pageLines(page, brief)) }),
+    (shouldStop) =>
+      searchCreators({ brief, pages, reads, store, progress, saveProgress, shouldStop, onPage: (page) => printIfAny(print, pageLines(page, brief)) }),
     {
       onFirst: () => print('\nStopping after the call in progress. Press Ctrl-C again to stop now.'),
       onSecond: () => print(`\nStopped by Ctrl-C. ${ending(session, resultsFile, undefined, RERUN_FIND)}`),
@@ -359,13 +381,39 @@ async function runFind(session: Session, { source, pages, budget }: FindInput, r
     await printBalanceChange(session);
     return 1;
   }
-  if (outcome.creators.length > 0) {
-    const fileArg = shown.includes(' ') ? `"${shown}"` : shown;
-    print(`Next: npm run reports -- ${fileArg} <n> buys a full report for each of the top n, ${credits(REPORT_COST)} each.`);
+  if (store.all().length > 0) {
+    print(reportsNextLine(shown));
   }
   print(doneLine(session, shown));
   await printBalanceChange(session);
   return 0;
+}
+
+const reportsNextLine = (shown: string): string =>
+  `Next: npm run reports -- ${shown.includes(' ') ? `"${shown}"` : shown} <n> buys a full report for each of the top n, ${credits(REPORT_COST)} each.`;
+
+/** Where an earlier run of this search stopped. A search file the tool cannot read stops the run before anything is sent. */
+function earlierProgress(resultsFile: string, cwd: string): SearchProgress {
+  if (!existsSync(searchFileOf(resultsFile))) {
+    return NO_PROGRESS;
+  }
+  try {
+    return readSearch(resultsFile).progress;
+  } catch (error) {
+    const shown = relative(cwd, resultsFile);
+    throw new UsageError(`${reason(error)}. Delete it and ${shown} to search again from the first page.`);
+  }
+}
+
+/** Why this run has no page to read, or undefined when it has one. */
+function nothingLeftLine({ nextPage, ended }: SearchProgress, pages: number, shown: string, searchFile: string): string | undefined {
+  if (ended || nextPage >= MAX_SEARCH_PAGES) {
+    return `An earlier run read this search to the end of its results, so there is no page left to read and nothing is sent. To search again from the first page, delete ${shown} and ${searchFile}.`;
+  }
+  if (nextPage >= pages) {
+    return `An earlier run read ${count(nextPage, 'page')} of this search, as many as --pages ${pages} asks for, so nothing is sent. Give --pages ${nextPage + 1} or more to read on.`;
+  }
+  return undefined;
 }
 
 /** A results file `reports` can buy reports for, checked before anything is sent. */
@@ -454,7 +502,8 @@ async function runReports(session: Session, { count: asked, budget }: ReportsInp
   }
   print(doneLine(session, shown));
   await printBalanceChange(session);
-  return outcome.reportErrors.length > 0 ? 1 : 0;
+  // Exit 1 says a rerun has more to do. A report that a rerun cannot get leaves nothing to do.
+  return outcome.reportErrors.some((error) => error.askAgain) ? 1 : 0;
 }
 
 /** The last line of a run that ended: where the results are, and what it spent. */

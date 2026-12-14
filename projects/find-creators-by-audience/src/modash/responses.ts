@@ -9,16 +9,17 @@ const share = z.number().min(0, 'a share under 0').max(1, 'a share over 1');
 
 const id = z.union([z.string(), z.number()]).transform(String);
 
-// The API reference marks `name` and `locations` as required. They are read leniently, as in the other projects here:
-// a place with no name is matched on its title, and an answer with no list is read as no places found.
+// The API reference marks `name` as required. It is read leniently: a place with no name is matched on its title.
 export const locationSchema = z.object({
   id: z.number(),
   name: z.string().nullish(),
   title: z.string().min(1),
 });
 
+// The API reference marks `locations` as required. An answer without the list is not a lookup that found nothing:
+// reading it as one would tell the user to fix a location that is correct. Each place is read on its own, by the caller.
 export const locationsResponseSchema = z.object({
-  locations: z.array(z.unknown()).nullish(),
+  locations: z.array(z.unknown()),
 });
 
 /** One slice of an audience: a place, a gender or an age group, with its share of the audience as `weight`. */
