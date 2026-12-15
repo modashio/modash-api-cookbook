@@ -14,6 +14,7 @@ describe('the exit code and the next step of a run', () => {
       [{}, { code: 0, next: undefined }],
       [{ itemsLeft: true }, { code: 1, next: undefined }],
       [{ interrupted: true }, { code: 130, next: RERUN }],
+      [{ interrupted: true, stoppedBy: api(200, 'unexpected_response') }, { code: 130, next: undefined }],
       [{ interrupted: true, stoppedBy: api(401) }, { code: 130, next: RERUN }],
       [{ stoppedBy: api(401) }, { code: 1, next: FIX_FIRST }],
       [{ stoppedBy: new NoAnswerError('instagram/search', new Error('timed out')) }, { code: 1, next: RERUN }],

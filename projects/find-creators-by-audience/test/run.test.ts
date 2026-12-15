@@ -1117,19 +1117,26 @@ describe('command line', () => {
     );
   });
 
-  it('suppresses an earlier retry suggestion when a later paid report has an unreadable answer', async () => {
-    await withApi(exampleApi, async () => assert.equal(await live('find', 'instagram', '--gender', 'female=60'), 0));
-    lines = [];
-    const sent = await withApi(({ url }) => url.endsWith('/1/report')
-      ? { status: 503, body: { error: true, code: 'retry_later', message: 'Retry later' } }
-      : { status: 200, body: { error: false } },
-    async () => assert.equal(await live('reports', resultsPath(), '2'), 1));
-    assert.equal(sent.length, 2);
-    assert.match(out(), /HTTP 503 retry_later/);
-    assert.match(out(), /unexpected_response/);
-    assert.match(out(), /up to 1 more for calls that got no clear answer/);
-    assert.doesNotMatch(out(), /command below|npm run reports|A new run with a token/i);
-  });
+  for (const interrupted of [false, true]) {
+    it(`suppresses an earlier retry suggestion after an unreadable paid report${interrupted ? ' during Ctrl-C' : ''}`, async () => {
+      await withApi(exampleApi, async () => assert.equal(await live('find', 'instagram', '--gender', 'female=60'), 0));
+      lines = [];
+      const sent = await withApi(({ url }) => {
+        if (url.endsWith('/1/report')) {
+          return { status: 503, body: { error: true, code: 'retry_later', message: 'Retry later' } };
+        }
+        if (interrupted) {
+          process.emit('SIGINT');
+        }
+        return { status: 200, body: { error: false } };
+      }, async () => assert.equal(await live('reports', resultsPath(), '2'), interrupted ? 130 : 1));
+      assert.equal(sent.length, 2);
+      assert.match(out(), /HTTP 503 retry_later/);
+      assert.match(out(), /unexpected_response/);
+      assert.match(out(), /up to 1 more for calls that got no clear answer/);
+      assert.doesNotMatch(out(), /command below|npm run reports|A new run with a token/i);
+    });
+  }
 
   it('exits 1 and says to run again when a report fails', async () => {
     await withApi(
