@@ -892,6 +892,19 @@ async function showSavedReports(args: Args, cwd: string, print: Print): Promise<
     }
   }
   const show = async () => {
+    if (repair || example || cache.staged) {
+      // Validate the entire selection under the lock before publishing any recovered page or report.
+      const current = readResultsFile({ resultsFile, count: asked }, cwd, problems);
+      if (problems.length || !isEqual(target, current)) {
+        throw new UsageError('The results changed. Run reports again to read the current file.');
+      }
+      for (const row of changed) {
+        const report = cache.get(row.platform, row.userId);
+        if (!report || !isEqual(withReport(row, search.brief, report), row)) {
+          throw new UsageError('The saved report changed. Run reports again.');
+        }
+      }
+    }
     if (repair) {
       earlierSearch(path, shown, search.brief, search.mock);
     }
@@ -906,13 +919,6 @@ async function showSavedReports(args: Args, cwd: string, print: Print): Promise<
         }
       } catch (error) {
         throw new UsageError(`Cannot recover a saved report. ${reason(error)}`);
-      }
-    }
-    if (repair || example) {
-      // A find can advance the saved page between the first read and taking the lock.
-      const current = readResultsFile({ resultsFile, count: asked }, cwd, problems);
-      if (problems.length || !isEqual(target, current)) {
-        throw new UsageError('The results changed. Run reports again to read the current file.');
       }
     }
     if (example && !repair && !lockExample) {

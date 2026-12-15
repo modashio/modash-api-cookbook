@@ -205,6 +205,36 @@ describe('command line', () => {
     });
   }
 
+  for (const change of ['removed', 'changed']) {
+    it(`does not publish a staged report when the results are ${change} before locking`, async () => {
+      await go('find', 'instagram', '--gender', 'female=60');
+      const path = join(dir, resultsPath());
+      const initial = readFileSync(path, 'utf8');
+      await go('reports', path, '1');
+      writeFileSync(path, initial);
+      const folder = join(dirname(path), 'reports');
+      const report = join(folder, readdirSync(folder)[0] ?? '');
+      renameSync(report, `${report}.tmp`);
+      const staged = readFileSync(`${report}.tmp`, 'utf8');
+      lines = [];
+      const lock = join(dirname(path), 'run.lock');
+      await justBeforeLock(lock, () => {
+        if (change === 'removed') {
+          rmSync(path);
+        } else {
+          const [first, ...others] = initial.split('\n');
+          writeFileSync(path, [JSON.stringify({ ...JSON.parse(first ?? ''), username: 'replacement' }), ...others].join('\n'));
+        }
+      }, async () => {
+        await assert.rejects(go('reports', path, '1', '--max-credits', '0'), problems(/The results changed/));
+      });
+      assert.equal(readFileSync(`${report}.tmp`, 'utf8'), staged);
+      assert.ok(!existsSync(report));
+      assert.ok(!existsSync(lock));
+      assert.deepEqual(lines, []);
+    });
+  }
+
   it('ranks both result lists together before buying the top report and keeps ties stable', async () => {
     const lower = result(1);
     lower.match.audience.genders = [{ code: 'FEMALE', weight: 0.6 }];
