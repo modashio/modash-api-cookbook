@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
@@ -117,7 +118,7 @@ function heldIn(file: string): Held | undefined {
     return { heldBy: undefined, file, running: true };
   }
   const heldBy = holderIn(text);
-  return { heldBy, file, running: heldBy === undefined || isAlive(heldBy.pid) };
+  return { heldBy, file, running: heldBy === undefined || isAlive(heldBy) };
 }
 
 function create(path: string, text: string): boolean {
@@ -164,12 +165,26 @@ function holderIn(text: string): Holder | undefined {
   }
 }
 
-/** Signal 0 checks that the process exists without touching it. EPERM means it exists and belongs to another user. */
-function isAlive(pid: number): boolean {
+/** Signal 0 detects a dead process. A newer process with the same id cannot own an older lock. */
+function isAlive({ pid, startedAt }: Holder): boolean {
   try {
     process.kill(pid, 0);
-    return true;
   } catch (error) {
-    return systemCode(error) === 'EPERM';
+    return systemCode(error) !== 'ESRCH';
+  }
+  const locked = Date.parse(startedAt);
+  if (!Number.isFinite(locked) || new Date(locked).toISOString() !== startedAt) {
+    return true;
+  }
+  try {
+    // ps gives whole seconds. A start in the same second is inconclusive, so leave that lock alone.
+    const start = execFileSync('/bin/ps', ['-p', String(pid), '-o', 'lstart='], {
+      env: { LC_ALL: 'C', TZ: 'UTC0' }, encoding: 'utf8', stdio: 'pipe', timeout: 1000,
+    });
+    const born = Date.parse(`${start.trim()} UTC`);
+    return !Number.isFinite(born) || born <= locked || born > Date.now();
+  } catch {
+    // No reliable process start time on this system.
+    return true;
   }
 }

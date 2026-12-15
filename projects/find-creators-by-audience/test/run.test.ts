@@ -1060,7 +1060,7 @@ describe('command line', () => {
       if (cached) {
         assert.equal(await go('reports', other, '1'), 0);
       }
-      const wrong = readFileSync(other, 'utf8');
+      const wrong: string = readFileSync(other, 'utf8');
       writeFileSync(path, wrong);
       await assert.rejects(go('reports', path, '1'), problems(/different search/));
       await assert.rejects(go(...find, '--pages', '2'), problems(/different search/));
@@ -1832,7 +1832,7 @@ describe('one find at a time', () => {
   const lockIn = (name: string) => join(dir, 'output', name);
   const holdLock = (name: string, pid: number) => {
     mkdirSync(dirname(lockIn(name)), { recursive: true });
-    writeFileSync(lockIn(name), JSON.stringify({ pid, startedAt: '2026-01-10T09:00:00.000Z' }));
+    writeFileSync(lockIn(name), JSON.stringify({ pid, startedAt: pid === process.pid ? new Date().toISOString() : '2026-01-10T09:00:00.000Z' }));
   };
   const jsonlFiles = () => (existsSync(join(dir, 'output')) ? readdirSync(join(dir, 'output'), { recursive: true, encoding: 'utf8' }).filter((name) => name.endsWith('.jsonl')) : []);
 
@@ -1846,7 +1846,7 @@ describe('one find at a time', () => {
     holdLock('mock/run.lock', process.pid);
     await assert.rejects(go('find', 'instagram', '--gender', 'female=60'), (error: unknown) => {
       assert.ok(error instanceof UsageError);
-      assert.match(error.message, new RegExp(`^Another run \\(process ${process.pid}, started 2026-01-10T09:00:00\\.000Z\\) is using the output files: output/mock/run\\.lock is there\\.`));
+      assert.match(error.message, new RegExp(`^Another run \\(process ${process.pid}, started [0-9T:.-]+Z\\) is using the output files: output/mock/run\\.lock is there\\.`));
       assert.match(error.message, /If no run is going, delete output\/mock\/run\.lock and run the same command again\./);
       return true;
     });
@@ -1946,12 +1946,12 @@ describe('find-example and other runs in its folder', () => {
 
   it('refuses to start while another run holds its folder, and deletes nothing', async () => {
     assert.equal(await go('find-example'), 0);
-    writeFileSync(example('run.lock'), JSON.stringify({ pid: process.pid, startedAt: '2026-01-10T09:00:00.000Z' }));
+    writeFileSync(example('run.lock'), JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }));
     const before = readdirSync(example(), { recursive: true, encoding: 'utf8' }).sort();
     lines = [];
     await assert.rejects(go('find-example'), (error: unknown) => {
       assert.ok(error instanceof UsageError);
-      assert.match(error.message, /^Another run \(process \d+, started 2026-01-10T09:00:00\.000Z\) is using the output files: output\/example\/run\.lock is there\./);
+      assert.match(error.message, /^Another run \(process \d+, started [0-9T:.-]+Z\) is using the output files: output\/example\/run\.lock is there\./);
       assert.ok(error.message.endsWith(`\n${MOCK_REFUSED}`));
       return true;
     });

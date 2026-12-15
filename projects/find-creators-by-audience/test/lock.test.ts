@@ -14,7 +14,8 @@ const LOCK_MODULE = fileURLToPath(new URL('../src/lock.ts', import.meta.url));
 
 /** A process id that no running process has: one of a process that has ended. */
 const endedPid = (): number => spawnSync(process.execPath, ['-e', '']).pid ?? 0;
-const holderText = (pid: number) => JSON.stringify({ pid, startedAt: '2026-01-10T09:00:00.000Z' });
+const activeStart = new Date().toISOString();
+const holderText = (pid: number) => JSON.stringify({ pid, startedAt: pid === process.pid ? activeStart : '2026-01-10T09:00:00.000Z' });
 
 /**
  * One racer: waits for `startAt`, takes the lock, and when it wins, holds it for 3 seconds while the other racers try,
@@ -110,6 +111,26 @@ describe('the lock file', () => {
     assert.ok(existsSync(path));
   });
 
+  it('distinguishes an active owner from a reused pid and leaves an uncertain lock in place', { skip: !existsSync('/bin/ps') }, () => {
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)']);
+    try {
+      assert.ok(child.pid);
+      for (const startedAt of [new Date().toISOString(), 'bad date']) {
+        const owner: string = JSON.stringify({ pid: child.pid, startedAt });
+        writeFileSync(path, owner);
+        assert.ok('heldBy' in takeLock(path, new Date()));
+        assert.equal(readFileSync(path, 'utf8'), owner);
+      }
+      writeFileSync(path, JSON.stringify({ pid: child.pid, startedAt: '2020-01-01T00:00:00.000Z' }));
+      const lock = takeLock(path, new Date());
+      assert.ok(!('heldBy' in lock));
+      assert.equal(lock.tookOverFrom?.pid, child.pid);
+      lock.release();
+    } finally {
+      child.kill();
+    }
+  });
+
   it('takes over a lock whose run ended, and says from which run', () => {
     const ended = endedPid();
     writeFileSync(path, holderText(ended));
@@ -126,7 +147,7 @@ describe('the lock file', () => {
     writeFileSync(path, stale);
     writeFileSync(takeoverFileOf(path), holderText(process.pid));
     const held = takeLock(path, new Date());
-    assert.deepEqual(held, { heldBy: { pid: process.pid, startedAt: '2026-01-10T09:00:00.000Z' }, file: takeoverFileOf(path), running: true });
+    assert.deepEqual(held, { heldBy: { pid: process.pid, startedAt: activeStart }, file: takeoverFileOf(path), running: true });
     assert.equal(readFileSync(path, 'utf8'), stale);
   });
 
@@ -164,7 +185,8 @@ describe('the lock file', () => {
 describe('a run that is slow to take over a stale lock', () => {
   let dir: string;
   let path: string;
-  const at = (second: number) => new Date(Date.UTC(2026, 0, 10, 9, 0, second));
+  const start = Date.now();
+  const at = (second: number) => new Date(start + second * 1000);
   const slowRun = (step: LockStep, meanwhile: () => void): Lock | Held =>
     takeLock(path, at(1), (reached) => {
       if (reached === step) {
