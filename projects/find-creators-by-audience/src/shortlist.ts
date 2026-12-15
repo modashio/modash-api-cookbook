@@ -6,7 +6,7 @@ import { classify, isKnown, type KnownError, stopsTheRun } from './error-kind.js
 import { type ModashReads, SEARCH_PAGE_SIZE } from './modash/reads.js';
 import type { ReportProfile, SearchRow } from './modash/responses.js';
 import type { ReportCache } from './report-cache.js';
-import type { SearchProgress } from './search-file.js';
+import type { SearchProgress, StoredSearch } from './search-file.js';
 import { matchedShares, PLACE_KINDS, reportShares, reviewOf } from './shares.js';
 import { type Store, StoreWriteError } from './store.js';
 
@@ -26,6 +26,7 @@ export const creatorSchema = z.object({
   followers: z.number().nullable(),
   /** The search that returned the creator, in words. */
   search: z.string(),
+  mock: z.boolean().optional(),
   locationIds: z.array(z.number()).optional(),
   /** The creator's place in that search's results. 1 is the largest share of the audience the search sorted by. */
   rank: z.number().int().positive(),
@@ -42,11 +43,14 @@ export const creatorSchema = z.object({
 export type Creator = z.infer<typeof creatorSchema>;
 
 /** Older results carried only the printed search description. New location searches require the ordered IDs too. */
-export function belongsToSearch(creator: Creator, brief: ResolvedBrief, requireIds: boolean): boolean {
+export function belongsToSearch(creator: Creator, brief: ResolvedBrief, expected: Pick<StoredSearch, 'mock' | 'modeRequired' | 'locationIdsRequired'>): boolean {
   if (creator.platform !== brief.platform || creator.search !== describeBrief(brief)) {
     return false;
   }
-  return creator.locationIds === undefined ? !requireIds : isEqual(creator.locationIds, brief.locations.map(({ id }) => id));
+  if (creator.mock === undefined ? expected.modeRequired : creator.mock !== expected.mock) {
+    return false;
+  }
+  return creator.locationIds === undefined ? !expected.locationIdsRequired : isEqual(creator.locationIds, brief.locations.map(({ id }) => id));
 }
 
 /** True when a report was bought for the creator and its row says so, also a report that had no audience. */
@@ -72,6 +76,7 @@ export function updatedRow(previous: Creator, found: Creator): Creator {
 export const creatorIn = (value: unknown): Creator | undefined => creatorSchema.safeParse(value).data;
 
 interface SearchOptions {
+  mock?: boolean;
   brief: ResolvedBrief;
   /** Pages of results the search reads in all, over every run. The run reads fewer when the results end sooner. */
   pages: number;
@@ -130,7 +135,7 @@ export interface SearchOutcome extends Stop {
  * file, so a rerun pays for no page twice and loses none. A page that fails ends the run. An empty page does not: the
  * API can return one while its total says more remain, and it costs nothing.
  */
-export async function searchCreators({ brief, pages, reads, store, progress, saveProgress, shouldStop, onPage }: SearchOptions): Promise<SearchOutcome> {
+export async function searchCreators({ mock, brief, pages, reads, store, progress, saveProgress, shouldStop, onPage }: SearchOptions): Promise<SearchOutcome> {
   const outcome: SearchOutcome = { creators: [], pagesRead: 0, withoutUserId: 0, unreadable: 0, repeated: 0, emptyPages: 0 };
   // Ranks go on from the last one an earlier run stored.
   let lastRank = max(store.all().map(({ rank }) => rank)) ?? 0;
@@ -171,9 +176,9 @@ export async function searchCreators({ brief, pages, reads, store, progress, sav
         const before = store.get(creatorKey({ platform: brief.platform, userId: row.userId }));
         if (before === undefined) {
           lastRank += 1;
-          return creatorFrom(row, lastRank, brief, matched);
+          return creatorFrom(row, lastRank, brief, matched, mock);
         }
-        return updatedRow(before, creatorFrom(row, before.rank, brief, matched));
+        return updatedRow(before, creatorFrom(row, before.rank, brief, matched, mock));
       });
       const returned = answer.rows.length + answer.unreadable;
       // A page can come back short, or empty, with more results to come, so the end is where the total says.
@@ -226,7 +231,7 @@ export async function searchCreators({ brief, pages, reads, store, progress, sav
 
 const hasUserId = (row: SearchRow): row is SearchRow & { userId: string } => typeof row.userId === 'string' && /\S/.test(row.userId);
 
-function creatorFrom(row: SearchRow & { userId: string }, rank: number, brief: ResolvedBrief, matched: Creator['matched']): Creator {
+function creatorFrom(row: SearchRow & { userId: string }, rank: number, brief: ResolvedBrief, matched: Creator['matched'], mock?: boolean): Creator {
   return {
     platform: brief.platform,
     userId: row.userId,
@@ -235,6 +240,7 @@ function creatorFrom(row: SearchRow & { userId: string }, rank: number, brief: R
     url: row.profile?.url ?? null,
     followers: row.profile?.followers ?? null,
     search: describeBrief(brief),
+    ...(mock === undefined ? {} : { mock }),
     ...(brief.locations.length ? { locationIds: brief.locations.map(({ id }) => id) } : {}),
     rank,
     matched,

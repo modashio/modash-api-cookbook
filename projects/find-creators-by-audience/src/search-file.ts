@@ -30,6 +30,7 @@ export const NO_PROGRESS: SearchProgress = { nextPage: 0, ended: false };
 const storedSearchSchema = z.object({
   /** True when the results came from the invented creators. A run with a token never buys reports for them. */
   mock: z.boolean(),
+  modeRequired: z.literal(true).optional(),
   locationIdsRequired: z.literal(true).optional(),
   brief: z.object({
     platform: z.enum(PLATFORMS),
@@ -51,6 +52,7 @@ const storedSearchSchema = z.object({
 
 export interface StoredSearch {
   mock: boolean;
+  modeRequired?: true;
   locationIdsRequired?: true;
   brief: ResolvedBrief;
   progress: SearchProgress;
@@ -111,7 +113,7 @@ export function recoverSearch(resultsFile: string, brief: ResolvedBrief, mock: b
   const current = hasSearch(resultsFile) ? readSearch(resultsFile) : undefined;
   const staged = stagedSearch(resultsFile, current, brief, mock);
   const selected = staged?.search ?? current;
-  if (selected?.pending?.some((row) => !belongsToSearch(row, brief, selected.locationIdsRequired === true))) {
+  if (selected?.pending?.some((row) => !belongsToSearch(row, brief, selected))) {
     throw new Error('The saved page contains a creator from a different search. Restore the matching search file');
   }
   if (staged) {

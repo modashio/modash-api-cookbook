@@ -244,6 +244,38 @@ describe('command line', () => {
     });
   }
 
+  it('rejects mock rows in live results or pending pages with identical filters before any request', async () => {
+    const find = ['find', 'instagram', '--gender', 'female=60'];
+    await go(...find);
+    const mock = join(dir, resultsPath());
+    const file = mock.replace('/mock/', '/');
+    const side = file.replace('.jsonl', '.search.json');
+    await withApi(exampleApi, async () => assert.equal(await live(...find), 0));
+    const real = readFileSync(file, 'utf8');
+    const metadata = JSON.parse(readFileSync(side, 'utf8'));
+    const sent = await withApi(exampleApi, async () => {
+      const reject = async () => {
+        await assert.rejects(live('reports', file, '1'), problems(/different search/));
+        await assert.rejects(live(...find), problems(/different search/));
+      };
+      writeFileSync(file, readFileSync(mock));
+      await reject();
+      await go('reports', mock, '1');
+      writeFileSync(file, readFileSync(mock));
+      await reject();
+      const row = JSON.parse(readFileSync(mock, 'utf8').split('\n')[0] ?? '');
+      writeFileSync(file, real);
+      writeFileSync(side, JSON.stringify({ ...metadata, pending: [row] }));
+      await reject();
+      delete row.mock;
+      writeFileSync(side, JSON.stringify(metadata));
+      writeFileSync(file, JSON.stringify(row) + '\n');
+      await reject();
+    });
+    assert.deepEqual(sent, []);
+    assert.equal(accountReads, 0);
+  });
+
   it('rechecks legacy reports with ambiguous place names without buying them again', async () => {
     await findThenReports(go, 1, 'instagram', '--gender', 'female=60');
     const file = join(dir, resultsPath());

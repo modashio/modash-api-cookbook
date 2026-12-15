@@ -645,16 +645,21 @@ async function runFind(session: Session, { source, pages, budget }: FindInput, r
   const resultsFile = resultsFileFor(root, brief);
   const shown = relative(cwd, resultsFile);
   let legacyLocations = false;
+  let legacyMode = false;
   if (existsSync(resultsFile)) {
     try {
-      const requireIds = brief.locations.length > 0 && hasSearch(resultsFile) && previewSearch(resultsFile).locationIdsRequired === true;
+      const metadata = earlierSearch(resultsFile, shown, brief, source.kind === 'mock', true);
+      const expected = { ...metadata, mock: source.kind === 'mock' };
       let mismatch = false;
       readRows(resultsFile, { keyOf: creatorKey, rowIn: (value) => {
         const row = creatorIn(value);
         if (row && row.locationIds === undefined) {
           legacyLocations = true;
         }
-        if (row && !belongsToSearch(row, brief, requireIds)) {
+        if (row && row.mock === undefined) {
+          legacyMode = true;
+        }
+        if (row && !belongsToSearch(row, brief, expected)) {
           mismatch = true;
         }
         return row;
@@ -690,10 +695,11 @@ async function runFind(session: Session, { source, pages, budget }: FindInput, r
   printPlan(session, findPlanLine(pages - progress.nextPage, budget));
 
   let saves = earlier?.saves ?? 0;
+  const requireMode = !legacyMode && (earlier === undefined || earlier.modeRequired === true);
   const requireIds = brief.locations.length > 0 && !legacyLocations && (earlier === undefined || earlier.locationIdsRequired === true);
   const search = (next: SearchProgress, pending?: Creator[]): StoredSearch => {
     saves += 1;
-    return { mock: source.kind === 'mock', brief, progress: next, pending, saves, ...(requireIds ? { locationIdsRequired: true } : {}) };
+    return { mock: source.kind === 'mock', brief, progress: next, pending, saves, ...(requireMode ? { modeRequired: true } : {}), ...(requireIds ? { locationIdsRequired: true } : {}) };
   };
   const store = writableStore(resultsFile, shown, () => writeSearch(resultsFile, search(progress)));
   const saveProgress = (next: SearchProgress, pending: Creator[]) => {
@@ -715,7 +721,7 @@ async function runFind(session: Session, { source, pages, budget }: FindInput, r
     stop,
     async (shouldStop) => {
       await readBalanceBefore(session);
-      return searchCreators({ brief, pages, reads, store, progress, saveProgress, shouldStop, onPage: (page) => printIfAny(print, pageLines(page, brief)) });
+      return searchCreators({ mock: source.kind === 'mock', brief, pages, reads, store, progress, saveProgress, shouldStop, onPage: (page) => printIfAny(print, pageLines(page, brief)) });
     },
     {
       onFirst: () => print('\nStopping after the call in progress. Press Ctrl-C again to stop now.'),
@@ -802,8 +808,11 @@ function finishEarlierSave(resultsFile: string, shown: string, { pending = [], .
 }
 
 /** The search an earlier run left. A search file the tool cannot read stops the run before anything is sent. */
-function earlierSearch(resultsFile: string, shown: string, brief: ResolvedBrief, mock: boolean): StoredSearch | undefined {
+function earlierSearch(resultsFile: string, shown: string, brief: ResolvedBrief, mock: boolean, preview = false): StoredSearch | undefined {
   try {
+    if (preview) {
+      return hasSearch(resultsFile) ? previewSearch(resultsFile) : undefined;
+    }
     recoverSearch(resultsFile, brief, mock);
     return hasSearch(resultsFile) ? readSearch(resultsFile) : undefined;
   } catch (error) {
@@ -880,7 +889,7 @@ function readResultsFile({ resultsFile, count: asked, source }: Pick<ReportsInpu
   const fixtures = search.mock ? (source?.kind === 'mock' ? source.fixtures : loadFixtures()) : undefined;
   const ids = fixtures && new Set(fixtures.creators.map(creatorKey));
   const check = (creator: Creator | undefined): Creator | undefined => {
-    if (creator && !belongsToSearch(creator, search.brief, search.locationIdsRequired === true)) {
+    if (creator && !belongsToSearch(creator, search.brief, search)) {
       problems.push(`${shown} contains a creator from a different search. Restore the matching results and search files together.`);
       return undefined;
     }
