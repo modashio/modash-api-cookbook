@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import fs, { fstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { it } from 'node:test';
@@ -89,4 +91,24 @@ it('ignores a missing or nonregular temporary file and never follows a linked de
   assert.deepEqual(stagedJson(path), { count: 12 });
   assert.throws(() => recoverJson(path, () => true), /not a regular file/);
   assert.equal(readFileSync(other, 'utf8'), 'untouched');
+});
+
+it('keeps a staged answer when a Unix socket blocks its destination', { skip: process.platform === 'win32' }, async (t) => {
+  // Unix socket names have a short length limit, so avoid a long system temp path.
+  const dir = mkdtempSync('/tmp/audience-save-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'answer.json');
+  saveJson(path, { count: 12 });
+  renameSync(path, `${path}.tmp`);
+  const server = createServer().listen(path);
+  try {
+    await once(server, 'listening');
+    assert.deepEqual(stagedJson(path), { count: 12 });
+    assert.throws(() => recoverJson(path, () => true), /not a regular file\. Move it away to recover/);
+    assert.ok(fs.lstatSync(path).isSocket());
+  } finally {
+    await server[Symbol.asyncDispose]();
+  }
+  recoverJson(path, () => true);
+  assert.equal(JSON.parse(readFileSync(path, 'utf8')).count, 12);
 });

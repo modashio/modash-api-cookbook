@@ -10,8 +10,12 @@ function readRegularFile(path: string): Buffer | undefined {
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (error) {
-    const code = systemCode(error);
-    if (code === 'ENOENT' || code === 'ELOOP' || code === 'ENXIO' || code === 'EISDIR') {
+    if (systemCode(error) === 'ENOENT') {
+      return undefined;
+    }
+    // Opening a socket or link can fail with different system errors across platforms.
+    const named = lstatSync(path, { throwIfNoEntry: false });
+    if (named && !named.isFile()) {
       return undefined;
     }
     throw error;
