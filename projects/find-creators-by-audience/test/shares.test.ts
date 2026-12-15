@@ -216,6 +216,10 @@ describe('shares read from a search result and a report', () => {
     });
     const unclear = known(reportShares(bare, { ...thinAudience, geoCities: [ambiguous] }, cities));
     assert.deepEqual(unclear.locations.map((location) => location.share), [null, null]);
+    const noNames = { ...bare, locations: bare.locations.map((where) => ({ ...where, name: where.title })) };
+    const fallback = known(reportShares(noNames, { ...thinAudience, geoCities: [ambiguous] }, cities));
+    assert.deepEqual(fallback.locations.map((location) => location.share), [null, null]);
+    assert.equal(reviewOf(noNames, fallback).length, 2);
   });
 
   it('gives no figure for a city or a state whose name is in the list twice', () => {

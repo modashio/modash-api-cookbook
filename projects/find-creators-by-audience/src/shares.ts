@@ -64,6 +64,13 @@ function placeById(geo: MatchedAudience['geo'], id: number): { kind: PlaceKind; 
   return undefined;
 }
 
+/** A missing dictionary name falls back to the full title. Its first part can still collide with a bare name. */
+export function sharesPlaceName(locations: ResolvedLocation[], location: ResolvedLocation): boolean {
+  const names = (place: ResolvedLocation) => [place.name, place.title.split(',')[0] ?? place.title].map((name) => name.trim().toLowerCase());
+  const own = names(location);
+  return locations.some((other) => other.id !== location.id && names(other).some((name) => own.includes(name)));
+}
+
 /**
  * The same shares read from a full report. `matched` is what the search result gave, which carries each place's code.
  * A report lists places by name and code, not by location id.
@@ -79,7 +86,7 @@ export function reportShares(brief: ResolvedBrief, audience: ReportAudience | nu
   const { gender, credibility } = sharedShares(brief, audience);
   return {
     locations: brief.locations.map((location, i) => {
-      const sharedName = brief.locations.some((other) => other.id !== location.id && sameText(other.name, location.name));
+      const sharedName = sharesPlaceName(brief.locations, location);
       return { title: location.title, share: placeShare(audience, location, matched?.locations[i], sharedName) };
     }),
     gender,
