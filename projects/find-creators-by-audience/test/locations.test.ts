@@ -36,7 +36,7 @@ describe('locations', () => {
 
   it('says so when the dictionary returns nothing', async () => {
     const { problems } = await resolve([], 'Atlantis');
-    assert.match(problems[0] ?? '', /no location titled "Atlantis"\. It returned nothing for that text\. Try npm run locations -- instagram <part of the name>\./);
+    assert.match(problems[0] ?? '', /no location titled "Atlantis"\. It returned nothing for that text\. Try part of the name\./);
   });
 
   it('says the list may be cut off, not that the place is missing, when the lookup returned as many as it asked for', async () => {

@@ -531,7 +531,7 @@ The common ones first:
 - **`MODASH_API_TOKEN must be one line with no spaces`.** The token was pasted with a space or a line break inside it. The run does not start. Set it again as one line. A line break at the end is trimmed. The tool never prints the value.
 - **Two runs at once.** A second writer to the same results folder stops and names `output/run.lock`. A second count of the same market names its `count-….lock` file. A `find-example` while another `find-example`, or a `reports` run on its results, is going names `output/example/run.lock`. Wait for the first to end. If no run is going, delete the file the message names. A lock left by a run that is no longer alive is taken over by the next run.
 - **No credits left.** The run stops with `not_enough_credits` and prints what it spent. Top up, then run the same command again.
-- **A location not found.** The run does not start. Run `npm run locations` and copy a title in full.
+- **A location not found.** The tool prints a free lookup command on its own line. Paste it, adjust the search text if needed, and copy a title in full. A mock run includes `--mock` in the command.
 
 The rest:
 

@@ -228,6 +228,37 @@ describe('command line', () => {
     assert.deepEqual(resultLines().map((line) => JSON.parse(line).userId), ['1', '2', '3']);
   });
 
+  it('collects independent missing values, invalid filters, environment and file problems', async () => {
+    await assert.rejects(go('find', 'instagram', '--pages', '--gender', 'invalid', '--age', 'invalid'),
+      problems(/--pages takes a value/, /--gender takes a value and a share/, /--age takes a value and a share/));
+    await assert.rejects(run({ argv: ['reports', 'absent.jsonl', 'oops'], env: { MODASH_API_TOKEN: 'bad token' }, cwd: dir, print }),
+      problems(/MODASH_API_TOKEN must/, /whole number of reports/, /absent.jsonl is not there/));
+    assert.deepEqual(readdirSync(dir), []);
+  });
+
+  it('prints a shell-quoted location lookup on its own line and preserves explicit or default mock mode', async () => {
+    const title = "O'X$ Town";
+    for (const argv of [['find', 'instagram', '--location', `${title}=25`], ['coverage', 'instagram', '--creator-location', title, '--mock']]) {
+      await assert.rejects(go(...argv), (error: unknown) => {
+        assert.ok(error instanceof UsageError);
+        const command = error.message.split('\n').find((line) => line.startsWith('npm run locations '));
+        assert.equal(command, "npm run locations -- instagram --mock -- 'O'\\''X$'");
+        return true;
+      });
+    }
+    await withApi(() => ({ status: 200, body: { locations: [] } }), async () => {
+      assert.equal(await live('find', 'instagram', '--location', 'Atlantis=25'), 1);
+    });
+    assert.match(out(), /^npm run locations -- instagram -- 'Atla'$/m);
+  });
+
+  it('prints a usable report command for budgets too large to print in plain digits', async () => {
+    assert.equal(await go('find', 'instagram', '--gender', 'female=60', '--max-credits', '1000000000000000000000'), 0);
+    const file = resultsPath();
+    assert.ok(lines.includes(`npm run reports -- "${file}" 1 --mock --max-credits 1`));
+    assert.equal(await go('reports', file, '1', '--mock', '--max-credits', '1'), 0);
+  });
+
   it('offers an explicit mock report, a free saved read or an estimate within the original budget', async () => {
     assert.equal(await go('find', 'instagram', '--gender', 'female=60', '--max-credits', '0.15'), 0);
     assert.ok(lines.includes('npm run estimate -- --reports 1 --max-credits 0.15'));

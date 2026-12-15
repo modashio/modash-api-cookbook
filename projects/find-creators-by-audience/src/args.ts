@@ -286,7 +286,17 @@ export function readArgs(argv: string[]): Args | 'help' {
   if (prefix.includes('--help') || prefix.includes('-h')) {
     return 'help';
   }
-  const { tokens } = parseArgs({ args: prefix, allowPositionals: true, options: OPTION_TYPES, tokens: true, strict: false });
+  // A missing value must not swallow the next option and hide its own validation errors.
+  const missing = new Set<number>();
+  const args = prefix.map((arg, i) => {
+    const name = arg.slice(2);
+    if (arg.startsWith('--') && (takesOneValue(name) || name === 'location') && /^--|^-[a-z]/i.test(prefix[i + 1] ?? '')) {
+      missing.add(i);
+      return `${arg}=`;
+    }
+    return arg;
+  });
+  const { tokens } = parseArgs({ args, allowPositionals: true, options: OPTION_TYPES, tokens: true, strict: false });
   // Node reads an unknown option as one with no value, so the word after it would count as an argument. It is taken
   // as that option's value instead, so `--reprots 2` is one problem, not two.
   const isUnknownOptionsValue = (i: number): boolean => {
@@ -305,7 +315,7 @@ export function readArgs(argv: string[]): Args | 'help' {
   const problems: string[] = [];
   const unknown: string[] = [];
   for (const token of optionTokens) {
-    readOption(token, options, problems, unknown);
+    readOption(missing.has(token.index) ? { ...token, value: undefined } : token, options, problems, unknown);
   }
   if (unknown.length > 0) {
     problems.push(`Unknown option${unknown.length === 1 ? '' : 's'} ${uniq(unknown).join(', ')}. Add -h to list the options.`);

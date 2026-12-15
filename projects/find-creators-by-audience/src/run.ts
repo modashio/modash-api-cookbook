@@ -253,6 +253,12 @@ async function startCommand(args: Args, env: NodeJS.ProcessEnv, example: boolean
   // A mock run that does not start says once that it cost nothing, whether the arguments or a later check refused it.
   const footer = mock ? `\n${MOCK_REFUSED}` : '';
   if (input === undefined) {
+    if (args.command === 'reports') {
+      const { resultsFile, count } = readReportsPositionals(args.values, []);
+      if (resultsFile) {
+        readResultsFile({ resultsFile, count }, cwd, problems);
+      }
+    }
     const message = problemsMessage(problems);
     throw new UsageError(`${message}${showUsage ? `\n\n${USAGE}` : ''}${footer}`);
   }
@@ -300,21 +306,22 @@ async function runCommand(input: Input, problems: string[], cwd: string, print: 
     checkDestination(input, cwd);
   }
   const session = openSession(input, cwd, print);
+  const suggestions: string[] = [];
   const lookedUp = input.command === 'find' ? input.brief.locations.length > 0 : input.command === 'coverage' && input.market.location !== undefined;
   try {
     switch (input.command) {
       case 'locations':
         return await runLocations(session, input);
       case 'coverage': {
-        const market = await resolveMarket(input, session.reads, problems);
-        throwProblems(problems);
+        const market = await resolveMarket(input, session.reads, problems, suggestions);
+        checkLocations(problems, suggestions, input.platform, source.kind === 'mock');
         // Two counts of one market would both pay for the same searches, so each market has its own lock.
         const countFile = countFileFor(outputRoot(input, cwd), market);
         return await whileLocked(session, countLockOf(countFile), () => runCoverage(session, input, market, countFile));
       }
       case 'find': {
-        const brief = await resolveBrief(input, session.reads, problems);
-        throwProblems(problems);
+        const brief = await resolveBrief(input, session.reads, problems, suggestions);
+        checkLocations(problems, suggestions, brief.platform, source.kind === 'mock');
         const root = outputRoot(input, cwd);
         return await whileLocked(session, join(root, 'run.lock'), () => runFind(session, input, root, brief));
       }
@@ -500,13 +507,25 @@ function forgetCount(countFile: string, shown: string, print: Print): void {
 
 const RERUN_LOOKUP = 'Run the same command again: the lookup is free.';
 
-async function resolveBrief({ brief }: FindInput, reads: ModashReads, problems: string[]): Promise<ResolvedBrief> {
-  return { ...brief, locations: await resolveLocations(reads, brief.platform, brief.locations, problems) };
+/** Keep generated commands separate from user and API text in the problem list. */
+function checkLocations(problems: string[], suggestions: string[], platform: string, mock: boolean): void {
+  if (problems.length === 0) {
+    return;
+  }
+  const commands = suggestions.slice(0, 20).map((text) => {
+    const literal = text.replace(/[\x00-\x1f\x7f]/g, ' ').replaceAll("'", "'\\''");
+    return `npm run locations -- ${platform}${mock ? ' --mock' : ''} -- '${literal}'`;
+  });
+  throw new UsageError([problemsMessage(problems), ...commands].join('\n'));
 }
 
-async function resolveMarket({ platform, market }: CoverageInput, reads: ModashReads, problems: string[]): Promise<Market> {
+async function resolveBrief({ brief }: FindInput, reads: ModashReads, problems: string[], suggestions: string[]): Promise<ResolvedBrief> {
+  return { ...brief, locations: await resolveLocations(reads, brief.platform, brief.locations, problems, '--location', suggestions) };
+}
+
+async function resolveMarket({ platform, market }: CoverageInput, reads: ModashReads, problems: string[], suggestions: string[]): Promise<Market> {
   const asked = market.location === undefined ? [] : [{ title: market.location, share: 0 }];
-  const [where] = await resolveLocations(reads, platform, asked, problems, '--creator-location');
+  const [where] = await resolveLocations(reads, platform, asked, problems, '--creator-location', suggestions);
   return { platform, followers: market.followers, location: where && { id: where.id, title: where.title } };
 }
 
@@ -676,7 +695,9 @@ function reportsNext({ input, cwd, print }: Session, path: string, rows: Creator
   }
   const mock = input.source.kind === 'mock' ? ' --mock' : '';
   const label = cost === 0 ? 'Show the saved report for free.' : `Get the top creator's report for at most ${credits(cost)}.`;
-  return [label, `npm run reports -- "${relative(cwd, path)}" 1${mock} --max-credits ${cost === 0 ? 0 : budget}`];
+  // Very large numbers print in exponent notation, which the CLI rejects. One purchase needs only its exact cost.
+  const limit = cost === 0 || budget > Number.MAX_SAFE_INTEGER ? cost : budget;
+  return [label, `npm run reports -- "${relative(cwd, path)}" 1${mock} --max-credits ${limit}`];
 }
 
 /**
