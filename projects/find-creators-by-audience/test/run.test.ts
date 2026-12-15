@@ -449,6 +449,7 @@ describe('command line', () => {
         filter: { influencer: { location: [1001], followers: { min: 10_000 }, hasAudienceData } },
       })),
     );
+    assert.match(out(), /Live mode\. This run makes 2 searches/);
     assert.match(out(), /Without audience data: +100 {3}\(10% of all creators\)/);
     assert.equal(lines.at(-1), 'Credits this run: 0.02.');
   });
@@ -472,7 +473,8 @@ describe('command line', () => {
       },
     );
     assert.match(out(), /Stopped: tiktok\/search: HTTP 401 api_token_invalid/);
-    assert.equal(lines.at(-1), 'Credits this run: 0. Once the problem above is fixed, the same command carries on from there.');
+    assert.match(out(), /Once the problem above is fixed, use the command below to continue/);
+    assert.equal(lines.at(-1), 'Credits this run: 0.');
   });
 
   it('coverage lists every problem with its options before any call', async () => {
@@ -899,8 +901,9 @@ describe('command line', () => {
     assert.equal(requests.length, 2);
     assert.match(out(), /at most 2 credits\. Its budget is 1\.5 credits\. The run stops before the call that would go over\./);
     assert.match(out(), /Stopped: the next call could take this run over its budget of 1\.5 credits \(spent or held 1\)/);
-    assert.match(lines.at(-1) ?? '', /^Credits this run: 1\. Every result answered so far is in output\/results-instagram-[0-9a-f]{8}\.jsonl\.$/);
-    assert.match(out(), /Run the same command again with the same budget/);
+    assert.match(out(), /Live mode\. This run buys up to 2 reports/);
+    assert.match(out(), /Every result answered so far is in output\/results-instagram-[0-9a-f]{8}\.jsonl\.\nA new run.*\nnpm run reports .*\nCredits this run: 1\.$/);
+    assert.match(out(), /Use the command below with the same budget/);
   });
 
   it('keeps the original filters, pages and implicit mock mode in an interrupted find command', async () => {
@@ -937,10 +940,14 @@ describe('command line', () => {
     assert.equal(await findThenReports(withBudget, 2, 'instagram', '--gender', 'female=60'), 1);
     assert.equal(
       lines.at(-1),
-      `Mock mode: the answers came from the invented creators, and nothing was spent. A run with a token costs 1 credit for this. Every result answered so far is in ${resultsPath()}.`,
+      'Mock mode: the answers came from the invented creators, and nothing was spent. A run with a token costs 1 credit for this.',
     );
+    assert.ok(lines.includes(`Every result answered so far is in ${resultsPath()}.`));
+    assert.doesNotMatch(out(), /Run the same command again/);
+    assert.ok(lines.includes('The command below stays in mock mode and spends nothing.'));
+    assert.match(lines.at(-2) ?? '', /^npm run reports .*--mock --max-credits 1\.5$/);
     assert.doesNotMatch(out(), /Credits this run/);
-    assert.match(out(), /Run the same command again with the same budget/);
+    assert.match(out(), /Use the command below with the same budget/);
     lines = [];
     assert.equal(await go('reports', resultsPath(), '2'), 0);
     assert.deepEqual(lines.filter((line) => line.startsWith('report @')).map((line) => line.split('\n')[0]), ['report @example_dancer (bought by an earlier run, so free now)', 'report @example_runner']);
@@ -960,7 +967,7 @@ describe('command line', () => {
       },
     );
     assert.match(out(), /Stopped: instagram\/search: HTTP 401 api_token_invalid/);
-    assert.match(lines.at(-1) ?? '', /Once the problem above is fixed, the same command carries on from there\.$/);
+    assert.match(out(), /Once the problem above is fixed, use the command below to continue\./);
     assert.doesNotMatch(out(), /Run the same command again|test-token/);
   });
 
@@ -985,7 +992,7 @@ describe('command line', () => {
       async () => {
         assert.equal(await live('coverage', 'instagram', '--creator-location', 'Germany'), 1);
         assert.match(out(), /HTTP 503 retry_later/);
-        assert.match(out(), /Run the same command again: the lookup is free/);
+        assert.match(out(), /The lookup is free. Use the command below to retry it/);
       },
     );
   });
@@ -998,8 +1005,9 @@ describe('command line', () => {
       },
     );
     assert.ok(lines.includes(`npm run reports -- '${resultsPath()}' '1' --max-credits 5`));
-    assert.match(out(), /1 report got no answer, a server error or "retry later"\. Run the same command again to ask for it\.\n {2}error: @example_1: instagram\/profile\/1\/report: HTTP 503 retry_later/);
-    assert.equal(lines.at(-1), `Results in ${resultsPath()}. Credits this run: 0.`);
+    assert.match(out(), /1 report got no answer, a server error or "retry later"\. Use the command below to ask for it\.\n {2}error: @example_1: instagram\/profile\/1\/report: HTTP 503 retry_later/);
+    assert.ok(lines.includes(`Every result answered so far is in ${resultsPath()}.`));
+    assert.equal(lines.at(-1), 'Credits this run: 0.');
   });
 
   it('exits 0 and says what to do with the creator when the API refused the report, as a rerun gets the same answer', async () => {
@@ -1319,7 +1327,8 @@ describe('command line', () => {
     try {
       assert.equal(await live('find', 'instagram', '--gender', 'female=60'), 130);
       assert.deepEqual(calls, ['https://api.modash.io/v1/user/info']);
-      assert.match(out(), /Stopped by Ctrl-C. Credits this run: 0/);
+      assert.match(out(), /Stopped by Ctrl-C\. No results were saved\./);
+      assert.equal(lines.at(-1), 'Credits this run: 0.');
       assert.equal(existsSync(join(dir, 'output/run.lock')), false);
     } finally {
       globalThis.fetch = original;
@@ -1356,7 +1365,8 @@ describe('command line', () => {
       },
     );
     assert.match(out(), /Read 1 page: 2 creators\./);
-    assert.match(lines.at(-1) ?? '', /^Stopped by Ctrl-C\. Credits this run: 0\.02\./);
+    assert.match(out(), /Stopped by Ctrl-C\. Every result answered so far is in/);
+    assert.equal(lines.at(-1), 'Credits this run: 0.02.');
     assert.equal(resultLines().length, 2);
   });
 
@@ -1372,7 +1382,8 @@ describe('command line', () => {
     );
     assert.equal(requests.length, 1);
     assert.ok(lines.includes("npm run coverage -- 'tiktok' --followers '10000+' --max-credits 5"));
-    assert.equal(lines.at(-1), 'Stopped by Ctrl-C. Credits this run: 0.01. Run the same command again to carry on: it keeps the first total and makes only the second search.');
+    assert.match(out(), /Stopped by Ctrl-C\. The first total is in .*\.json\. .*keeps the first total and makes only the second search/);
+    assert.equal(lines.at(-1), 'Credits this run: 0.01.');
     assert.equal(process.listenerCount('SIGINT'), 0);
   });
 
@@ -1464,6 +1475,7 @@ describe('command line', () => {
     await withApi(exampleApi, async () => {
       await live('find', 'instagram', '--gender', 'female=60');
     });
+    assert.match(out(), /Live mode\. This run reads up to/);
     const start = lines.findIndex((line) => line === `Results go to ${resultsPath()}.`);
     assert.ok(start >= 0 && start < lines.findIndex((line) => line.includes('@example_1')));
     assert.match(lines.at(-1) ?? '', new RegExp(`^Results in ${resultsPath()}\\.`));
@@ -1499,7 +1511,8 @@ describe('command line', () => {
     );
     assert.equal(requests.length, 1);
     assert.match(out(), /Stopped: instagram\/search: HTTP 429 rate_limit/);
-    assert.match(lines.at(-1) ?? '', /^Stopped by Ctrl-C\. Credits this run: 0\. No results were saved\./);
+    assert.match(out(), /Stopped by Ctrl-C\. No results were saved\./);
+    assert.equal(lines.at(-1), 'Credits this run: 0.');
     assert.doesNotMatch(out(), /Every result answered so far is in/);
   });
 
@@ -1520,7 +1533,8 @@ describe('command line', () => {
       },
     );
     assert.match(out(), /Stopped: could not write to .*results-instagram-[0-9a-f]{8}\.jsonl/);
-    assert.match(lines.at(-1) ?? '', /^Credits this run: 0\.02\. Not every answer could be written to/);
+    assert.match(out(), /Not every answer could be written to/);
+    assert.equal(lines.at(-1), 'Credits this run: 0.02.');
   });
 
   describe('a paid answer that cannot be written', () => {
@@ -1550,7 +1564,7 @@ describe('command line', () => {
 
     it('is put in the results file by the next find, which does not buy the page again', async () => {
       await findWithNoResultsFile();
-      assert.match(lines.at(-1) ?? '', /Not every answer could be written to .*pays for no page twice\./);
+      assert.match(out(), /Not every answer could be written to .*pays for no page twice\./);
       lines = [];
       const same = await withApi(twoPages, async () => assert.equal(await live(...FIND), 0));
       assert.equal(paid(same), 0);
@@ -1658,7 +1672,7 @@ describe('command line', () => {
     it('keeps the page in the recovery file when the search file cannot be written, and a rerun pays only for the next page', async () => {
       assert.deepEqual(pagesSent(await blockedFind(() => mkdirSync(`${searchFile()}.tmp`))), [0]);
       assert.deepEqual(ids(), inOrder(15));
-      assert.match(lines.at(-1) ?? '', /Every result answered so far is in .*saved in output\/results-instagram-[0-9a-f]{8}\.recovery\.json, so a rerun pays for no page twice\. Fix what keeps the tool from writing to output\/ first/);
+      assert.match(out(), /Every result answered so far is in .*saved in output\/results-instagram-[0-9a-f]{8}\.recovery\.json, so a rerun pays for no page twice\. Fix what keeps the tool from writing to output\/ first/);
       // While the folder is in the way, a rerun sends nothing and keeps the recovery file.
       const blocked = await withApi(twoPages, async () => assert.rejects(live(...FIND, '--pages', '2'), problems(/The run did not start.*Nothing was spent/)));
       assert.equal(paid(blocked), 0);
@@ -1743,7 +1757,7 @@ describe('command line', () => {
       });
       assert.deepEqual(pagesSent(first), [0]);
       assert.deepEqual(ids(), inOrder(15));
-      assert.match(lines.at(-1) ?? '', /also not in a recovery file, so a rerun pays for that page again\. Fix what keeps the tool from writing to output\/ first/);
+      assert.match(out(), /also not in a recovery file, so a rerun pays for that page again\. Fix what keeps the tool from writing to output\/ first/);
       assert.doesNotMatch(out(), /pays for no page twice/);
       assert.deepEqual(readdirSync(join(dir, 'output')).filter((name) => /recovery\.json\..*tmp/.test(name)), []);
       rmSync(`${searchFile()}.tmp`, { recursive: true });
@@ -1780,7 +1794,7 @@ describe('command line', () => {
         () => chmodSync(resultsFile(), 0o400),
         () => chmodSync(resultsFile(), 0o600),
       );
-      assert.match(lines.at(-1) ?? '', /reports already bought are not bought again\./);
+      assert.match(out(), /Reports already bought are not bought again\./);
       const rerun = await withApi(exampleApi, async () => assert.equal(await live('reports', resultsFile(), '1'), 0));
       assert.equal(paid(rerun), 0);
       assert.equal((JSON.parse(resultLines()[0] ?? '') as { report: { gender: number } }).report.gender, 0.5);
@@ -1798,8 +1812,8 @@ describe('command line', () => {
           chmodSync(reports, 0o700);
         },
       );
-      assert.match(lines.at(-1) ?? '', /a rerun buys that report again\. Fix what keeps the tool from writing to output\/ first/);
-      assert.doesNotMatch(out(), /reports already bought are not bought again/);
+      assert.match(out(), /a rerun buys that report again\. Fix what keeps the tool from writing to output\/ first/);
+      assert.doesNotMatch(out(), /Reports already bought are not bought again/);
     });
   });
 
@@ -2254,7 +2268,7 @@ describe('what a run says after it stops', () => {
     await withApi(noAnswerOn('/search'), async () => {
       assert.equal(await live('find', 'instagram', '--gender', 'female=60'), 1);
     });
-    assert.match(out(), /Run the same command again to carry on: it reads on from the next page, and pays for no page twice\./);
+    assert.match(out(), /Use the command below to carry on. It reads on from the next page, and pays for no page twice\./);
   });
 
   it('does not say to run again after an answer the tool cannot read, or a plan without the endpoint', async () => {
@@ -2273,7 +2287,7 @@ describe('what a run says after it stops', () => {
         assert.equal(await live('find', 'instagram', '--gender', 'female=60'), 1);
       },
     );
-    assert.match(lines.at(-1) ?? '', /Once the problem above is fixed, the same command carries on from there\.$/);
+    assert.match(out(), /Once the problem above is fixed, use the command below to continue\./);
     assert.doesNotMatch(out(), /Run the same command again/);
   });
 });
@@ -2346,7 +2360,8 @@ describe('a count that stops halfway', () => {
       [1000, 999.99],
     );
     assert.deepEqual(requests.map(hasAudienceData), [true, false]);
-    assert.match(out(), /\nCredits this run: 0\.01, and up to 0\.15 more for calls that got no clear answer\. Run the same command again to carry on: it keeps the first total and makes only the second search\.\n/);
+    assert.match(out(), /Use the command below to carry on. It keeps the first total and makes only the second search\./);
+    assert.match(out(), /\nCredits this run: 0\.01, and up to 0\.15 more for calls that got no clear answer\.\n/);
     assert.match(lines.at(-1) ?? '', /^billing\.credits went from 1000 to 999\.99/);
     assert.equal(countFiles('output').length, 1);
   });
@@ -2360,7 +2375,8 @@ describe('a count that stops halfway', () => {
         assert.equal(await live('coverage', 'tiktok', '--followers', '10000+'), 1);
       },
     );
-    assert.match(out(), /\nCredits this run: 0, and up to 0\.15 more for calls that got no clear answer\. Run the same command again to count the market\.\n/);
+    assert.match(out(), /Use the command below to count the market\./);
+    assert.match(out(), /\nCredits this run: 0, and up to 0\.15 more for calls that got no clear answer\.\n/);
     assert.deepEqual(countFiles('output'), []);
   });
 
@@ -2476,9 +2492,9 @@ describe('a count that stops halfway', () => {
     assert.match(out(), new RegExp(`Stopped: could not write to output/${escape(name)}: `));
     assert.match(
       out(),
-      new RegExp(`The first search found 700 creators with audience data, but the tool could not save that total, so a rerun pays for the first search again\\. Fix what keeps the tool from writing output/${escape(name)} first, then run the same command again\\.`),
+      new RegExp(`The first search found 700 creators with audience data, but the tool could not save that total, so a rerun pays for the first search again\\. Fix what keeps the tool from writing output/${escape(name)} first, then use the command below\\.`),
     );
-    assert.doesNotMatch(out(), /Run the same command again to count the market/);
+    assert.doesNotMatch(out(), /Use the command below to count the market/);
   });
 
   it('lets one of two counts of the same market go, and a count of another market beside them', async () => {

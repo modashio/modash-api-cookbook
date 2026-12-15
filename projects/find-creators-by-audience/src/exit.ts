@@ -1,7 +1,7 @@
 import { classify } from './error-kind.js';
 import type { Stop } from './shortlist.js';
 
-export const FIX_FIRST = 'Once the problem above is fixed, the same command carries on from there.';
+export const FIX_FIRST = 'Once the problem above is fixed, use the command below to continue.';
 
 /** How a run that sends requests ended. */
 export interface RunEnd extends Stop {

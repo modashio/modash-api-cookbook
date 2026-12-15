@@ -104,14 +104,14 @@ const EXAMPLE_RUNS: ((cwd: string) => string[])[] = [
 const MOCK_NOTE = 'the answers come from the invented creators in fixtures/, and nothing is sent.';
 const MOCK_END = 'the answers came from the invented creators, and nothing was spent.';
 const NO_TOKEN_NOTE = `MODASH_API_TOKEN is not set, so this is mock mode: ${MOCK_NOTE} To search real creators, set a token from https://marketer.modash.io/developer.`;
-const RERUN_FIND = 'Run the same command again to carry on: it reads on from the next page, and pays for no page twice.';
-const RERUN_REPORTS = 'Run the same command again to carry on: reports already bought are not bought again.';
+const RERUN_FIND = 'Use the command below to carry on. It reads on from the next page, and pays for no page twice.';
+const RERUN_REPORTS = 'Use the command below to carry on. Reports already bought are not bought again.';
 const rerunAfter = (whatIsSaved: string, shown: string): string =>
-  `${whatIsSaved} Fix what keeps the tool from writing to ${dirname(shown)}/ first, then run the same command again.`;
+  `${whatIsSaved} Fix what keeps the tool from writing to ${dirname(shown)}/ first, then use the command below.`;
 const PAGE_UNSAVED = 'The last page was paid for, but the tool could not save that it was read, also not in a recovery file, so a rerun pays for that page again.';
 const REPORT_UNSAVED = 'The last report was paid for, but the tool could not save it, so a rerun buys that report again.';
-const RERUN_COUNT = 'Run the same command again to count the market.';
-const RERUN_SECOND_SEARCH = 'Run the same command again to carry on: it keeps the first total and makes only the second search.';
+const RERUN_COUNT = 'Use the command below to count the market.';
+const RERUN_SECOND_SEARCH = 'Use the command below to carry on. It keeps the first total and makes only the second search.';
 /** How the tool reads and writes a results file: one row per creator. */
 const CREATOR_ROWS = { keyOf: creatorKey, rowIn: creatorIn };
 
@@ -384,26 +384,40 @@ function checkDestination(input: FindInput | CoverageInput, cwd: string): void {
 /** What the run spent with a token, or in mock mode what the same run costs with one. */
 const spentLine = ({ input, client }: Session): string => (input.source.kind === 'mock' ? `Mock mode: ${MOCK_END} ${liveCostLine(client)}` : creditsLine(client));
 
-function printRetry({ input, print, retry }: Session): void {
+function printPlan({ input, print }: Session, plan: string): void {
+  print(input.source.kind === 'live' ? `Live mode. ${plan}` : plan);
+}
+
+function printRetry({ input, print, retry, client }: Session): void {
   if (input.example) {
     return;
   }
-  if (input.command !== 'locations') {
-    const limit = Math.min(input.budget, Number.MAX_SAFE_INTEGER);
-    print(`A new run with a token can spend at most ${limit} ${limit === 1 ? 'credit' : 'credits'}. Check any unconfirmed charge before continuing.`);
+  if (input.source.kind === 'mock') {
+    print('The command below stays in mock mode and spends nothing.');
+  } else if (input.command !== 'locations') {
+    const full = input.command === 'find' ? round2(input.pages * SEARCH_PAGE_HOLD) : input.command === 'reports' ? input.count * REPORT_COST : 2 * SEARCH_PAGE_HOLD;
+    const limit = Math.min(input.budget, full);
+    const warning = client.unconfirmed > 0 ? ' Check any unconfirmed charge before continuing.' : '';
+    print(`A new run with a token can spend at most ${limit} ${limit === 1 ? 'credit' : 'credits'}.${warning}`);
   }
   print(retry);
 }
 
-/** Prints why a run stopped on an error, what it spent and what to do next, and gives its exit code. */
-async function stopped(session: Session, error: KnownError, rerun: string | undefined): Promise<number> {
+/** Name saved work before the next step. End with the actual cost or the mock estimate. */
+function partialSummary(session: Session, interrupted: boolean, saved: string | undefined, next: string | undefined, retry = false): void {
+  const summary = compact([interrupted ? 'Stopped by Ctrl-C.' : undefined, saved, next]).join(' ');
+  printIfAny(session.print, summary);
+  if (next !== undefined || retry) {
+    printRetry(session);
+  }
+  session.print(spentLine(session));
+}
+
+async function stopped(session: Session, error: KnownError, rerun: string | undefined, saved?: string): Promise<number> {
   const { print, stop } = session;
   print(`Stopped: ${error.message}`);
   const { code, next } = exitOf({ stoppedBy: error, interrupted: stop.signal.aborted }, rerun);
-  if (next !== undefined || error instanceof CreditBudgetExceededError) {
-    printRetry(session);
-  }
-  print(compact([code === 130 ? 'Stopped by Ctrl-C.' : undefined, spentLine(session), next]).join(' '));
+  partialSummary(session, code === 130, saved, next, error instanceof CreditBudgetExceededError);
   return finishBalance(session, code);
 }
 
@@ -439,7 +453,7 @@ async function runCoverage(session: Session, { platform, budget }: CoverageInput
     );
   }
   const searches = saved === undefined ? 2 : 1;
-  print(
+  printPlan(session,
     `This run makes ${count(searches, 'search', 'searches')} and reads ${searches === 1 ? 'its total' : 'their totals'} (up to ${SEARCH_PAGE_HOLD} credits each): at most ${credits(round2(searches * SEARCH_PAGE_HOLD))}. Its budget is ${credits(budget)}.`,
   );
   if (saved === undefined) {
@@ -457,10 +471,11 @@ async function runCoverage(session: Session, { platform, budget }: CoverageInput
   const rerun = () => {
     if (unsaved !== undefined) {
       // A rerun would pay for the first search again and fail on the same write, so it is not the next step.
-      return `The first search found ${count(unsaved, 'creator')} with audience data, but the tool could not save that total, so a rerun pays for the first search again. Fix what keeps the tool from writing ${shown} first, then run the same command again.`;
+      return `The first search found ${count(unsaved, 'creator')} with audience data, but the tool could not save that total, so a rerun pays for the first search again. Fix what keeps the tool from writing ${shown} first, then use the command below.`;
     }
     return existsSync(countFile) ? RERUN_SECOND_SEARCH : RERUN_COUNT;
   };
+  const savedTotal = () => existsSync(countFile) ? `The first total is in ${shown}.` : undefined;
   let counted;
   try {
     counted = await untilInterrupted(stop, async (shouldStop) => {
@@ -468,20 +483,19 @@ async function runCoverage(session: Session, { platform, budget }: CoverageInput
       return shouldStop() ? undefined : countCoverage(reads, market, { saved: saved?.withAudienceData, save, shouldStop });
     }, {
       onFirst: () => print('\nStopping after the call in progress. Press Ctrl-C again to stop now.'),
-      onSecond: () => print(`\nStopped by Ctrl-C. ${spentLine(session)} ${rerun()}`),
+      onSecond: () => partialSummary(session, true, savedTotal(), rerun()),
     });
   } catch (error) {
     if (!isKnown(error)) {
       throw error;
     }
-    return stopped(session, error, rerun());
+    return stopped(session, error, rerun(), savedTotal());
   }
   const { value: coverage, pressed } = counted;
   const inconsistent = coverage !== undefined && coverage.withAudienceData > coverage.all;
   const { code } = exitOf({ interrupted: pressed, itemsLeft: inconsistent }, undefined);
   if (coverage === undefined) {
-    printRetry(session);
-    print(`Stopped by Ctrl-C. ${spentLine(session)} ${rerun()}`);
+    partialSummary(session, true, savedTotal(), rerun());
   } else {
     forgetCount(countFile, shown, print);
     print(coverageLines(coverage, platform));
@@ -528,7 +542,7 @@ function forgetCount(countFile: string, shown: string, print: Print): void {
   }
 }
 
-const RERUN_LOOKUP = 'Run the same command again: the lookup is free.';
+const RERUN_LOOKUP = 'The lookup is free. Use the command below to retry it.';
 
 /** Keep generated commands separate from user and API text in the problem list. */
 function checkLocations(problems: string[], suggestions: string[], platform: string, mock: boolean): void {
@@ -664,7 +678,7 @@ async function runFind(session: Session, { source, pages, budget }: FindInput, r
   if (progress.nextPage > 0) {
     print(`An earlier run read ${count(progress.nextPage, 'page')} of this search, so this run reads on from page ${progress.nextPage + 1}.`);
   }
-  print(findPlanLine(pages - progress.nextPage, budget));
+  printPlan(session, findPlanLine(pages - progress.nextPage, budget));
 
   let saves = earlier?.saves ?? 0;
   const requireIds = brief.locations.length > 0 && (earlier === undefined || earlier.locationIdsRequired === true);
@@ -691,7 +705,7 @@ async function runFind(session: Session, { source, pages, budget }: FindInput, r
     },
     {
       onFirst: () => print('\nStopping after the call in progress. Press Ctrl-C again to stop now.'),
-      onSecond: () => print(`\nStopped by Ctrl-C. ${ending(session, resultsFile, undefined, RERUN_FIND)}`),
+      onSecond: () => partialSummary(session, true, savedResults(session, resultsFile), RERUN_FIND),
     },
   );
 
@@ -1016,7 +1030,7 @@ async function runReports(session: Session, { count: asked, budget }: ReportsInp
     throw new UsageError(`Cannot recover a saved report. ${reason(error)}`);
   }
   print(`Reports for the top ${count(top.length, 'creator')} in ${shown}.`);
-  print(reportsPlanLine(available.length - kept, kept, budget));
+  printPlan(session, reportsPlanLine(available.length - kept, kept, budget));
 
   const { value: outcome, pressed } = await untilInterrupted(
     stop,
@@ -1028,7 +1042,7 @@ async function runReports(session: Session, { count: asked, budget }: ReportsInp
     },
     {
       onFirst: () => print('\nStopping after the call in progress. Press Ctrl-C again to stop now.'),
-      onSecond: () => print(`\nStopped by Ctrl-C. ${ending(session, path, undefined, RERUN_REPORTS)}`),
+      onSecond: () => partialSummary(session, true, savedResults(session, path), RERUN_REPORTS),
     },
   );
 
@@ -1050,11 +1064,8 @@ async function endRun(session: Session, resultsFile: string, end: RunEnd, rerun:
   if (end.stoppedBy !== undefined) {
     print(stopReason(end));
   }
-  if (next !== undefined || end.stoppedBy instanceof CreditBudgetExceededError || end.itemsLeft) {
-    printRetry(session);
-  }
-  if (code === 130 || end.stoppedBy !== undefined) {
-    print(`${code === 130 ? 'Stopped by Ctrl-C. ' : ''}${ending(session, resultsFile, end.stoppedBy, next)}`);
+  if (code !== 0) {
+    partialSummary(session, code === 130, savedResults(session, resultsFile, end.stoppedBy), next, end.stoppedBy instanceof CreditBudgetExceededError || end.itemsLeft);
   } else {
     done.forEach((line) => print(line));
     print(doneLine(session, existsSync(resultsFile) ? relative(cwd, resultsFile) : undefined));
@@ -1072,15 +1083,12 @@ function doneLine({ input, client }: Session, shown: string | undefined): string
   return `${where}This was mock mode${why}: ${MOCK_END} ${liveCostLine(client)}`;
 }
 
-/** The last line of a run that stopped early: what it spent, what is saved, and what to do next, when anything helps. */
-function ending(session: Session, resultsFile: string, stoppedBy: KnownError | undefined, next: string | undefined): string {
+function savedResults(session: Session, resultsFile: string, stoppedBy?: KnownError): string {
   const shown = relative(session.cwd, resultsFile);
-  const spent = spentLine(session);
   const saved = existsSync(resultsFile) && !(stoppedBy instanceof StoreWriteError && stoppedBy.path === resultsFile);
-  const where = saved ? `Every result answered so far is in ${shown}.`
+  return saved ? `Every result answered so far is in ${shown}.`
     : stoppedBy instanceof StoreWriteError ? `Not every answer could be written to ${shown}.`
     : 'No results were saved.';
-  return compact([spent, where, next]).join(' ');
 }
 
 /** A results file that cannot be tidied still holds every answer, with a creator perhaps on two lines. */

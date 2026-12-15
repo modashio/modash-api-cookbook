@@ -191,6 +191,6 @@ function reportFailureLine(reportErrors: ReportsOutcome['reportErrors']): string
   return compact([
     final > 0 &&
       `${count(final, 'report')} cannot give the shares, and a rerun gets the same answer: leave ${final === 1 ? 'that creator' : 'those creators'} out of the shortlist, or check ${them(final)} by hand on the platform.`,
-    askAgain > 0 && `${count(askAgain, 'report')} got no answer, a server error or "retry later". Run the same command again to ask for ${them(askAgain)}.`,
+    askAgain > 0 && `${count(askAgain, 'report')} got no answer, a server error or "retry later". Use the command below to ask for ${them(askAgain)}.`,
   ]).join(' ');
 }
