@@ -471,10 +471,9 @@ describe('command line', () => {
     const requests = await withApi(
       ({ url }) => ({ status: 200, body: { error: false, locations: url.includes('query=Germany') ? [{ id: 1003, name: 'Germany', title: 'Germany' }] : [] } }),
       async () => {
-        await assert.rejects(
-          live('find', 'instagram', '--location', 'Germany=20', '--location', 'Atlantis=20', '--location', 'Mu=20'),
-          problems(/The run did not start:/, /no location titled "Atlantis"/, /no location titled "Mu"/),
-        );
+        assert.equal(await live('find', 'instagram', '--location', 'Germany=20', '--location', 'Atlantis=20', '--location', 'Mu=20'), 1);
+        assert.match(out(), /no location titled "Atlantis"/);
+        assert.match(out(), /no location titled "Mu"/);
       },
     );
     assert.deepEqual(requests.map((r) => r.method), ['GET', 'GET', 'GET']);
@@ -512,7 +511,7 @@ describe('command line', () => {
       assert.equal(await findThenReports(live, 1, 'instagram', '--gender', 'female=60'), 0);
     });
     assert.deepEqual(requests, []);
-    assert.match(out(), /An earlier run read this search to the end of its results, so there is no page left to read and nothing is sent\. To search again from the first page, delete output\/results-instagram-[0-9a-f]{8}\.jsonl and output\/results-instagram-[0-9a-f]{8}\.search\.json\./);
+    assert.match(out(), /An earlier run read this search to the end of its results, so there is no page left to read and no new search is sent\. To search again from the first page, delete output\/results-instagram-[0-9a-f]{8}\.jsonl and output\/results-instagram-[0-9a-f]{8}\.search\.json\./);
     assert.match(out(), /Next: npm run reports -- /);
     assert.match(out(), /report @example_1 \(bought by an earlier run, so free now\)/);
     assert.match(out(), /This run buys up to 0 reports \(1 credit each\): at most 0 credits\. Its budget is 5 credits\. 1 report was bought by an earlier run, so it is free\./);
@@ -565,19 +564,17 @@ describe('command line', () => {
     assert.doesNotMatch(out(), /Run the same command again|test-token/);
   });
 
-  it('lists a free lookup that fails as an input problem with exit 2, alone or with other problems, before anything is written', async () => {
-    await withApi(
+  it('checks local problems before location lookups and exits 1 on a refused lookup', async () => {
+    const requests = await withApi(
       () => ({ status: 401, body: { error: true, code: 'api_token_invalid', message: 'Invalid token' } }),
       async () => {
-        for (const extra of [[], ['--followers', 'lots']]) {
-          await assert.rejects(
-            live('find', 'instagram', '--location', 'Germany=20', ...extra),
-            problems(/The locations could not be looked up: instagram\/locations: HTTP 401 api_token_invalid[^\n]*\. Once the problem above is fixed, the same command carries on from there\./),
-          );
-        }
+        await assert.rejects(live('find', 'instagram', '--location', 'Germany=20', '--pages', '0'), problems(/--pages/));
+        await assert.rejects(live('coverage', 'instagram', '--creator-location', 'Germany', '--followers', 'lots'), problems(/--followers/));
+        assert.equal(await live('find', 'instagram', '--location', 'Germany=20'), 1);
         assert.equal(await run({ argv: ['locations', 'instagram', 'ger'], env: { MODASH_API_TOKEN: 'test-token' }, cwd: dir, print }), 1);
       },
     );
+    assert.equal(requests.length, 2);
     assert.match(out(), /Stopped: instagram\/locations: HTTP 401 api_token_invalid/);
     assert.equal(existsSync(join(dir, 'output')), false);
   });
@@ -586,7 +583,9 @@ describe('command line', () => {
     await withApi(
       () => ({ status: 503, body: { error: true, code: 'retry_later', message: 'Retry later' } }),
       async () => {
-        await assert.rejects(live('coverage', 'instagram', '--creator-location', 'Germany'), problems(/The locations could not be looked up: [^\n]*HTTP 503 retry_later[^\n]*\. Run the same command again: the lookup is free\./));
+        assert.equal(await live('coverage', 'instagram', '--creator-location', 'Germany'), 1);
+        assert.match(out(), /HTTP 503 retry_later/);
+        assert.match(out(), /Run the same command again: the lookup is free/);
       },
     );
   });
@@ -676,7 +675,7 @@ describe('command line', () => {
       assert.equal(await live('find', 'instagram', '--gender', 'female=60'), 0);
     });
     assert.deepEqual(same, []);
-    assert.match(out(), /An earlier run read 1 page of this search, as many as --pages 1 asks for, so nothing is sent\. Give --pages 2 or more to read on\./);
+    assert.match(out(), /An earlier run read 1 page of this search, as many as --pages 1 asks for, so no new search is sent\. Give --pages 2 or more to read on\./);
     const more = await withApi(pages, async () => {
       assert.equal(await live('find', 'instagram', '--gender', 'female=60', '--pages', '2'), 0);
     });
@@ -698,12 +697,9 @@ describe('command line', () => {
     await withApi(
       (sent) => (sent.url.includes('/locations?') ? { status: 200, body: { error: false } } : exampleApi(sent)),
       async () => {
-        await assert.rejects(live('find', 'instagram', '--location', 'United States=25'), (error: unknown) => {
-          assert.ok(error instanceof UsageError);
-          assert.match(error.message, /The locations could not be looked up: instagram\/locations: .*unexpected_response/);
-          assert.doesNotMatch(error.message, /not found|no location/i);
-          return true;
-        });
+        assert.equal(await live('find', 'instagram', '--location', 'United States=25'), 1);
+        assert.match(out(), /instagram\/locations: .*unexpected_response/);
+        assert.doesNotMatch(out(), /not found|no location/i);
       },
     );
   });
@@ -839,8 +835,37 @@ describe('command line', () => {
     await assert.rejects(go('find', 'tiktok', '--gender', 'female=60', '--credibility', '0.5'), problems(/--credibility works on instagram only/, /--credibility takes a share as a percentage/));
   });
 
-  it('lists a location the dictionary does not know together with the other problems', async () => {
-    await assert.rejects(go('find', 'instagram', '--location', 'Atlantis=25', '--gender', 'x=60'), problems(/--gender takes female or male, got "x"/, /no location titled "Atlantis"/));
+  it('bounds local errors and ends with instructions', async () => {
+    const bad = Array.from({ length: 25 }, (_, i) => ['--location', 'Bad' + i]).flat();
+    await assert.rejects(go('find', 'instagram', ...bad), (error: unknown) => {
+      assert.ok(error instanceof UsageError);
+      assert.equal(error.message.match(/--location takes/g)?.length, 20);
+      assert.match(error.message, /Fix or remove these lines, then run the command again/);
+      return true;
+    });
+  });
+
+  it('refuses to mix changed location IDs with a saved search', async () => {
+    let id = 1001;
+    const requests = await withApi(
+      (sent) => sent.url.includes('/locations?') ? { status: 200, body: { locations: [{ id, title: 'United States' }] } } : exampleApi(sent),
+      async () => {
+        assert.equal(await live('find', 'instagram', '--location', 'United States=25'), 0);
+        const before = resultLines();
+        id = 2001;
+        assert.equal(await live('find', 'instagram', '--location', 'United States=25', '--pages', '2'), 1);
+        assert.deepEqual(resultLines(), before);
+      },
+    );
+    assert.match(out(), /different filters or location IDs/);
+    assert.equal(requests.filter(({ method }) => method === 'POST').length, 1);
+  });
+
+  it('does not claim a results file after an empty search or its rerun', async () => {
+    for (let i = 0; i < 2; i++) {
+      assert.equal(await go('find', 'instagram', '--gender', 'female=100'), 0);
+    }
+    assert.doesNotMatch(out(), /Results in |npm run reports/);
   });
 
   it('coverage refuses an empty --creator-location instead of counting the whole platform', async () => {
@@ -898,7 +923,7 @@ describe('command line', () => {
     );
     assert.equal(requests.length, 1);
     assert.match(out(), /Stopped: instagram\/search: HTTP 429 rate_limit/);
-    assert.match(lines.at(-1) ?? '', /^Stopped by Ctrl-C\. Credits this run: 0\. Not every answer could be written to output\/results-instagram-[0-9a-f]{8}\.jsonl\./);
+    assert.match(lines.at(-1) ?? '', /^Stopped by Ctrl-C\. Credits this run: 0\. No results were saved\./);
     assert.doesNotMatch(out(), /Every result answered so far is in/);
   });
 

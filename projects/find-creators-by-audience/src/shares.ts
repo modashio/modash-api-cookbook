@@ -29,21 +29,25 @@ export interface Shares {
 
 const weightOf = (slices: Slice[], isIt: (slice: Slice) => boolean): number | null => slices.find(isIt)?.weight ?? null;
 
+const sharedShares = (brief: ResolvedBrief, { genders, credibility }: MatchedAudience | ReportAudience) => ({
+  gender: brief.gender ? weightOf(genders, (gender) => gender.code === brief.gender?.id) : null,
+  credibility: brief.credibility === undefined ? null : (credibility ?? null),
+});
+
 /** The shares a search result carries in `match.audience`, or null when the result has none. */
 export function matchedShares(brief: ResolvedBrief, matched: MatchedAudience | null | undefined): Shares | null {
   if (!matched) {
     return null;
   }
-  const { geo, genders, ages, ageRange, credibility } = matched;
+  const { geo, ages, ageRange } = matched;
   const [group, ...moreGroups] = brief.age?.groups ?? [];
   return {
+    ...sharedShares(brief, matched),
     locations: brief.locations.map(({ title, id }) => {
       const found = placeById(geo, id);
       return { title, share: found?.place.weight ?? null, code: found?.place.code ?? null, kind: found?.kind ?? null };
     }),
-    gender: brief.gender ? weightOf(genders, (gender) => gender.code === brief.gender?.id) : null,
     age: moreGroups.length > 0 ? (ageRange?.weight ?? null) : weightOf(ages, (age) => age.code === group),
-    credibility: brief.credibility === undefined ? null : (credibility ?? null),
   };
 }
 
@@ -66,14 +70,13 @@ export function reportShares(brief: ResolvedBrief, audience: ReportAudience | nu
   if (!audience) {
     return null;
   }
-  const { genders, ages, credibility } = audience;
+  const { ages } = audience;
   // A range is the sum of its groups. With one of them missing from the report, the sum is not the range's share.
   const groups = (brief.age?.groups ?? []).map((group) => weightOf(ages, (age) => age.code === group));
   return {
+    ...sharedShares(brief, audience),
     locations: brief.locations.map((location, i) => ({ title: location.title, share: placeShare(audience, location, matched?.locations[i]) })),
-    gender: brief.gender ? weightOf(genders, (gender) => gender.code === brief.gender?.id) : null,
     age: groups.length > 0 && groups.every((weight) => weight !== null) ? round4(sumBy(groups, (weight) => weight ?? 0)) : null,
-    credibility: brief.credibility === undefined ? null : (credibility ?? null),
   };
 }
 

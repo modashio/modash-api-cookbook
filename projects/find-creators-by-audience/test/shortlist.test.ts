@@ -73,9 +73,9 @@ describe('searching, then buying reports', () => {
     const { reads } = fakeReads({ pages: [fullPage(1), fullPage(16), [row(31)]], total: 31 });
     await shortlist({ brief, pages: 5, reports: 0, reads, store: store(), saved });
     assert.deepEqual(saved, [
-      { nextPage: 1, ended: false },
-      { nextPage: 2, ended: false },
-      { nextPage: 3, ended: true },
+      { nextPage: 1, ended: false, lastRank: 15 },
+      { nextPage: 2, ended: false, lastRank: 30 },
+      { nextPage: 3, ended: true, lastRank: 31 },
     ]);
   });
 
@@ -88,6 +88,15 @@ describe('searching, then buying reports', () => {
     assert.deepEqual(second.asked.pages, [1, 2]);
     assert.deepEqual(outcome.creators.map((c) => c.rank), Array.from({ length: 30 }, (_, i) => i + 16));
     assert.equal(outcome.repeated, 0);
+  });
+
+  it('stops at a page that repeats only creators from an earlier run', async () => {
+    const { reads, asked } = fakeReads({ pages: [fullPage(1), fullPage(1), fullPage(31)], total: 45 });
+    await shortlist({ brief, pages: 1, reports: 0, reads, store: store() });
+    const next = await shortlist({ brief, pages: 3, reports: 0, reads, store: store(), progress: { nextPage: 1, ended: false, lastRank: 15 } });
+    assert.deepEqual(asked.pages, [0, 1]);
+    assert.equal(next.nothingNewOnPage, 1);
+    assert.equal(next.repeated, 15);
   });
 
   it('a page read again because its progress was not saved keeps the rank and the report of each creator, and is not a repeat', async () => {

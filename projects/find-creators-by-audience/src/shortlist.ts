@@ -113,7 +113,8 @@ export async function searchCreators({ brief, pages, reads, store, progress, sav
   const outcome: SearchOutcome = { creators: [], pagesRead: 0, withoutUserId: 0, unreadable: 0, repeated: 0, emptyPages: 0 };
   // Ranks go on from the last one an earlier run stored.
   let lastRank = max(store.all().map(({ rank }) => rank)) ?? 0;
-  const seen = new Set<string>();
+  const confirmedRank = progress.lastRank ?? (progress.nextPage === 0 ? 0 : lastRank);
+  const seen = new Set(store.all().filter((row) => row.rank <= confirmedRank).map((row) => row.userId));
   try {
     for (let page = progress.nextPage; page < pages; page += 1) {
       if (shouldStop?.()) {
@@ -148,7 +149,7 @@ export async function searchCreators({ brief, pages, reads, store, progress, sav
       // A page can come back short, or empty, with more results to come, so the end is where the total says.
       const atEnd = page * SEARCH_PAGE_SIZE + returned >= answer.total;
       const nothingNew = withUserId.length > 0 && fresh.length === 0;
-      const next: SearchProgress = { nextPage: page + 1, ended: atEnd || nothingNew };
+      const next: SearchProgress = { nextPage: page + 1, ended: atEnd || nothingNew, lastRank };
       let unsaved: StoreWriteError | undefined;
       try {
         saveProgress(next, creators);

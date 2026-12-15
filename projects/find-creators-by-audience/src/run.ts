@@ -270,8 +270,10 @@ const throwProblems = (problems: string[]): void => {
 };
 
 async function runCommand(input: Input, problems: string[], cwd: string, print: Print): Promise<number> {
-  if (input.command === 'estimate') {
+  if (input.command !== 'reports') {
     throwProblems(problems);
+  }
+  if (input.command === 'estimate') {
     print(estimateLines(input));
     return 0;
   }
@@ -280,10 +282,10 @@ async function runCommand(input: Input, problems: string[], cwd: string, print: 
     print(source.byDefault ? NO_TOKEN_NOTE : `Mock mode: ${MOCK_NOTE}`);
   }
   const session = openSession(input, cwd, print);
+  const lookedUp = input.command === 'find' ? input.brief.locations.length > 0 : input.command === 'coverage' && input.market.location !== undefined;
   try {
     switch (input.command) {
       case 'locations':
-        throwProblems(problems);
         return await runLocations(session, input);
       case 'coverage': {
         const market = await resolveMarket(input, session.reads, problems);
@@ -308,9 +310,13 @@ async function runCommand(input: Input, problems: string[], cwd: string, print: 
       }
     }
   } catch (error) {
-    // The locations command stopped. It writes nothing, and its lookup is free.
+    if (error instanceof UsageError && lookedUp && input.source.kind === 'live') {
+      print(error.message);
+      print('Only the free location lookup ran. Credits this run: 0.');
+      return 1;
+    }
     if (isKnown(error)) {
-      return stopped(session, error, undefined);
+      return stopped(session, error, RERUN_LOOKUP);
     }
     throw error;
   }
@@ -451,34 +457,14 @@ function forgetCount(countFile: string, shown: string, print: Print): void {
 
 const RERUN_LOOKUP = 'Run the same command again: the lookup is free.';
 
-/**
- * Every location must be found in the dictionary before a paid call is made. The lookups are free, so they run even
- * when other problems were found, and their problems join the same list. A lookup that fails is one more input
- * problem: the run has not started, and nothing was bought.
- */
-async function lookUp<T>(problems: string[], fallback: T, work: () => Promise<T>): Promise<T> {
-  try {
-    return await work();
-  } catch (error) {
-    if (!isKnown(error)) {
-      throw error;
-    }
-    const { next } = exitOf({ stoppedBy: error }, RERUN_LOOKUP);
-    problems.push(compact([`The locations could not be looked up: ${error.message}.`, next]).join(' '));
-    return fallback;
-  }
+async function resolveBrief({ brief }: FindInput, reads: ModashReads, problems: string[]): Promise<ResolvedBrief> {
+  return { ...brief, locations: await resolveLocations(reads, brief.platform, brief.locations, problems) };
 }
 
-const resolveBrief = ({ brief }: FindInput, reads: ModashReads, problems: string[]): Promise<ResolvedBrief> =>
-  lookUp(problems, { ...brief, locations: [] }, async () => ({ ...brief, locations: await resolveLocations(reads, brief.platform, brief.locations, problems) }));
-
-function resolveMarket({ platform, market }: CoverageInput, reads: ModashReads, problems: string[]): Promise<Market> {
-  const unresolved: Market = { platform, location: undefined, followers: market.followers };
-  return lookUp(problems, unresolved, async () => {
-    const asked = market.location === undefined ? [] : [{ title: market.location, share: 0 }];
-    const [where] = await resolveLocations(reads, platform, asked, problems, '--creator-location');
-    return { ...unresolved, location: where && { id: where.id, title: where.title } };
-  });
+async function resolveMarket({ platform, market }: CoverageInput, reads: ModashReads, problems: string[]): Promise<Market> {
+  const asked = market.location === undefined ? [] : [{ title: market.location, share: 0 }];
+  const [where] = await resolveLocations(reads, platform, asked, problems, '--creator-location');
+  return { platform, followers: market.followers, location: where && { id: where.id, title: where.title } };
 }
 
 /** Reads the balance before the first paid call. The call is free, and the example prints it as a live run sends it. */
@@ -545,6 +531,9 @@ async function runFind(session: Session, { source, pages, budget }: FindInput, r
   const resultsFile = resultsFileFor(root, brief);
   const shown = relative(cwd, resultsFile);
   const left = earlierSearch(resultsFile, shown);
+  if (left && (!isEqual(left.brief, brief) || left.mock !== (source.kind === 'mock'))) {
+    throw new UsageError(`The saved search for ${shown} has different filters or location IDs. Move the results and search files together before starting a new search.`);
+  }
   const earlier = left && finishEarlierSave(resultsFile, shown, left, print);
   const progress = earlier?.progress ?? NO_PROGRESS;
   const nothingLeft = nothingLeftLine(progress, pages, shown, relative(cwd, searchFileOf(resultsFile)));
@@ -553,7 +542,7 @@ async function runFind(session: Session, { source, pages, budget }: FindInput, r
     if (existsSync(resultsFile) && readRows(resultsFile, CREATOR_ROWS).length > 0) {
       print(reportsNextLine(shown));
     }
-    print(doneLine(session, shown));
+    print(doneLine(session, existsSync(resultsFile) ? shown : undefined));
     return 0;
   }
   if (progress.nextPage > 0) {
@@ -663,10 +652,10 @@ function earlierSearch(resultsFile: string, shown: string): StoredSearch | undef
 /** Why this run has no page to read, or undefined when it has one. */
 function nothingLeftLine({ nextPage, ended }: SearchProgress, pages: number, shown: string, searchFile: string): string | undefined {
   if (ended || nextPage >= MAX_SEARCH_PAGES) {
-    return `An earlier run read this search to the end of its results, so there is no page left to read and nothing is sent. To search again from the first page, delete ${shown} and ${searchFile}.`;
+    return `An earlier run read this search to the end of its results, so there is no page left to read and no new search is sent. To search again from the first page, delete ${shown} and ${searchFile}.`;
   }
   if (nextPage >= pages) {
-    return `An earlier run read ${count(nextPage, 'page')} of this search, as many as --pages ${pages} asks for, so nothing is sent. Give --pages ${nextPage + 1} or more to read on.`;
+    return `An earlier run read ${count(nextPage, 'page')} of this search, as many as --pages ${pages} asks for, so no new search is sent. Give --pages ${nextPage + 1} or more to read on.`;
   }
   return undefined;
 }
@@ -767,7 +756,7 @@ async function endRun(session: Session, resultsFile: string, end: RunEnd, rerun:
     print(`${code === 130 ? 'Stopped by Ctrl-C. ' : ''}${ending(session, resultsFile, end.stoppedBy, next)}`);
   } else {
     done.forEach((line) => print(line));
-    print(doneLine(session, relative(cwd, resultsFile)));
+    print(doneLine(session, existsSync(resultsFile) ? relative(cwd, resultsFile) : undefined));
   }
   await printBalanceChange(session);
   return code;
@@ -788,7 +777,9 @@ function ending(session: Session, resultsFile: string, stoppedBy: KnownError | u
   const shown = relative(session.cwd, resultsFile);
   const spent = spentLine(session);
   const saved = existsSync(resultsFile) && !(stoppedBy instanceof StoreWriteError && stoppedBy.path === resultsFile);
-  const where = saved ? `Every result answered so far is in ${shown}.` : `Not every answer could be written to ${shown}.`;
+  const where = saved ? `Every result answered so far is in ${shown}.`
+    : stoppedBy instanceof StoreWriteError ? `Not every answer could be written to ${shown}.`
+    : 'No results were saved.';
   return compact([spent, where, next]).join(' ');
 }
 

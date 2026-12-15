@@ -146,8 +146,11 @@ export type SendingInput = LocationsInput | CoverageInput | FindInput | ReportsI
 /** What one command runs with, after every check of the arguments and the environment passed. */
 export type Input = EstimateInput | SendingInput;
 
-export const problemsMessage = (problems: string[]): string =>
-  problems.length === 1 ? (problems[0] ?? '') : `The run did not start:\n${problems.map((p) => `  - ${p}`).join('\n')}`;
+export function problemsMessage(problems: string[]): string {
+  const lines = problems.slice(0, 20).map((problem) => problem.replace(/[\r\n]+/g, ' '));
+  const message = lines.length === 1 ? lines[0] : ['The run did not start:', ...lines.map((line) => `  - ${line}`)].join('\n');
+  return `${message}\nFix or remove these lines, then run the command again.`;
+}
 
 /** The checked input, or undefined when nothing more can be checked, and every problem found. `mock` is true for a mock run. */
 export interface Parsed {
@@ -159,7 +162,7 @@ export interface Parsed {
 
 /**
  * Nothing is written and no call is made before the arguments and the environment pass. Their problems are listed
- * together, and the free location lookups add theirs to the same list. `input` is undefined when there is no source of
+ * together before any location lookup. `input` is undefined when there is no source of
  * answers, or no platform or results file, so nothing more can be checked.
  */
 export function parseInput(args: Args, env: NodeJS.ProcessEnv, example: boolean): Parsed {

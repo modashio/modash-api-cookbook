@@ -15,6 +15,8 @@ import { type Creator, creatorSchema } from './shortlist.js';
 const progressSchema = z.object({
   /** The next page to read. The first page is 0. */
   nextPage: z.number().int().nonnegative(),
+  /** Rows above this rank can belong to a page whose progress could not be saved. */
+  lastRank: z.number().int().nonnegative().optional(),
   /** True when the results ended, or a page repeated creators already returned: a rerun has no page left to read. */
   ended: z.boolean(),
 });
