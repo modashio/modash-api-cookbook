@@ -2,7 +2,7 @@ import { sumBy } from 'lodash-es';
 
 import { genderName, type ResolvedBrief, type ResolvedLocation } from './audience.js';
 import type { MatchedAudience, ReportAudience, Slice } from './modash/responses.js';
-import { percent, round4 } from './numbers.js';
+import { cleanSum, percent } from './numbers.js';
 
 /** The four lists a search result's `match.audience.geo` holds places in. */
 export const PLACE_KINDS = ['countries', 'states', 'subdivisions', 'cities'] as const;
@@ -79,7 +79,7 @@ export function reportShares(brief: ResolvedBrief, audience: ReportAudience | nu
   return {
     locations: brief.locations.map((location, i) => ({ title: location.title, share: placeShare(audience, location, matched?.locations[i]) })),
     gender,
-    age: groups.length > 0 && groups.every((weight) => weight !== null) ? round4(sumBy(groups, (weight) => weight ?? 0)) : null,
+    age: groups.length > 0 && groups.every((weight) => weight !== null) ? cleanSum(sumBy(groups, (weight) => weight ?? 0)) : null,
     credibility,
   };
 }
@@ -173,4 +173,4 @@ export function reviewOf(brief: ResolvedBrief, report: Shares): string[] {
     );
 }
 
-const isMet = ({ asked, got }: Floor): boolean => got !== null && got >= asked - 1e-9;
+const isMet = ({ asked, got }: Floor): boolean => got !== null && got >= asked;

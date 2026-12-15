@@ -64,7 +64,7 @@ with the id search takes. `npm run locations` prints the titles, and step 3 expl
 | `--gender <female\|male>=<share>` | The least audience share of one gender, such as `female=60`. |
 | `--age <group>=<share>` | The least audience share of one age group (`13-17`, `18-24`, `25-34`, `35-44`, `45-64`, `65+`), or of a range that starts and ends on those groups, such as `18-34=30`. A range cannot end on `65+`. |
 | `--credibility <share>` | Instagram only. The least audience credibility, such as `75`. The API reference describes credibility as the inverse of fake followers: see step 6. |
-| `--sort <location\|gender\|age>` | Rank by a share you filtered on, largest first. By default, `find` uses location if present, then gender, then age, regardless of flag order. With two locations, it uses the first for location ranking. |
+| `--sort <location\|gender\|age>` | Ask for the largest shares first. See the [ranking limits](#ranking-limits). By default, `find` uses location if present, then gender, then age, regardless of flag order. With two locations, it uses the first for location ranking. |
 | `--pages <n>` | Pages of 15 results to read for this search, 1 to 666, counted over every run of it. 1 by default. A rerun reads on from the page after the last one stored, up to this number. |
 | `--max-credits <n>` | Most credits this run may spend. `MODASH_CREDIT_BUDGET` by default, or 10. Must be 0.15 or more. |
 | `--mock` | Answer from the invented creators, with no token and no network. On by default when no token is set; pass it to keep a run with a token off the network. The only switch for mock mode: there is no environment variable for it. |
@@ -442,11 +442,16 @@ above that floor. It is one number in the body, not an object with a weight.
 
 ## Step 7: rank by one share, then buy reports for the shortlist
 
+#### Ranking limits
+
 The API sorts by one field per search. For audience shares the fields are `audienceGeo`,
 `audienceGender` and `audienceAge`. The reference says each is available only when the
 corresponding filter is applied, and that `audienceGeo` needs a `value`: the tool sends the id of
-your first location. There is no sort on all of the shares together. So `--sort` picks one, and
-`rank` in the results is the creator's place in that order.
+your first location. There is no sort on all of the shares together. The tool keeps pages in the order received.
+Within each page it ranks new creators from both lists together by the chosen share, largest first.
+Ties keep their original order, with `directs` before `lookalikes`. If a share is missing, the whole
+page keeps that original order. Saved ranks stay fixed, so the top ranks need not be the largest
+shares across pages. Check the results before buying reports.
 
 For `--sort age` with a range such as `18-34`, the tool sends `audienceAge` beside the `ageRange`
 filter. The reference does not say whether a range counts as the corresponding filter for that

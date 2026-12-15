@@ -142,14 +142,23 @@ export async function searchCreators({ brief, pages, reads, store, progress, sav
       for (const { userId } of fresh) {
         seen.add(userId);
       }
-      const creators = fresh.map((row) => {
+      // Each page can contain two result lists. Keep their order for ties or when a share is missing.
+      const ranked = fresh.map((row) => {
+        const matched = matchedShares(brief, row.match?.audience);
+        const share = brief.sortBy === 'location' ? matched?.locations[0]?.share : matched?.[brief.sortBy];
+        return { row, matched, share };
+      });
+      if (ranked.every(({ share }) => share != null)) {
+        ranked.sort((a, b) => (b.share ?? 0) - (a.share ?? 0));
+      }
+      const creators = ranked.map(({ row, matched }) => {
         // A page an earlier run stored, read again because its progress could not be saved: each creator keeps its rank and report.
         const before = store.get(creatorKey({ platform: brief.platform, userId: row.userId }));
         if (before === undefined) {
           lastRank += 1;
-          return creatorFrom(row, lastRank, brief);
+          return creatorFrom(row, lastRank, brief, matched);
         }
-        return updatedRow(before, creatorFrom(row, before.rank, brief));
+        return updatedRow(before, creatorFrom(row, before.rank, brief, matched));
       });
       const returned = answer.rows.length + answer.unreadable;
       // A page can come back short, or empty, with more results to come, so the end is where the total says.
@@ -202,7 +211,7 @@ export async function searchCreators({ brief, pages, reads, store, progress, sav
 
 const hasUserId = (row: SearchRow): row is SearchRow & { userId: string } => typeof row.userId === 'string' && /\S/.test(row.userId);
 
-function creatorFrom(row: SearchRow & { userId: string }, rank: number, brief: ResolvedBrief): Creator {
+function creatorFrom(row: SearchRow & { userId: string }, rank: number, brief: ResolvedBrief, matched: Creator['matched']): Creator {
   return {
     platform: brief.platform,
     userId: row.userId,
@@ -212,7 +221,7 @@ function creatorFrom(row: SearchRow & { userId: string }, rank: number, brief: R
     followers: row.profile?.followers ?? null,
     search: describeBrief(brief),
     rank,
-    matched: matchedShares(brief, row.match?.audience),
+    matched,
     report: null,
     review: [],
     reportError: null,

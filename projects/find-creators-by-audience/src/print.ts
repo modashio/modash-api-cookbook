@@ -29,7 +29,7 @@ export function coverageLines({ withAudienceData, all }: Coverage, platform: Pla
     lines.push('The search returned no creators for this market.');
   } else {
     lines.push(
-      `Without audience data:        ${number(without).padStart(12)}   (${percent(without / all)} of all creators)`,
+      `Without audience data:        ${number(without).padStart(12)}   (${round2(100 * without / all)}% of all creators)`,
       `A search on ${platform} that leaves hasAudienceData out, as find does, returns only the ${number(withAudienceData)} with audience data.`,
     );
   }

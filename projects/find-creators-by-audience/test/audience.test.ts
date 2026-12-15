@@ -20,6 +20,9 @@ describe('shares typed as percentages', () => {
     assert.equal(shareFrom('12.5'), 0.125);
     assert.equal(shareFrom('33.3'), 0.333);
     assert.equal(shareFrom('100'), 1);
+    const precise = brief({ age: ageFrom('18-34=30.004') });
+    assert.equal(searchBody(precise, 0).filter.audience.ageRange?.weight, 0.30004);
+    assert.match(describeBrief(precise), /30\.004% aged/);
   });
 
   it('refuses a fraction, so 0.6 is not read as 0.6%', () => {

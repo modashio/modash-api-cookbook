@@ -178,6 +178,29 @@ describe('command line', () => {
     });
   }
 
+  it('ranks both result lists together before buying the top report and keeps ties stable', async () => {
+    const lower = result(1);
+    lower.match.audience.genders = [{ code: 'FEMALE', weight: 0.6 }];
+    const sent = await withApi(
+      (request) => request.url.endsWith('/search')
+        ? { status: 200, body: { total: 3, directs: [lower], lookalikes: [result(2), result(3)] } }
+        : exampleApi(request),
+      async () => assert.equal(await findThenReports(live, 1, 'instagram', '--gender', 'female=50'), 0),
+    );
+    assert.deepEqual(resultLines().map((line) => JSON.parse(line).userId), ['2', '3', '1']);
+    assert.match(sent.at(-1)?.url ?? '', /profile\/2\/report/);
+  });
+
+  it('keeps the original page order if a sort share is missing', async () => {
+    const lower = result(1);
+    lower.match.audience.genders = [{ code: 'FEMALE', weight: 0.6 }];
+    await withApi(
+      () => ({ status: 200, body: { total: 3, directs: [lower], lookalikes: [{ userId: '2' }, result(3)] } }),
+      async () => assert.equal(await live('find', 'instagram', '--gender', 'female=50'), 0),
+    );
+    assert.deepEqual(resultLines().map((line) => JSON.parse(line).userId), ['1', '2', '3']);
+  });
+
   it('offers an explicit mock report, a free saved read or an estimate within the original budget', async () => {
     assert.equal(await go('find', 'instagram', '--gender', 'female=60', '--max-credits', '0.15'), 0);
     assert.ok(lines.includes('npm run estimate -- --reports 1 --max-credits 0.15'));

@@ -63,7 +63,7 @@ export function shareFrom(text: string): number {
   if (!(typed >= 1 && typed <= 100)) {
     throw new Error(`takes a share as a percentage from 1 to 100, such as 60 for 60%, got "${text}"`);
   }
-  return Math.round(typed * 100) / 10_000;
+  return Number(`${typed}e-2`);
 }
 
 /** Splits "value=share" at the last "=", so a value may hold one. */

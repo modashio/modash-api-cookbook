@@ -4,7 +4,7 @@ import { orderBy, sumBy } from 'lodash-es';
 import * as z from 'zod';
 
 import { AGE_GROUPS, PLATFORMS, type Platform } from '../audience.js';
-import { round4 } from '../numbers.js';
+import { cleanSum } from '../numbers.js';
 import type { ModashRequest, ModashResponse, Transport } from './client.js';
 import { MockDataMissingError } from './errors.js';
 import { SEARCH_PAGE_SIZE } from './reads.js';
@@ -133,7 +133,7 @@ const rangeGroups = (min: string, max: string): string[] => {
 };
 
 const rangeShare = (audience: MockAudience, { min, max }: { min: string; max: string }): number =>
-  round4(sumBy(rangeGroups(min, max), (group) => shareOf(audience.ages, group)));
+  cleanSum(sumBy(rangeGroups(min, max), (group) => shareOf(audience.ages, group)));
 
 /** `hasAudienceData` is true when left out. False returns every creator, with audience data or without. */
 function inMarket(creator: MockCreator, { location, followers, hasAudienceData = true }: MockInfluencerFilter): boolean {

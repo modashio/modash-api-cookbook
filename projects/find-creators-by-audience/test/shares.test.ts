@@ -16,6 +16,13 @@ import { audience, brief } from './fakes.js';
 const thinAudience: ReportAudience = { genders: [], ages: [], geoCountries: [], geoStates: [], geoSubdivisions: [], geoCities: [], credibility: null };
 
 describe('shares read from a search result and a report', () => {
+  it('keeps a 29.996% age range below a 30% floor without rounding the comparison', () => {
+    const ageOnly = { ...brief, gender: undefined, locations: [], credibility: undefined };
+    const shares = known(reportShares(ageOnly, { ...thinAudience, ages: [{ code: '18-24', weight: 0.15998 }, { code: '25-34', weight: 0.13998 }] }));
+    assert.equal(shares.age, 0.29996);
+    assert.deepEqual(reviewOf(ageOnly, shares), ['the report puts the share aged 18-34 at 29.996%, under the 30% asked']);
+  });
+
   it('reads the shares a search result carries, a location by its id', () => {
     const matched = {
       genders: [{ code: 'FEMALE', weight: 0.7 }],
