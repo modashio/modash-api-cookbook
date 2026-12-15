@@ -43,9 +43,15 @@ export const REPORT_COST = 1;
 /** The most locations one lookup asks for. The lookup is free, so it asks for many: the title you typed may not be first. */
 export const LOCATIONS_LIMIT = 1000;
 
-/** Free. Searches the list of locations for the query string. */
-const findLocations = (client: ModashClient, platform: Platform, query: string) =>
-  client.call({ method: 'GET', path: `${platform}/locations`, query: { query, limit: String(LOCATIONS_LIMIT) } }, locationsResponseSchema);
+/**
+ * The text the lookup is asked for. It finds "Georgia" but returns nothing for the full title "Georgia, United States",
+ * so only the part before the first comma is sent.
+ */
+const lookupText = (title: string): string => title.split(',')[0]?.trim() || title;
+
+/** Free. Searches the list of locations for a title, or for a part of one. */
+const findLocations = (client: ModashClient, platform: Platform, title: string) =>
+  client.call({ method: 'GET', path: `${platform}/locations`, query: { query: lookupText(title), limit: String(LOCATIONS_LIMIT) } }, locationsResponseSchema);
 
 /** 0.01 credits per search result, up to 15 results a page. */
 const searchCreators = (client: ModashClient, platform: Platform, body: SearchBody | MarketBody) =>

@@ -345,6 +345,10 @@ wrong id is a search of the wrong place with no error. Each platform has its own
 a title up on the platform you search. The lookup is free, so the tool asks for up to 1,000 places:
 the title you typed may not come first.
 
+A state or a city has a longer title, such as `Georgia, United States`. Give `--location` the full title,
+such as `--location "Georgia, United States=10"`. The lookup finds `Georgia` but returns nothing for the
+full title, so the tool sends it only the part before the first comma, then matches the full title.
+
 ## Step 4: set a minimum share for each filter
 
 Each audience filter takes a `weight` from 0 to 1: the least share of the audience that must match.
