@@ -123,7 +123,7 @@ export function searchSummary({ creators, pagesRead, withoutUserId, unreadable, 
   return lines.join('\n');
 }
 
-export function reportsSummary({ creators, reportsBought, reportsKept, reportErrors }: ReportsOutcome): string {
+export function reportsSummary({ creators, reportsBought, reportsKept, reportErrors, stoppedBy }: ReportsOutcome): string {
   const lines: string[] = [];
   if (reportsBought + reportsKept > 0) {
     const kept = reportsKept > 0 ? `, ${number(reportsKept)} kept from an earlier run` : '';
@@ -131,7 +131,7 @@ export function reportsSummary({ creators, reportsBought, reportsKept, reportErr
     lines.push(`Reports: ${number(reportsBought)} bought${kept}. ${count(toCheck, 'creator')} to check by hand.`);
   }
   if (reportErrors.length > 0) {
-    lines.push(reportFailureLine(reportErrors));
+    lines.push(reportFailureLine(reportErrors, stoppedBy === undefined));
     lines.push(...reportErrors.map((error) => `  error: ${error.message}`));
   }
   return lines.join('\n');
@@ -184,13 +184,14 @@ export function callLine(request: ModashRequest, cost: number): string {
  * Says to run again only for the reports a later run can get. A refused request, or a report with no audience, gives
  * the same answer next time, so for those it says what to do with the creator instead.
  */
-function reportFailureLine(reportErrors: ReportsOutcome['reportErrors']): string {
+function reportFailureLine(reportErrors: ReportsOutcome['reportErrors'], suggestRetry: boolean): string {
   const askAgain = reportErrors.filter((error) => error.askAgain).length;
   const final = reportErrors.length - askAgain;
   const them = (n: number) => (n === 1 ? 'it' : 'them');
+  const retry = suggestRetry ? ` Use the command below to ask for ${them(askAgain)}.` : '';
   return compact([
     final > 0 &&
       `${count(final, 'report')} cannot give the shares, and a rerun gets the same answer: leave ${final === 1 ? 'that creator' : 'those creators'} out of the shortlist, or check ${them(final)} by hand on the platform.`,
-    askAgain > 0 && `${count(askAgain, 'report')} got no answer, a server error or "retry later". Use the command below to ask for ${them(askAgain)}.`,
+    askAgain > 0 && `${count(askAgain, 'report')} got no answer, a server error or "retry later".${retry}`,
   ]).join(' ');
 }

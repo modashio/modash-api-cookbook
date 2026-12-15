@@ -1116,7 +1116,7 @@ async function endRun(session: Session, resultsFile: string, end: RunEnd, rerun:
     print(stopReason(end));
   }
   if (code !== 0) {
-    partialSummary(session, code === 130, savedResults(session, resultsFile, end.stoppedBy), next, end.stoppedBy instanceof CreditBudgetExceededError || end.itemsLeft);
+    partialSummary(session, code === 130, savedResults(session, resultsFile, end.stoppedBy), next, end.stoppedBy instanceof CreditBudgetExceededError || (end.stoppedBy === undefined && end.itemsLeft));
   } else {
     done.forEach((line) => print(line));
     print(doneLine(session, existsSync(resultsFile) ? relative(cwd, resultsFile) : undefined));
