@@ -4,7 +4,7 @@ import { join } from 'node:path';
 
 import * as z from 'zod';
 
-import { recoverJson, saveJson } from './staged.js';
+import { recoverJson, saveJson, stagedJson } from './staged.js';
 
 import type { Platform } from './audience.js';
 import { reason } from './error-message.js';
@@ -14,6 +14,7 @@ import { type ReportProfile, reportProfileSchema } from './modash/responses.js';
 export interface ReportCache {
   /** Throws when the folder cannot be created or written to. Called before the first paid call. */
   ready(): void;
+  readonly staged: boolean;
   get(platform: Platform, userId: string): ReportProfile | undefined;
   /** True when the report is kept. A report that cannot be kept gets a warning, and does not stop the run. */
   set(platform: Platform, userId: string, report: ReportProfile): boolean;
@@ -26,18 +27,25 @@ export function reportCache(dir: string, warn: (line: string) => void, readOnly 
   // Named by a hash of the id: an id can hold a "/", and two YouTube ids can differ only in upper and lower case,
   // which macOS and Windows file names do not tell apart.
   const file = (platform: Platform, userId: string) => join(dir, `${platform}_${createHash('sha256').update(userId).digest('hex').slice(0, 32)}.json`);
+  let staged = false;
   return {
+    get staged() { return staged; },
     ready() {
       mkdirSync(dir, { recursive: true });
       accessSync(dir, constants.W_OK);
     },
     get(platform, userId) {
       const path = file(platform, userId);
-      if (!readOnly && !existsSync(path)) {
-        recoverJson(path, (value) => {
-          const kept = keptSchema.safeParse(value);
-          return kept.success && kept.data.userId === userId;
-        });
+      if (existsSync(`${path}.tmp`)) {
+        const kept = keptSchema.safeParse(stagedJson(path));
+        if (kept.success && kept.data.userId === userId) {
+          if (readOnly) {
+            staged = true;
+          } else {
+            recoverJson(path, (value) => keptSchema.safeParse(value).data?.userId === userId);
+          }
+          return kept.data.report;
+        }
       }
       if (!existsSync(path)) {
         return undefined;

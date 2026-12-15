@@ -59,6 +59,7 @@ import {
   clearRecovery,
   hasSearch,
   NO_PROGRESS,
+  previewSearch,
   readSearch,
   recoverSearch,
   recoveryFileOf,
@@ -768,7 +769,7 @@ function readResultsFile({ resultsFile, count: asked, source }: Pick<ReportsInpu
   }
   let search;
   try {
-    search = readSearch(path);
+    search = previewSearch(path);
   } catch (error) {
     problems.push(`${reason(error)}.`);
     return undefined;
@@ -850,7 +851,7 @@ async function showSavedReports(args: Args, cwd: string, print: Print): Promise<
     saved.push(row);
   }
   const lock = join(dirname(path), 'run.lock');
-  const repair = search.pending !== undefined || existsSync(recoveryFileOf(path));
+  const repair = search.pending !== undefined || existsSync(recoveryFileOf(path)) || search.saves > readSearch(path).saves;
   const folder = realpathSync(dirname(path));
   const example = basename(folder) === 'example' && basename(dirname(folder)) === OUTPUT;
   const checkLock = () => {
@@ -870,6 +871,22 @@ async function showSavedReports(args: Args, cwd: string, print: Print): Promise<
     }
   }
   const show = async () => {
+    if (repair) {
+      earlierSearch(path, shown, search.brief, search.mock);
+    }
+    if (cache.staged) {
+      const writable = reportCache(join(dirname(path), 'reports'), print);
+      try {
+        for (const row of changed) {
+          const report = writable.get(row.platform, row.userId);
+          if (!report || !isEqual(withReport(row, search.brief, report), row)) {
+            throw new Error('The saved report changed. Run reports again.');
+          }
+        }
+      } catch (error) {
+        throw new UsageError(`Cannot recover a saved report. ${reason(error)}`);
+      }
+    }
     if (repair || example) {
       // A find can advance the saved page between the first read and taking the lock.
       const current = readResultsFile({ resultsFile, count: asked }, cwd, problems);
@@ -902,7 +919,7 @@ async function showSavedReports(args: Args, cwd: string, print: Print): Promise<
     print(`Results in ${shown}. ${search.mock ? `This was mock mode: ${MOCK_END} A run with a token costs 0 credits for this.` : 'Credits this run: 0.'}`);
     return 0;
   };
-  if (repair || lockExample) {
+  if (repair || lockExample || cache.staged) {
     await whileLocked({ input: { example: false }, cwd, print }, lock, show);
   } else {
     await show();
@@ -919,7 +936,12 @@ async function runReports(session: Session, { count: asked, budget }: ReportsInp
   const store = writableStore(path, shown, () => cache.ready());
   const top = sortBy(store.all(), 'rank').slice(0, asked);
   const available = top.filter((creator) => !creator.reportRefused);
-  const kept = available.filter((creator) => hasReport(creator) || cache.get(brief.platform, creator.userId) !== undefined).length;
+  let kept;
+  try {
+    kept = available.filter((creator) => hasReport(creator) || cache.get(brief.platform, creator.userId) !== undefined).length;
+  } catch (error) {
+    throw new UsageError(`Cannot recover a saved report. ${reason(error)}`);
+  }
   print(`Reports for the top ${count(top.length, 'creator')} in ${shown}.`);
   print(reportsPlanLine(available.length - kept, kept, budget));
 

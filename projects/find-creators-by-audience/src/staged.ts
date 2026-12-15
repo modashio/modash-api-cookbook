@@ -11,22 +11,20 @@ function digest(path: string, value: object): string {
   return hash.digest('hex');
 }
 
-export function saveJson(path: string, value: object): void {
+export function saveJson(path: string, value: object, tmp = `${path}.tmp`): void {
   const data = { ...value, saveDigest: digest(path, value) };
-  writeFileSync(`${path}.tmp`, `${JSON.stringify(data, null, 2)}\n`, { flag: 'wx' });
+  writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { flag: 'wx' });
   try {
-    renameSync(`${path}.tmp`, path);
+    renameSync(tmp, path);
   } catch (error) {
-    rmSync(`${path}.tmp`, { force: true });
+    rmSync(tmp, { force: true });
     throw error;
   }
 }
 
-/** Only the lock holder may publish a staged write. Leave foreign files, links and partial writes alone. */
-export function recoverJson(path: string, matches: (value: unknown) => boolean): void {
-  const tmp = `${path}.tmp`;
-  const target = lstatSync(path, { throwIfNoEntry: false });
-  if ((target && !target.isFile()) || !lstatSync(tmp, { throwIfNoEntry: false })?.isFile()) {
+/** Read-only preview for validation. A name alone never identifies a complete save. */
+export function stagedJson(path: string, tmp = `${path}.tmp`): unknown {
+  if (!lstatSync(tmp, { throwIfNoEntry: false })?.isFile()) {
     return;
   }
   let parsed;
@@ -39,7 +37,18 @@ export function recoverJson(path: string, matches: (value: unknown) => boolean):
     return;
   }
   const { saveDigest, ...value } = parsed;
-  if (saveDigest === digest(path, value) && matches(value)) {
-    renameSync(tmp, path);
+  return saveDigest === digest(path, value) ? value : undefined;
+}
+
+/** Only the lock holder may publish a staged write. */
+export function recoverJson(path: string, matches: (value: unknown) => boolean, tmp = `${path}.tmp`): void {
+  const value = stagedJson(path, tmp);
+  if (value === undefined || !matches(value)) {
+    return;
   }
+  const target = lstatSync(path, { throwIfNoEntry: false });
+  if (target && !target.isFile()) {
+    throw new Error(`${path} is not a regular file. Move it away to recover ${tmp}.`);
+  }
+  renameSync(tmp, path);
 }

@@ -1,11 +1,11 @@
-import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 
 import { isEqual } from 'lodash-es';
 import * as z from 'zod';
 
-import { recoverJson, saveJson } from './staged.js';
+import { recoverJson, saveJson, stagedJson } from './staged.js';
 
 import { AGE_GROUPS, describeBrief, PLATFORMS, type ResolvedBrief, SORTS } from './audience.js';
 import { type Creator, creatorSchema } from './shortlist.js';
@@ -78,26 +78,45 @@ export function writeSearch(resultsFile: string, search: StoredSearch): void {
 
 /** Use a separate destination when the normal search file or its temporary file is blocked. */
 export function writeRecovery(resultsFile: string, search: StoredSearch): void {
-  saveJson(recoveryFileOf(resultsFile), search);
+  const path = recoveryFileOf(resultsFile);
+  saveJson(path, search, `${path}.${randomUUID()}.tmp`);
 }
 
-/** Resume only the next save of this search. A newer recovery record takes precedence over an old temporary file. */
-export function recoverSearch(resultsFile: string, brief: ResolvedBrief, mock: boolean): void {
-  if (![searchFileOf(resultsFile), recoveryFileOf(resultsFile)].some((path) => existsSync(`${path}.tmp`))) {
-    return;
-  }
-  const current = hasSearch(resultsFile) ? readSearch(resultsFile) : undefined;
-  const matches = (value: unknown) => {
-    const parsed = storedSearchSchema.safeParse(value);
-    if (!parsed.success) {
-      return false;
+/** Look for the next save of this search, including the uniquely named fallback when the usual path was blocked. */
+function stagedSearch(resultsFile: string, current: StoredSearch | undefined, brief: ResolvedBrief, mock: boolean) {
+  const path = searchFileOf(resultsFile);
+  const recovery = recoveryFileOf(resultsFile);
+  const folder = dirname(resultsFile);
+  const candidates = [{ path, tmp: `${path}.tmp` }];
+  for (const name of readdirSync(folder)) {
+    if (name.startsWith(`${basename(recovery)}.`) && /\.[a-f0-9-]{36}\.tmp$/.test(name)) {
+      candidates.push({ path: recovery, tmp: join(folder, name) });
     }
-    const search = parsed.data;
-    const savedBrief = { ...search.brief, gender: search.brief.gender, age: search.brief.age, credibility: search.brief.credibility };
-    return search.saves === (current?.saves ?? 0) + 1 && search.mock === mock && isEqual(savedBrief, brief);
-  };
-  recoverJson(searchFileOf(resultsFile), matches);
-  recoverJson(recoveryFileOf(resultsFile), matches);
+  }
+  for (const candidate of candidates) {
+    const parsed = storedSearchSchema.safeParse(stagedJson(candidate.path, candidate.tmp));
+    if (parsed.success) {
+      const search = storedSearch(parsed.data);
+      if (search.saves === (current?.saves ?? 0) + 1 && search.mock === mock && isEqual(search.brief, brief)) {
+        return { ...candidate, search, data: parsed.data };
+      }
+    }
+  }
+  return undefined;
+}
+
+export function recoverSearch(resultsFile: string, brief: ResolvedBrief, mock: boolean): void {
+  const current = hasSearch(resultsFile) ? readSearch(resultsFile) : undefined;
+  const staged = stagedSearch(resultsFile, current, brief, mock);
+  if (staged) {
+    recoverJson(staged.path, (value) => isEqual(storedSearchSchema.safeParse(value).data, staged.data), staged.tmp);
+  }
+}
+
+/** Validate reports against the page that would be recovered under the lock, without writing during preflight. */
+export function previewSearch(resultsFile: string): StoredSearch {
+  const current = readSearch(resultsFile);
+  return stagedSearch(resultsFile, current, current.brief, current.mock)?.search ?? current;
 }
 
 export const clearRecovery = (resultsFile: string): void => rmSync(recoveryFileOf(resultsFile), { force: true });
@@ -134,6 +153,10 @@ function readStored(path: string, fix?: string): StoredSearch {
   if (!parsed.success) {
     throw new Error(`${path} is not a search this tool wrote. ${fix ?? 'Run find again to write it'}`);
   }
-  const { brief, ...rest } = parsed.data;
+  return storedSearch(parsed.data);
+}
+
+function storedSearch(data: z.infer<typeof storedSearchSchema>): StoredSearch {
+  const { brief, ...rest } = data;
   return { ...rest, brief: { ...brief, gender: brief.gender, age: brief.age, credibility: brief.credibility } };
 }

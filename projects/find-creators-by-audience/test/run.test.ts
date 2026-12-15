@@ -147,9 +147,15 @@ describe('command line', () => {
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  for (const command of ['find', 'reports', 'coverage']) {
+  for (const command of ['find', 'reports', 'coverage', 'reports after find', 'cached reports after settlement']) {
     it(`resumes ${command} after a complete temporary write without paying twice`, async () => {
       const find = ['find', 'instagram', '--gender', 'female=60'];
+      if (command === 'cached reports after settlement') {
+        await findThenReports(go, 1, 'instagram', '--gender', 'female=50');
+        const seed = join(dir, resultsPath());
+        rmSync(seed);
+        rmSync(seed.replace('.jsonl', '.search.json'));
+      }
       if (command === 'reports') {
         await go(...find);
       }
@@ -160,7 +166,8 @@ describe('command line', () => {
         import { run } from ${JSON.stringify(new URL('../src/run.ts', import.meta.url).href)};
         const rename = fs.renameSync;
         fs.renameSync = (src, dest) => {
-          if (dest.endsWith('.search.json') && JSON.parse(fs.readFileSync(src)).progress.nextPage === 1 ||
+          if (dest.endsWith('.search.json') && JSON.parse(fs.readFileSync(src)).progress.nextPage === 1 &&
+              (${command !== 'cached reports after settlement'} || !JSON.parse(fs.readFileSync(src)).pending) ||
               dest.includes('/reports/') || dest.includes('/count-') && dest.endsWith('.json')) {
             process.exit(99);
           }
@@ -172,8 +179,28 @@ describe('command line', () => {
       const stopped = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], { encoding: 'utf8' });
       assert.equal(stopped.status, 99, stopped.stderr);
       lines = [];
-      assert.equal(await go(...argv), 0);
-      assert.match(out(), command === 'coverage' ? /only the second search/ : command === 'reports' ? /1 report was bought by an earlier run/ : /no new search/);
+      if (command === 'reports') {
+        const cache = join(dir, 'output', 'mock', 'reports');
+        const target = join(cache, (readdirSync(cache)[0] ?? '').replace(/\.tmp$/, ''));
+        symlinkSync('absent', target);
+        await assert.rejects(go(...argv), problems(/not a regular file/));
+        assert.equal(readlinkSync(target), 'absent');
+        rmSync(target);
+        assert.equal(await go(...argv, '--max-credits', '0'), 0);
+        assert.match(out(), /No purchases are needed/);
+      } else if (command.includes('reports')) {
+        const folder = join(dir, 'output', 'mock');
+        const name = readdirSync(folder).find((file) => file.endsWith('.search.json')) ?? '';
+        const path = join(folder, name.replace('.search.json', '.jsonl'));
+        assert.equal(await go('reports', path, '1'), 0);
+        assert.ok(existsSync(path));
+        if (command.includes('cached')) {
+          assert.match(out(), /No purchases are needed/);
+        }
+      } else {
+        assert.equal(await go(...argv), 0);
+        assert.match(out(), command === 'coverage' ? /only the second search/ : /no new search/);
+      }
       assert.ok(!readdirSync(join(dir, 'output'), { recursive: true, encoding: 'utf8' }).some((file) => file.endsWith('.tmp')));
     });
   }
@@ -1407,6 +1434,18 @@ describe('command line', () => {
       assert.deepEqual(pagesSent(rerun), [1]);
       assert.deepEqual(ids(), inOrder(30));
       assert.deepEqual(readdirSync(join(dir, 'output')).filter((name) => /recovery|tmp/.test(name)), []);
+    });
+
+    it('keeps the recovery page when unrelated files block both fixed temporary names', async () => {
+      await blockedFind(() => {
+        mkdirSync(`${searchFile()}.tmp`);
+        writeFileSync(`${recoveryFile()}.tmp`, 'unrelated');
+      });
+      assert.ok(existsSync(recoveryFile()));
+      rmSync(`${searchFile()}.tmp`, { recursive: true });
+      const rerun = await withApi(twoPages, async () => assert.equal(await live(...FIND), 0));
+      assert.equal(paid(rerun), 0);
+      assert.equal(readFileSync(`${recoveryFile()}.tmp`, 'utf8'), 'unrelated');
     });
 
     it('loses no page when a later page finds both the search file and the results file blocked', async () => {
