@@ -55,7 +55,7 @@ import {
   searchSummary,
   stopReason,
 } from './print.js';
-import { reportCache } from './report-cache.js';
+import { reportCache, type ReportCache } from './report-cache.js';
 import { rerunCommand } from './rerun.js';
 import {
   clearRecovery,
@@ -72,6 +72,7 @@ import {
   writeRecovery,
   writeSearch,
 } from './search-file.js';
+import { reviewOf, sharesPlaceName } from './shares.js';
 import { belongsToSearch, buyReports, type Creator, creatorIn, creatorKey, hasReport, searchCreators, updatedRow, withReport } from './shortlist.js';
 import { openStore, readRows, type Store, StoreWriteError } from './store.js';
 
@@ -900,6 +901,25 @@ function readResultsFile({ resultsFile, count: asked, source }: Pick<ReportsInpu
   return { path, shown, search, top: creators.slice(0, asked) };
 }
 
+/** Older rows could assign one unqualified place to two filters. Recheck the raw report or mark those shares unknown. */
+function recheckLegacyReport(creator: Creator, brief: ResolvedBrief, cache: ReportCache): Creator {
+  if (!creator.report || creator.locationIds || !brief.locations.some((place) => sharesPlaceName(brief.locations, place))) {
+    return creator;
+  }
+  const raw = cache.get(creator.platform, creator.userId);
+  if (raw?.audience) {
+    return withReport(creator, brief, raw);
+  }
+  const report = {
+    ...creator.report,
+    locations: brief.locations.map((place, i) => ({
+      title: place.title,
+      share: sharesPlaceName(brief.locations, place) ? null : creator.report?.locations[i]?.share ?? null,
+    })),
+  };
+  return { ...creator, report, review: reviewOf(brief, report) };
+}
+
 /** A complete selection can be read without looking at the token or the credit budget. */
 async function showSavedReports(args: Args, cwd: string, print: Print): Promise<boolean> {
   if (args.problems.length > 0 || args.given.some((name) => !takesOption.reports(name))) {
@@ -920,7 +940,7 @@ async function showSavedReports(args: Args, cwd: string, print: Print): Promise<
   const changed: Creator[] = [];
   for (const creator of top) {
     if (creator.reportRefused || hasReport(creator)) {
-      saved.push(creator);
+      saved.push(recheckLegacyReport(creator, search.brief, cache));
       continue;
     }
     const report = cache.get(creator.platform, creator.userId);
@@ -1021,7 +1041,8 @@ async function runReports(session: Session, { count: asked, budget }: ReportsInp
   const cache = reportCache(join(dirname(path), 'reports'), print);
   const settled = finishEarlierSave(path, shown, search, print);
   const store = writableStore(path, shown, () => cache.ready());
-  const top = sortBy(store.all(), 'rank').slice(0, asked);
+  const preview = reportCache(join(dirname(path), 'reports'), print, true);
+  const top = sortBy(store.all(), 'rank').slice(0, asked).map((creator) => recheckLegacyReport(creator, brief, preview));
   const available = top.filter((creator) => !creator.reportRefused);
   let kept;
   try {

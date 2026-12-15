@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { MOCK_REFUSED, USAGE, UsageError } from '../src/args.js';
+import { describeBrief } from '../src/audience.js';
 import { countFileFor, countLockOf } from '../src/count-file.js';
 import { followersFrom } from '../src/coverage.js';
 import { untilInterrupted } from '../src/interrupt.js';
@@ -242,6 +243,56 @@ describe('command line', () => {
       assert.deepEqual(lines, []);
     });
   }
+
+  it('rechecks legacy reports with ambiguous place names without buying them again', async () => {
+    await findThenReports(go, 1, 'instagram', '--gender', 'female=60');
+    const file = join(dir, resultsPath());
+    const side = file.replace('.jsonl', '.search.json');
+    const search = JSON.parse(readFileSync(side, 'utf8'));
+    const locations = ['Northland', 'Southland'].map((country, i) => ({
+      name: 'Example Town', title: `Example Town, ${country}`, id: 401 + i, share: 0.5,
+    }));
+    search.brief = { platform: 'instagram', sortBy: 'location', locations };
+    writeFileSync(side, JSON.stringify(search));
+    const rows = resultLines().map((line) => {
+      const row = JSON.parse(line);
+      row.search = describeBrief(search.brief);
+      row.matched.locations = locations.map(({ title }) => ({ title, kind: 'cities', share: 0.6 }));
+      if (row.report) {
+        row.report.locations = locations.map(({ title }) => ({ title, share: 0.8 }));
+        row.review = [];
+      }
+      return row;
+    });
+    const initial = rows.map((row) => JSON.stringify(row)).join('\n') + '\n';
+    writeFileSync(file, initial);
+    const folder = join(dirname(file), 'reports');
+    const raw = join(folder, readdirSync(folder)[0] ?? '');
+    const cached = JSON.parse(readFileSync(raw, 'utf8'));
+    const display = async () => {
+      lines = [];
+      assert.equal(await go('reports', file, '1', '--max-credits', '0'), 0);
+      assert.equal(readFileSync(file, 'utf8'), initial);
+    };
+    cached.report.audience.geoCities = [{ name: 'Example Town', weight: 0.8 }];
+    writeFileSync(raw, JSON.stringify(cached));
+    await display();
+    assert.match(out(), /Example Town, Northland -, Example Town, Southland -/);
+    assert.match(out(), /1 creator to check by hand/);
+    cached.report.audience.geoCities = locations.map(({ title }, i) => ({ name: title, weight: i === 0 ? 0.6 : 0.1 }));
+    writeFileSync(raw, JSON.stringify(cached));
+    await display();
+    assert.match(out(), /Example Town, Northland 60%, Example Town, Southland 10%/);
+    rmSync(raw);
+    writeFileSync(`${raw}.tmp`, 'partial');
+    await display();
+    assert.match(out(), /1 creator to check by hand/);
+    lines = [];
+    assert.equal(await go('reports', file, '2', '--max-credits', '1'), 0);
+    assert.match(out(), /Example Town, Northland -, Example Town, Southland -/);
+    assert.match(out(), /Reports: 1 bought, 1 kept from an earlier run/);
+    assert.equal(readFileSync(`${raw}.tmp`, 'utf8'), 'partial');
+  });
 
   it('uses the inline report when its raw cache is partial and buys only the remaining report', async () => {
     await findThenReports(go, 1, 'instagram', '--gender', 'female=60');
