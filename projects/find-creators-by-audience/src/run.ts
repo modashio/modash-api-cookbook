@@ -1137,12 +1137,16 @@ function doneLine({ input, client }: Session, shown: string | undefined): string
 function savedResults(session: Session, resultsFile: string, stoppedBy?: KnownError): string {
   const shown = relative(session.cwd, resultsFile);
   const saved = existsSync(resultsFile) && !(stoppedBy instanceof StoreWriteError && stoppedBy.path === resultsFile);
-  if (!saved && session.savedSearch && session.savedSearch.progress.nextPage > 0) {
+  if (saved) {
+    return `Every result answered so far is in ${shown}.`;
+  }
+  if (stoppedBy instanceof StoreWriteError) {
+    return `Not every answer could be written to ${shown}.`;
+  }
+  if (session.savedSearch && session.savedSearch.progress.nextPage > 0) {
     return `Progress through page ${session.savedSearch.progress.nextPage} is in ${session.savedSearch.path}.`;
   }
-  return saved ? `Every result answered so far is in ${shown}.`
-    : stoppedBy instanceof StoreWriteError ? `Not every answer could be written to ${shown}.`
-    : 'No results were saved.';
+  return 'No results were saved.';
 }
 
 /** A results file that cannot be tidied still holds every answer, with a creator perhaps on two lines. */
