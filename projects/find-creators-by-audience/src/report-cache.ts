@@ -13,7 +13,8 @@ export interface ReportCache {
   /** Throws when the folder cannot be created or written to. Called before the first paid call. */
   ready(): void;
   get(platform: Platform, userId: string): ReportProfile | undefined;
-  set(platform: Platform, userId: string, report: ReportProfile): void;
+  /** True when the report is kept. A report that cannot be kept gets a warning, and does not stop the run. */
+  set(platform: Platform, userId: string, report: ReportProfile): boolean;
 }
 
 /** A kept report names the creator it is for, so a file under the wrong name is never read as another creator's. */
@@ -51,9 +52,10 @@ export function reportCache(dir: string, warn: (line: string) => void): ReportCa
         mkdirSync(dir, { recursive: true });
         writeFileSync(`${path}.tmp`, JSON.stringify(keptSchema.parse({ userId, report })));
         renameSync(`${path}.tmp`, path);
+        return true;
       } catch (error) {
-        // The report is already in the results file. Only the copy that saves buying it again is lost.
-        warn(`Could not keep the report for ${userId} in ${dir}, so another run would buy it again: ${reason(error)}`);
+        warn(`Could not keep the report for ${userId} in ${dir}, so another search that finds this creator would buy it again: ${reason(error)}`);
+        return false;
       }
     },
   };

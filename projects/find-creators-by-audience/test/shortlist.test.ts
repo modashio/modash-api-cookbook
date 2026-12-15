@@ -24,13 +24,14 @@ interface FindThenReports {
   progress?: SearchProgress;
   /** Each progress the search saves is pushed here. */
   saved?: SearchProgress[];
+  saveProgress?: (progress: SearchProgress, pending: Creator[]) => void;
   shouldStop?: () => boolean;
   onReport?: (creator: Creator, from: 'bought' | 'kept') => void;
 }
 
 /** find, then reports for the top `reports`, as a user runs the two commands. */
-async function findThenReports({ reports, cache, onReport, progress = NO_PROGRESS, saved = [], ...search }: FindThenReports) {
-  const found = await searchCreators({ ...search, progress, saveProgress: (next) => saved.push(next) });
+async function findThenReports({ reports, cache, onReport, progress = NO_PROGRESS, saved = [], saveProgress = (next, pending) => pending.length === 0 && saved.push(next), ...search }: FindThenReports) {
+  const found = await searchCreators({ ...search, progress, saveProgress });
   const none: Omit<ReportsOutcome, 'creators'> = { reportsBought: 0, reportsKept: 0, reportErrors: [] };
   if (found.stoppedBy || found.interrupted || reports === 0) {
     return { ...found, ...none };
@@ -183,6 +184,57 @@ describe('searching, then buying reports', () => {
     } finally {
       chmodSync(dirname(path), 0o700);
     }
+  });
+
+  it('saves a page and its progress in one step before the results file, then clears the page, and reads no further page in between', async () => {
+    const { reads, asked } = fakeReads({ pages: [fullPage(1), fullPage(16)], total: 30 });
+    const s = store();
+    const steps: unknown[] = [];
+    await shortlist({ brief, pages: 2, reports: 0, reads, store: s, saveProgress: (next, pending) => steps.push([next.nextPage, pending.length, s.all().length, asked.pages.length]) });
+    assert.deepEqual(steps, [
+      [1, 15, 0, 1],
+      [1, 0, 15, 1],
+      [2, 15, 15, 2],
+      [2, 0, 30, 2],
+    ]);
+  });
+
+  it('keeps a paid page in the results file when its progress cannot be saved, says a rerun pays for it again, and buys no more', async () => {
+    const { reads, asked } = fakeReads({ pages: [fullPage(1), fullPage(16)], total: 30 });
+    const outcome = await shortlist({
+      brief,
+      pages: 2,
+      reports: 0,
+      reads,
+      store: store(),
+      saveProgress: () => {
+        throw new StoreWriteError('a.search.json', new Error('disk full'));
+      },
+    });
+    assert.ok(outcome.stoppedBy instanceof StoreWriteError);
+    assert.equal(outcome.pageUnsaved, true);
+    assert.equal(stored().length, 15);
+    assert.deepEqual(asked.pages, [0]);
+  });
+
+  it('stops before the next page when the saved page cannot be cleared, and no page has to be paid for again', async () => {
+    const { reads, asked } = fakeReads({ pages: [fullPage(1), fullPage(16)], total: 30 });
+    const outcome = await shortlist({
+      brief,
+      pages: 2,
+      reports: 0,
+      reads,
+      store: store(),
+      saveProgress: (_next, pending) => {
+        if (pending.length === 0) {
+          throw new StoreWriteError('a.search.json', new Error('disk full'));
+        }
+      },
+    });
+    assert.ok(outcome.stoppedBy instanceof StoreWriteError);
+    assert.equal(outcome.pageUnsaved, undefined);
+    assert.equal(stored().length, 15);
+    assert.deepEqual(asked.pages, [0]);
   });
 
   it('reads no more pages than it was asked to', async () => {
@@ -370,7 +422,19 @@ describe('a report that cannot be kept', () => {
     const outcome = await findThenReports({ brief, pages: 1, reports: 2, reads: fakeReads().reads, store, cache });
     assert.equal(outcome.reportsBought, 2);
     assert.equal(readFileSync(path, 'utf8').split('\n').filter((line) => line.includes('"report":{')).length, 2);
-    assert.match(warnings[0] ?? '', /Could not keep the report for 1 in .*another run would buy it again/);
+    assert.match(warnings[0] ?? '', /Could not keep the report for 1 in .*another search that finds this creator would buy it again/);
+  });
+
+  it('with no audience is not bought again when only its row says so', async () => {
+    writeFileSync(join(dir, 'a-file'), '');
+    const path = join(dir, 'output', 'results.jsonl');
+    const store = openStore<Creator>(path, { keyOf: creatorKey, rowIn: creatorIn });
+    const cache = reportCache(join(dir, 'a-file', 'reports'), () => {});
+    const { reads, asked } = fakeReads({ report: () => ({ audience: null }) });
+    await findThenReports({ brief, pages: 1, reports: 1, reads, store, cache });
+    const rerun = await buyReports({ brief, creators: store.all().slice(0, 1), reads, store, cache });
+    assert.deepEqual(asked.reports, ['1']);
+    assert.equal(rerun.reportsKept, 1);
+    assert.deepEqual(rerun.reportErrors, [{ message: `@example_1: ${NO_AUDIENCE}`, askAgain: false }]);
   });
 });
-

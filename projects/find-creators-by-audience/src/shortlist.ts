@@ -17,7 +17,7 @@ const sharesSchema = z.object({
   credibility: z.number().nullable(),
 });
 
-const creatorSchema = z.object({
+export const creatorSchema = z.object({
   platform: z.enum(PLATFORMS),
   userId: z.string(),
   username: z.string().nullable(),
@@ -39,7 +39,13 @@ const creatorSchema = z.object({
 /** One line of the results file. */
 export type Creator = z.infer<typeof creatorSchema>;
 
+/** True when a report was bought for the creator and its row says so, also a report that had no audience. */
+export const hasReport = ({ report, reportError }: Creator): boolean => report !== null || reportError === NO_AUDIENCE;
+
 export const creatorKey = ({ platform, userId }: Pick<Creator, 'platform' | 'userId'>): string => `${platform}:${userId}`;
+
+/** A creator's row with the values of a later search result. The rank and all that came from a report stay as they were. */
+export const updatedRow = ({ rank, report, review, reportError }: Creator, found: Creator): Creator => ({ ...found, rank, report, review, reportError });
 
 /** The creator on a parsed results line, or undefined when the line does not hold one. */
 export const creatorIn = (value: unknown): Creator | undefined => creatorSchema.safeParse(value).data;
@@ -52,8 +58,12 @@ interface SearchOptions {
   store: Store<Creator>;
   /** Where an earlier run of the same search stopped. */
   progress: SearchProgress;
-  /** Saves the progress after each page is stored. Throws a StoreWriteError. */
-  saveProgress: (progress: SearchProgress) => void;
+  /**
+   * Saves the progress and, in the same step, the creators that are not in the results file yet. Called with a page's
+   * creators before they go to the results file, and with none after. Throws a StoreWriteError, whose `savedTo` is set
+   * when a second file took the save.
+   */
+  saveProgress: (progress: SearchProgress, pending: Creator[]) => void;
   /** Asked before each call. True ends the run there, with everything answered so far stored. */
   shouldStop?: () => boolean;
   onPage?: (page: PageOutcome) => void;
@@ -89,13 +99,15 @@ export interface SearchOutcome extends Stop {
   emptyPages: number;
   /** The page number of a page whose every result repeated a creator already returned. The run stops reading there, so it does not pay for the same page again and again. */
   nothingNewOnPage?: number;
+  /** A page was paid for and the progress past it could not be saved, so a rerun pays for that page again. */
+  pageUnsaved?: boolean;
 }
 
 /**
  * Reads the result pages in order, from the page after the last one an earlier run stored, until the API's total is
- * reached or `pages` have been read. Each page is stored as it comes back, then the progress, so a rerun pays for no
- * page twice. A page that fails ends the run. An empty page does not: the API can return one while its total says
- * more remain, and it costs nothing.
+ * reached or `pages` have been read. Each page is saved with the progress as it comes back, then goes to the results
+ * file, so a rerun pays for no page twice and loses none. A page that fails ends the run. An empty page does not: the
+ * API can return one while its total says more remain, and it costs nothing.
  */
 export async function searchCreators({ brief, pages, reads, store, progress, saveProgress, shouldStop, onPage }: SearchOptions): Promise<SearchOutcome> {
   const outcome: SearchOutcome = { creators: [], pagesRead: 0, withoutUserId: 0, unreadable: 0, repeated: 0, emptyPages: 0 };
@@ -130,8 +142,24 @@ export async function searchCreators({ brief, pages, reads, store, progress, sav
           lastRank += 1;
           return creatorFrom(row, lastRank, brief);
         }
-        return { ...creatorFrom(row, before.rank, brief), report: before.report, review: before.review, reportError: before.reportError };
+        return updatedRow(before, creatorFrom(row, before.rank, brief));
       });
+      const returned = answer.rows.length + answer.unreadable;
+      // A page can come back short, or empty, with more results to come, so the end is where the total says.
+      const atEnd = page * SEARCH_PAGE_SIZE + returned >= answer.total;
+      const nothingNew = withUserId.length > 0 && fresh.length === 0;
+      const next: SearchProgress = { nextPage: page + 1, ended: atEnd || nothingNew };
+      let unsaved: StoreWriteError | undefined;
+      try {
+        saveProgress(next, creators);
+      } catch (error) {
+        if (!(error instanceof StoreWriteError)) {
+          throw error;
+        }
+        // The page still goes to the results file, so what was paid for is not lost. Then the run stops.
+        unsaved = error;
+        outcome.pageUnsaved = returned > 0 && error.savedTo === undefined;
+      }
       store.put(creators);
       outcome.creators.push(...creators);
       outcome.pagesRead += 1;
@@ -139,14 +167,15 @@ export async function searchCreators({ brief, pages, reads, store, progress, sav
       outcome.unreadable += answer.unreadable;
       outcome.repeated += withUserId.length - fresh.length;
       onPage?.({ page, total: answer.total, creators });
-      const returned = answer.rows.length + answer.unreadable;
+      if (unsaved !== undefined) {
+        throw unsaved;
+      }
       if (returned === 0 && page * SEARCH_PAGE_SIZE < answer.total) {
         outcome.emptyPages += 1;
       }
-      // A page can come back short, or empty, with more results to come, so the end is where the total says.
-      const atEnd = page * SEARCH_PAGE_SIZE + returned >= answer.total;
-      const nothingNew = withUserId.length > 0 && fresh.length === 0;
-      saveProgress({ nextPage: page + 1, ended: atEnd || nothingNew });
+      if (creators.length > 0) {
+        saveProgress(next, []);
+      }
       if (nothingNew && !atEnd) {
         outcome.nothingNewOnPage = page;
       }
@@ -155,7 +184,7 @@ export async function searchCreators({ brief, pages, reads, store, progress, sav
       }
     }
   } catch (error) {
-    // A page was paid for and could not be stored. The run stops and says what it spent.
+    // A page was paid for and could not be saved in full. The run stops and says what it spent.
     if (!(error instanceof StoreWriteError)) {
       throw error;
     }
@@ -213,6 +242,8 @@ export interface ReportsOutcome extends Stop {
   reportsKept: number;
   /** One line per report that gave no shares; `askAgain` when a later run can get it. */
   reportErrors: { message: string; askAgain: boolean }[];
+  /** A report was paid for and could be saved nowhere, so a rerun buys it again. */
+  reportUnsaved?: boolean;
 }
 
 /** This many reports in a row with no answer, a 429 or a server error is an outage, so the run stops and leaves the rest for a rerun. */
@@ -220,7 +251,7 @@ const MAX_FAILED_IN_A_ROW = 3;
 
 /**
  * Buys a report for each creator that has none yet, in rank order, and puts its shares beside the search's. A report
- * an earlier run bought is used again for free. Each report is stored as it comes back.
+ * an earlier run bought is used again for free. Each report is kept as it comes back, then goes to the results file.
  */
 export async function buyReports({ brief, creators, reads, store, cache, shouldStop, onReport }: ReportsOptions): Promise<ReportsOutcome> {
   const outcome: ReportsOutcome = { creators: [...creators], reportsBought: 0, reportsKept: 0, reportErrors: [] };
@@ -228,7 +259,7 @@ export async function buyReports({ brief, creators, reads, store, cache, shouldS
   try {
     for (const [i, creator] of creators.entries()) {
       const kept = cache.get(brief.platform, creator.userId);
-      if (creator.report !== null || kept !== undefined) {
+      if (hasReport(creator) || kept !== undefined) {
         const reported = creator.report === null && kept !== undefined ? withReport(creator, brief, kept) : creator;
         if (!isEqual(reported, creator)) {
           store.put([reported]);
@@ -269,16 +300,21 @@ export async function buyReports({ brief, creators, reads, store, cache, shouldS
       }
       failedInARow = 0;
       const reported = withReport(creator, brief, report);
-      // The results file first: a report that is paid for is on disk before anything else can fail.
-      store.put([reported]);
-      cache.set(brief.platform, creator.userId, report);
       outcome.creators[i] = reported;
       outcome.reportsBought += 1;
+      // The reports folder first: when the results file then fails, a rerun reads the report from there for free.
+      const isKept = cache.set(brief.platform, creator.userId, report);
+      try {
+        store.put([reported]);
+      } catch (error) {
+        outcome.reportUnsaved = !isKept;
+        throw error;
+      }
       noteNoAudience(outcome, reported);
       onReport?.(reported, 'bought');
     }
   } catch (error) {
-    // A report was paid for and could not be stored. The run stops and says what it spent.
+    // A report was paid for and is not in the results file. The run stops and says what it spent.
     if (!(error instanceof StoreWriteError)) {
       throw error;
     }

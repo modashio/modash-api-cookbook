@@ -1,4 +1,4 @@
-import { flatMap, sumBy } from 'lodash-es';
+import { sumBy } from 'lodash-es';
 
 import { genderName, type ResolvedBrief, type ResolvedLocation } from './audience.js';
 import type { MatchedAudience, ReportAudience, Slice } from './modash/responses.js';
@@ -81,30 +81,57 @@ const sameText = (a: string | null | undefined, b: string): boolean => a !== nul
 
 const sameName = (name: string | null | undefined, { name: own, title }: ResolvedLocation): boolean => sameText(name, own) || sameText(name, title);
 
+/** The share of the one place that matches. Two places with one name can be different places, so two matches give no figure. */
+const onlyWeight = (places: Slice[]): number | null => (places.length === 1 ? (places[0]?.weight ?? null) : null);
+
+/** A title ends with the country the place is in: "Georgia, United States". A country's own title has no such end. */
+const hasParent = ({ title }: ResolvedLocation): boolean => title.includes(', ');
+
+/**
+ * The subdivisions with the location's name, in the country at the end of the location's title. A report groups them
+ * by country, and two countries can each have one of that name, so a group of another country never matches. A group
+ * that names no country matches only a place that carries the whole title, as that title names the country. A title
+ * with no country at its end cannot say which country is meant, so it matches nothing.
+ */
+function subdivisionsNamed(groups: ReportAudience['geoSubdivisions'], location: ResolvedLocation): Slice[] {
+  if (!hasParent(location)) {
+    return [];
+  }
+  const title = location.title.toLowerCase();
+  return groups.flatMap(({ name: country, code, items }) => {
+    if (country) {
+      return title.endsWith(`, ${country.toLowerCase()}`) ? items.filter((place) => sameName(place.name, location)) : [];
+    }
+    return code ? [] : items.filter((place) => sameText(place.name, location.title));
+  });
+}
+
 /**
  * A location's share in a report. The report has a list for each kind of place, and the tool looks only in the list
  * for the kind the search result found the location in. Only countries carry a code in a report, so a country is
- * found by its code, else by its name; a state, a subdivision or a city by its name. A US state's code, such as "CA"
- * for California, is never compared with a country's, such as "CA" for Canada.
+ * found by its code, else by its name; a state or a city by its name; a subdivision by its name and its country. A US
+ * state's code, such as "CA" for California, is never compared with a country's, such as "CA" for Canada.
  */
 function placeShare(audience: ReportAudience, location: ResolvedLocation, matched: LocationShare | undefined): number | null {
   const { geoCountries, geoStates, geoSubdivisions, geoCities } = audience;
-  const subdivisions = flatMap(geoSubdivisions, 'items');
   const byName = (place: Slice): boolean => sameName(place.name, location);
   const code = matched?.code;
   switch (matched?.kind) {
     case 'countries':
       return weightOf(geoCountries, (place) => (code && place.code ? sameText(place.code, code) : byName(place)));
     case 'states':
-      return weightOf(geoStates, byName);
+      return onlyWeight(geoStates.filter(byName));
     case 'subdivisions':
-      return weightOf(subdivisions, byName);
+      return onlyWeight(subdivisionsNamed(geoSubdivisions, location));
     case 'cities':
-      return weightOf(geoCities, byName);
-    default:
+      return onlyWeight(geoCities.filter(byName));
+    default: {
       // The search result did not say where the place is, as on YouTube. A country is taken only when its name is the
-      // location's whole title, so "Georgia, United States" is not read as the country Georgia.
-      return weightOf(geoCountries, (place) => sameText(place.name, location.title)) ?? weightOf([...geoStates, ...subdivisions, ...geoCities], byName);
+      // location's whole title, so "Georgia, United States" is not read as the country Georgia. A title with no
+      // country at its end is a country, so "Georgia" is not read as the state.
+      const country = weightOf(geoCountries, (place) => sameText(place.name, location.title));
+      return country ?? (hasParent(location) ? onlyWeight([...geoStates.filter(byName), ...subdivisionsNamed(geoSubdivisions, location), ...geoCities.filter(byName)]) : null);
+    }
   }
 }
 

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import type { ResolvedBrief } from '../src/audience.js';
-import type { ReportAudience } from '../src/modash/responses.js';
+import type { MatchedAudience, ReportAudience } from '../src/modash/responses.js';
 import { matchedShares, reportShares, reviewOf, type Shares } from '../src/shares.js';
 
 /** The shares of a report that has an audience. */
@@ -115,5 +115,64 @@ describe('shares read from a search result and a report', () => {
     assert.equal(reportShares(city, report)?.locations[0]?.share, 0.12);
     assert.deepEqual(reviewOf(city, known(reportShares(city, report))), []);
   });
-});
 
+  const only = (title: string, name: string): ResolvedBrief => ({ ...brief, locations: [{ title, name, id: 3001, share: 0.1 }], gender: undefined, age: undefined, credibility: undefined });
+  const foundIn = (kind: 'states' | 'subdivisions' | 'cities', name: string): MatchedAudience => ({
+    genders: [],
+    ages: [],
+    geo: { countries: [], states: [], cities: [], subdivisions: [], [kind]: [{ id: '3001', name, weight: 0.2 }] },
+  });
+  const shareOf = (asked: ResolvedBrief, report: Partial<ReportAudience>, matched?: MatchedAudience) =>
+    reportShares(asked, { ...thinAudience, ...report }, matchedShares(asked, matched))?.locations[0]?.share;
+  const limburgs = [
+    { name: 'Belgium', code: 'BE', items: [{ name: 'Limburg', weight: 0.02 }] },
+    { name: 'Netherlands', code: 'NL', items: [{ name: 'Limburg', weight: 0.15 }] },
+  ];
+
+  it('reads a subdivision from its own country when two countries have one of that name', () => {
+    for (const matched of [foundIn('subdivisions', 'Limburg'), undefined]) {
+      assert.equal(shareOf(only('Limburg, Netherlands', 'Limburg'), { geoSubdivisions: limburgs }, matched), 0.15);
+      assert.equal(shareOf(only('Limburg, Belgium', 'Limburg'), { geoSubdivisions: limburgs }, matched), 0.02);
+    }
+  });
+
+  it('gives no figure for a subdivision the report lists only under another country, or under none', () => {
+    const asked = only('Limburg, Netherlands', 'Limburg');
+    for (const matched of [foundIn('subdivisions', 'Limburg'), undefined]) {
+      assert.equal(shareOf(asked, { geoSubdivisions: limburgs.slice(0, 1) }, matched), null);
+      assert.equal(shareOf(asked, { geoSubdivisions: [{ items: [{ name: 'Limburg', weight: 0.15 }] }] }, matched), null);
+    }
+    assert.deepEqual(reviewOf(asked, known(reportShares(asked, { ...thinAudience, geoSubdivisions: limburgs.slice(0, 1) }))), ['the report gives no figure for the share in Limburg, Netherlands']);
+  });
+
+  it('gives no figure for a subdivision when the title names no country, also when the report lists only one', () => {
+    const asked = only('Limburg', 'Limburg');
+    for (const groups of [limburgs, limburgs.slice(1), [{ items: [{ name: 'Limburg', weight: 0.15 }] }]]) {
+      assert.equal(shareOf(asked, { geoSubdivisions: groups }, foundIn('subdivisions', 'Limburg')), null);
+    }
+  });
+
+  it('reads a subdivision listed by its whole title, but never from a group of another country', () => {
+    const asked = only('Limburg, Netherlands', 'Limburg');
+    const items = [{ name: 'Limburg, Netherlands', weight: 0.15 }];
+    for (const matched of [foundIn('subdivisions', 'Limburg'), undefined]) {
+      assert.equal(shareOf(asked, { geoSubdivisions: [{ name: 'Netherlands', code: 'NL', items }] }, matched), 0.15);
+      assert.equal(shareOf(asked, { geoSubdivisions: [{ items }] }, matched), 0.15);
+      assert.equal(shareOf(asked, { geoSubdivisions: [{ name: 'Belgium', code: 'BE', items }] }, matched), null);
+      assert.equal(shareOf(asked, { geoSubdivisions: [{ code: 'BE', items }] }, matched), null);
+    }
+  });
+
+  it('gives no figure for a city or a state whose name is in the list twice', () => {
+    const twice = [{ name: 'Example Town', weight: 0.3 }, { name: 'Example Town', weight: 0.01 }];
+    const asked = only('Example Town, United States', 'Example Town');
+    assert.equal(shareOf(asked, { geoCities: twice }, foundIn('cities', 'Example Town')), null);
+    assert.equal(shareOf(asked, { geoStates: twice }, foundIn('states', 'Example Town')), null);
+    assert.equal(shareOf(asked, { geoCities: twice }), null);
+  });
+
+  it('with no kind of place, gives no figure when a state and a city have the name, and never reads a country as a state', () => {
+    assert.equal(shareOf(only('New York, United States', 'New York'), { geoStates: [{ name: 'New York', weight: 0.2 }], geoCities: [{ name: 'New York', weight: 0.1 }] }), null);
+    assert.equal(shareOf(only('Georgia', 'Georgia'), { geoStates: [{ name: 'Georgia', weight: 0.3 }] }), null);
+  });
+});

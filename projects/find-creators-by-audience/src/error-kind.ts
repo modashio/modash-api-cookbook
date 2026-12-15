@@ -22,7 +22,7 @@ export type KnownError = CreditBudgetExceededError | ModashApiError | NoAnswerEr
 
 /** The next call could go over --max-credits, or an answer the tool cannot read broke the cost plan. */
 const STOP: Verdict = { action: 'stop', rerunHelps: false, outage: false };
-/** A paid answer could not be written to the results file. A rerun buys it again. */
+/** A paid answer, or how far the run got, could not be saved. The command's rerun line says when a rerun pays for it again. */
 const STORE: Verdict = { action: 'stop', rerunHelps: true, outage: false };
 /** A refused token, no credits left, or a plan without the endpoint. */
 const FIX_FIRST: Verdict = { action: 'fix-first', rerunHelps: false, outage: false };

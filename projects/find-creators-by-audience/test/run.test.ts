@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { MOCK_REFUSED, USAGE, UsageError } from '../src/args.js';
 import { countFileFor } from '../src/count-file.js';
@@ -69,6 +71,48 @@ const exampleApi = ({ url }: Sent) => {
   }
   return { status: 200, body: { error: false, profile: { userId: '1', audience: { genders: [{ code: 'FEMALE', weight: 0.5 }], ages: [], geoCountries: [] } } } };
 };
+
+/**
+ * A find for two pages of 15 invented creators, in a process of its own. Every request is answered here, so nothing
+ * is sent. It prints the pages it asked for.
+ */
+const FIND_TWO_PAGES = `
+import { run } from ${JSON.stringify(new URL('../src/run.ts', import.meta.url).href)};
+const pages = [];
+globalThis.fetch = async (url, init) => {
+  if (String(url).endsWith('/user/info')) {
+    return new Response(JSON.stringify(${JSON.stringify(accountInfo(1000))}));
+  }
+  const { page } = JSON.parse(init.body);
+  pages.push(page);
+  const result = ${String(result)};
+  return new Response(JSON.stringify({ error: false, total: 30, lookalikes: Array.from({ length: 15 }, (_, i) => result(page * 15 + i + 1)), directs: [] }));
+};
+const argv = ['find', 'instagram', '--gender', 'female=60', '--pages', '2', '--max-credits', '5'];
+process.exitCode = await run({ argv, env: { MODASH_API_TOKEN: 'test-token' }, cwd: process.argv.at(-1), print: () => {} });
+console.log(JSON.stringify(pages));
+`;
+
+/** Runs `other` once, just before this process creates the lock file at `lock`: after all a run does without the lock. */
+async function justBeforeLock(lock: string, other: () => void, work: () => Promise<void>): Promise<void> {
+  const real = fs.writeFileSync;
+  let ran = false;
+  fs.writeFileSync = (...args: Parameters<typeof real>) => {
+    if (!ran && args[0] === lock) {
+      ran = true;
+      other();
+    }
+    real(...args);
+  };
+  syncBuiltinESMExports();
+  try {
+    await work();
+  } finally {
+    fs.writeFileSync = real;
+    syncBuiltinESMExports();
+  }
+  assert.ok(ran, 'the run never took the lock');
+}
 
 describe('command line', () => {
   let dir: string;
@@ -846,6 +890,274 @@ describe('command line', () => {
     );
     assert.match(out(), /Stopped: could not write to .*results-instagram-[0-9a-f]{8}\.jsonl/);
     assert.match(lines.at(-1) ?? '', /^Credits this run: 0\.02\. Not every answer could be written to/);
+  });
+
+  describe('a paid answer that cannot be written', () => {
+    const FIND = ['find', 'instagram', '--gender', 'female=60'];
+    const searchFile = () => join(dir, 'output', readdirSync(join(dir, 'output')).find((name) => name.endsWith('.search.json')) ?? '');
+    const resultsFile = () => searchFile().replace(/\.search\.json$/, '.jsonl');
+    const paid = (requests: Sent[]) => requests.filter((sent) => sent.url.endsWith('/search') || sent.url.includes('/report')).length;
+    const twoPages = (sent: Sent) =>
+      sent.url.endsWith('/search')
+        ? { status: 200, body: { error: false, total: 30, lookalikes: Array.from({ length: 15 }, (_, i) => result(Number((sent.body as { page: number }).page) * 15 + i + 1)), directs: [] } }
+        : exampleApi(sent);
+    const ids = () => readFileSync(resultsFile(), 'utf8').trimEnd().split('\n').map((line) => (JSON.parse(line) as { userId: string }).userId);
+    const inOrder = (n: number) => Array.from({ length: n }, (_, i) => String(i + 1));
+    /** A find whose first page is answered and then cannot be written to the results file. */
+    const findWithNoResultsFile = async () => {
+      await withApi(
+        (sent) => {
+          if (sent.url.endsWith('/search')) {
+            mkdirSync(resultsFile());
+          }
+          return twoPages(sent);
+        },
+        async () => assert.equal(await live(...FIND), 1),
+      );
+      rmSync(resultsFile(), { recursive: true });
+    };
+
+    it('is put in the results file by the next find, which does not buy the page again', async () => {
+      await findWithNoResultsFile();
+      assert.match(lines.at(-1) ?? '', /Not every answer could be written to .*pays for no page twice\./);
+      lines = [];
+      const same = await withApi(twoPages, async () => assert.equal(await live(...FIND), 0));
+      assert.equal(paid(same), 0);
+      assert.deepEqual(ids(), inOrder(15));
+      assert.match(out(), /An earlier run paid for 15 creators that it could not write to output\/results-instagram-[0-9a-f]{8}\.jsonl\. This run wrote them there/);
+      lines = [];
+      const more = await withApi(twoPages, async () => assert.equal(await live(...FIND, '--pages', '2'), 0));
+      assert.deepEqual(more.filter((sent) => sent.url.endsWith('/search')).map((sent) => (sent.body as { page: number }).page), [1]);
+      assert.deepEqual(ids(), inOrder(30));
+      assert.doesNotMatch(out(), /An earlier run paid for/);
+    });
+
+    it('is put in the results file by reports, also when find never made that file', async () => {
+      await findWithNoResultsFile();
+      const requests = await withApi(twoPages, async () => assert.equal(await live('reports', resultsFile(), '1'), 0));
+      assert.equal(paid(requests), 1);
+      assert.deepEqual(ids(), inOrder(15));
+    });
+
+    it('does not bring back a creator deleted from the results file after a find that ended well', async () => {
+      await withApi(twoPages, async () => assert.equal(await live(...FIND), 0));
+      writeFileSync(resultsFile(), `${resultLines().slice(1).join('\n')}\n`);
+      await withApi(twoPages, async () => assert.equal(await live(...FIND), 0));
+      assert.deepEqual(ids(), inOrder(15).slice(1));
+    });
+
+    it('never replaces a row that is in the results file, such as one with a report', async () => {
+      await withApi(twoPages, async () => {
+        assert.equal(await live(...FIND), 0);
+        assert.equal(await live('reports', resultsFile(), '1'), 0);
+      });
+      const before = readFileSync(resultsFile(), 'utf8');
+      const rows = resultLines().map((line) => ({ ...(JSON.parse(line) as object), report: null }));
+      writeFileSync(searchFile(), JSON.stringify({ ...(JSON.parse(readFileSync(searchFile(), 'utf8')) as object), pending: rows }));
+      await withApi(twoPages, async () => assert.equal(await live(...FIND), 0));
+      assert.equal(readFileSync(resultsFile(), 'utf8'), before);
+    });
+
+    it('gives a row already in the results file the newer search values, and keeps its rank, report, review and report error', async () => {
+      await withApi(twoPages, async () => {
+        assert.equal(await live(...FIND), 0);
+        assert.equal(await live('reports', resultsFile(), '1'), 0);
+      });
+      const rows = resultLines().map((line) => JSON.parse(line) as Record<string, unknown>);
+      rows[1] = { ...rows[1], reportError: 'try later' };
+      writeFileSync(resultsFile(), rows.map((row) => `${JSON.stringify(row)}\n`).join(''));
+      assert.ok(rows[0]?.report !== null && (rows[0]?.review as string[]).length > 0);
+      const newer = { username: 'example_renamed', followers: 77_000, matched: { locations: [], gender: 0.9, age: null, credibility: null } };
+      const pending = rows.slice(0, 2).map((row) => ({ ...row, ...newer, rank: 99, report: null, review: [], reportError: null }));
+      writeFileSync(searchFile(), JSON.stringify({ ...(JSON.parse(readFileSync(searchFile(), 'utf8')) as object), pending }));
+      const requests = await withApi(twoPages, async () => assert.equal(await live(...FIND), 0));
+      assert.equal(paid(requests), 0);
+      assert.deepEqual(resultLines().map((line) => JSON.parse(line) as unknown), [{ ...rows[0], ...newer }, { ...rows[1], ...newer }, ...rows.slice(2)]);
+    });
+
+    it('is not put back by reports over the pages a find read just before reports took the lock', async () => {
+      await findWithNoResultsFile();
+      const lock = join(dir, 'output', 'run.lock');
+      let afterFind: unknown;
+      const findInAnotherProcess = () => {
+        const found = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', FIND_TWO_PAGES, dir], { cwd: fileURLToPath(new URL('..', import.meta.url)), encoding: 'utf8' });
+        assert.equal(found.status, 0, found.stderr);
+        assert.equal(found.stdout.trim(), '[1]');
+        afterFind = JSON.parse(readFileSync(searchFile(), 'utf8'));
+      };
+      const reports = await withApi(twoPages, () =>
+        justBeforeLock(lock, findInAnotherProcess, async () => assert.equal(await live('reports', resultsFile(), '1'), 0)),
+      );
+      assert.equal(paid(reports), 1);
+      assert.deepEqual(JSON.parse(readFileSync(searchFile(), 'utf8')), afterFind);
+      assert.deepEqual(ids(), inOrder(30));
+      const rerun = await withApi(twoPages, async () => assert.equal(await live(...FIND, '--pages', '2'), 0));
+      assert.equal(paid(rerun), 0);
+    });
+
+    it('stops reports before anything is sent when its results are gone by the time it has the lock', async () => {
+      await withApi(twoPages, async () => assert.equal(await live(...FIND), 0));
+      const lock = join(dir, 'output', 'run.lock');
+      const results = resultsFile();
+      const requests = await withApi(twoPages, () =>
+        justBeforeLock(
+          lock,
+          () => [results, searchFile()].forEach((file) => rmSync(file)),
+          async () => assert.rejects(live('reports', results, '1'), problems(/is not there\. Give the results file find wrote/)),
+        ),
+      );
+      assert.equal(requests.length, 0);
+      assert.deepEqual(readdirSync(join(dir, 'output')), []);
+    });
+
+    const recoveryFile = () => searchFile().replace(/\.search\.json$/, '.recovery.json');
+    const pagesSent = (requests: Sent[]) => requests.filter((sent) => sent.url.endsWith('/search')).map((sent) => (sent.body as { page: number }).page);
+    /** A find for two pages. `block` runs while page `at` is being fetched. */
+    const blockedFind = (block: () => void, at = 0) =>
+      withApi(
+        (sent) => {
+          if (sent.url.endsWith('/search') && (sent.body as { page: number }).page === at) {
+            block();
+          }
+          return twoPages(sent);
+        },
+        async () => assert.equal(await live(...FIND, '--pages', '2'), 1),
+      );
+
+    it('keeps the page in the recovery file when the search file cannot be written, and a rerun pays only for the next page', async () => {
+      assert.deepEqual(pagesSent(await blockedFind(() => mkdirSync(`${searchFile()}.tmp`))), [0]);
+      assert.deepEqual(ids(), inOrder(15));
+      assert.match(lines.at(-1) ?? '', /Every result answered so far is in .*saved in output\/results-instagram-[0-9a-f]{8}\.recovery\.json, so a rerun pays for no page twice\. Fix what keeps the tool from writing to output\/ first/);
+      // While the folder is in the way, a rerun sends nothing and keeps the recovery file.
+      const blocked = await withApi(twoPages, async () => assert.rejects(live(...FIND, '--pages', '2'), problems(/The run did not start.*Nothing was spent/)));
+      assert.equal(paid(blocked), 0);
+      assert.ok(existsSync(recoveryFile()));
+      rmSync(`${searchFile()}.tmp`, { recursive: true });
+      const rerun = await withApi(twoPages, async () => assert.equal(await live(...FIND, '--pages', '2'), 0));
+      assert.deepEqual(pagesSent(rerun), [1]);
+      assert.deepEqual(ids(), inOrder(30));
+      assert.deepEqual(readdirSync(join(dir, 'output')).filter((name) => /recovery|tmp/.test(name)), []);
+    });
+
+    it('loses no page when a later page finds both the search file and the results file blocked', async () => {
+      const aside = join(dir, 'aside.jsonl');
+      const first = await blockedFind(() => {
+        mkdirSync(`${searchFile()}.tmp`);
+        renameSync(resultsFile(), aside);
+        mkdirSync(resultsFile());
+      }, 1);
+      assert.deepEqual(pagesSent(first), [0, 1]);
+      rmSync(`${searchFile()}.tmp`, { recursive: true });
+      rmSync(resultsFile(), { recursive: true });
+      renameSync(aside, resultsFile());
+      const rerun = await withApi(twoPages, async () => assert.equal(await live(...FIND, '--pages', '2'), 0));
+      assert.deepEqual(pagesSent(rerun), []);
+      assert.deepEqual(ids(), inOrder(30));
+    });
+
+    it('carries on from the recovery file when the search file is gone, in find and in reports', async () => {
+      await blockedFind(() => {
+        const path = searchFile();
+        rmSync(path);
+        mkdirSync(path);
+      });
+      rmSync(searchFile(), { recursive: true });
+      const results = join(dir, resultsPath());
+      rmSync(results);
+      const reports = await withApi(twoPages, async () => assert.equal(await live('reports', results, '1'), 0));
+      assert.equal(paid(reports), 1);
+      assert.deepEqual(ids(), inOrder(15));
+      const rerun = await withApi(twoPages, async () => assert.equal(await live(...FIND, '--pages', '2'), 0));
+      assert.deepEqual(pagesSent(rerun), [1]);
+    });
+
+    it('does not use a recovery file older than the search file, and deletes it', async () => {
+      await blockedFind(() => mkdirSync(`${searchFile()}.tmp`));
+      rmSync(`${searchFile()}.tmp`, { recursive: true });
+      const stale = readFileSync(recoveryFile(), 'utf8');
+      await withApi(twoPages, async () => assert.equal(await live(...FIND, '--pages', '2'), 0));
+      const before = `${resultLines().slice(1).join('\n')}\n`;
+      writeFileSync(resultsFile(), before);
+      writeFileSync(recoveryFile(), stale);
+      const rerun = await withApi(twoPages, async () => assert.equal(await live(...FIND, '--pages', '2'), 0));
+      assert.equal(paid(rerun), 0);
+      assert.equal(readFileSync(resultsFile(), 'utf8'), before);
+      assert.ok(!existsSync(recoveryFile()));
+    });
+
+    it('stops before anything is sent when it cannot read the recovery file, and names it', async () => {
+      await withApi(twoPages, async () => assert.equal(await live(...FIND), 0));
+      writeFileSync(recoveryFile(), '{');
+      const requests = await withApi(twoPages, async () => assert.rejects(live(...FIND, '--pages', '2'), problems(/\.recovery\.json is not JSON.*It can hold a page that was paid for\./)));
+      assert.equal(paid(requests), 0);
+      assert.ok(existsSync(recoveryFile()));
+    });
+
+    it('says the rerun pays for the page again when neither the search file nor the recovery file took it', async () => {
+      const first = await blockedFind(() => {
+        mkdirSync(`${searchFile()}.tmp`);
+        mkdirSync(recoveryFile());
+      });
+      assert.deepEqual(pagesSent(first), [0]);
+      assert.deepEqual(ids(), inOrder(15));
+      assert.match(lines.at(-1) ?? '', /also not in a recovery file, so a rerun pays for that page again\. Fix what keeps the tool from writing to output\/ first/);
+      assert.doesNotMatch(out(), /pays for no page twice/);
+      assert.deepEqual(readdirSync(join(dir, 'output')).filter((name) => /recovery\.json\..*tmp/.test(name)), []);
+      rmSync(`${searchFile()}.tmp`, { recursive: true });
+      rmSync(recoveryFile(), { recursive: true });
+      const rerun = await withApi(twoPages, async () => assert.equal(await live(...FIND, '--pages', '2'), 0));
+      assert.deepEqual(pagesSent(rerun), [0, 1]);
+      assert.deepEqual(ids(), inOrder(30));
+    });
+
+    const reportsWith = async (lock: () => void, unlock: () => void) => {
+      await withApi(exampleApi, async () => assert.equal(await live(...FIND), 0));
+      lines = [];
+      const first = await withApi(
+        (sent) => {
+          if (sent.url.includes('/report')) {
+            lock();
+          }
+          return exampleApi(sent);
+        },
+        async () => {
+          try {
+            assert.equal(await live('reports', resultsFile(), '1'), 1);
+          } finally {
+            unlock();
+          }
+        },
+      );
+      assert.equal(paid(first), 1);
+      assert.match(out(), /Reports: 1 bought/);
+    };
+
+    it('a report the results file did not take is read from the reports folder by a rerun, with no call', async () => {
+      await reportsWith(
+        () => chmodSync(resultsFile(), 0o400),
+        () => chmodSync(resultsFile(), 0o600),
+      );
+      assert.match(lines.at(-1) ?? '', /reports already bought are not bought again\./);
+      const rerun = await withApi(exampleApi, async () => assert.equal(await live('reports', resultsFile(), '1'), 0));
+      assert.equal(paid(rerun), 0);
+      assert.equal((JSON.parse(resultLines()[0] ?? '') as { report: { gender: number } }).report.gender, 0.5);
+    });
+
+    it('says a rerun buys the report again when neither the reports folder nor the results file took it', async () => {
+      const reports = join(dir, 'output', 'reports');
+      await reportsWith(
+        () => {
+          chmodSync(resultsFile(), 0o400);
+          chmodSync(reports, 0o500);
+        },
+        () => {
+          chmodSync(resultsFile(), 0o600);
+          chmodSync(reports, 0o700);
+        },
+      );
+      assert.match(lines.at(-1) ?? '', /a rerun buys that report again\. Fix what keeps the tool from writing to output\/ first/);
+      assert.doesNotMatch(out(), /reports already bought are not bought again/);
+    });
   });
 
   it('asks for --location, --gender or --age only when none of them was given', async () => {

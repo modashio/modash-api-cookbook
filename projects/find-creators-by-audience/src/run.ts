@@ -3,7 +3,7 @@ import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 
-import { compact, sortBy } from 'lodash-es';
+import { compact, isEqual, sortBy, uniqBy } from 'lodash-es';
 
 import {
   type Args,
@@ -53,8 +53,20 @@ import {
   stopReason,
 } from './print.js';
 import { reportCache } from './report-cache.js';
-import { NO_PROGRESS, readSearch, resultsFileFor, type SearchProgress, searchFileOf, type StoredSearch, writeSearch } from './search-file.js';
-import { buyReports, type Creator, creatorIn, creatorKey, searchCreators } from './shortlist.js';
+import {
+  clearRecovery,
+  hasSearch,
+  NO_PROGRESS,
+  readSearch,
+  recoveryFileOf,
+  resultsFileFor,
+  type SearchProgress,
+  searchFileOf,
+  type StoredSearch,
+  writeRecovery,
+  writeSearch,
+} from './search-file.js';
+import { buyReports, type Creator, creatorIn, creatorKey, hasReport, searchCreators, updatedRow } from './shortlist.js';
 import { openStore, readRows, type Store, StoreWriteError } from './store.js';
 
 interface RunOptions {
@@ -88,6 +100,10 @@ const MOCK_END = 'the answers came from the invented creators, and nothing was s
 const NO_TOKEN_NOTE = `MODASH_API_TOKEN is not set, so this is mock mode: ${MOCK_NOTE} To search real creators, set a token from https://marketer.modash.io/developer.`;
 const RERUN_FIND = 'Run the same command again to carry on: it reads on from the next page, and pays for no page twice.';
 const RERUN_REPORTS = 'Run the same command again to carry on: reports already bought are not bought again.';
+const rerunAfter = (whatIsSaved: string, shown: string): string =>
+  `${whatIsSaved} Fix what keeps the tool from writing to ${dirname(shown)}/ first, then run the same command again.`;
+const PAGE_UNSAVED = 'The last page was paid for, but the tool could not save that it was read, also not in a recovery file, so a rerun pays for that page again.';
+const REPORT_UNSAVED = 'The last report was paid for, but the tool could not save it, so a rerun buys that report again.';
 const RERUN_COUNT = 'Run the same command again to count the market.';
 const RERUN_SECOND_SEARCH = 'Run the same command again to carry on: it keeps the first total and makes only the second search.';
 /** How the tool reads and writes a results file: one row per creator. */
@@ -283,9 +299,12 @@ async function runCommand(input: Input, problems: string[], cwd: string, print: 
         return await whileLocked(session, join(root, 'run.lock'), () => runFind(session, input, root, brief));
       }
       case 'reports': {
-        const target = readResultsFile(input, cwd, problems);
-        throwProblems(problems);
-        return target === undefined ? 2 : await whileLocked(session, join(dirname(target.path), 'run.lock'), () => runReports(session, input, target));
+        // Checked before the lock too, so a wrong file name is refused without making a folder for the lock.
+        checkedResultsFile(input, cwd, problems);
+        const lock = join(dirname(resolve(cwd, input.resultsFile)), 'run.lock');
+        // Read again under the lock: a find that ended since the first check may have read more pages, and this run
+        // must not write the older progress over them.
+        return await whileLocked(session, lock, async () => runReports(session, input, checkedResultsFile(input, cwd, [])));
       }
     }
   } catch (error) {
@@ -511,16 +530,21 @@ function lockOrRefuse(path: string, shown: string): ReturnType<typeof takeLock> 
   try {
     return takeLock(path, new Date());
   } catch (error) {
-    throw new UsageError(`The run did not start: the tool cannot write its results to ${dirname(shown)}/. Nothing was spent. ${reason(error)}`);
+    throw notWritable(shown, error);
   }
 }
+
+const notWritable = (shown: string, error: unknown): UsageError =>
+  new UsageError(`The run did not start: the tool cannot write its results to ${dirname(shown)}/. Nothing was spent. ${reason(error)}`);
 
 async function runFind(session: Session, { source, pages, budget }: FindInput, root: string, brief: ResolvedBrief): Promise<number> {
   const { reads, stop, cwd, print } = session;
   print(`Search: ${describeBrief(brief)}.`);
   const resultsFile = resultsFileFor(root, brief);
   const shown = relative(cwd, resultsFile);
-  const progress = earlierProgress(resultsFile, cwd);
+  const left = earlierSearch(resultsFile, shown);
+  const earlier = left && finishEarlierSave(resultsFile, shown, left, print);
+  const progress = earlier?.progress ?? NO_PROGRESS;
   const nothingLeft = nothingLeftLine(progress, pages, shown, relative(cwd, searchFileOf(resultsFile)));
   if (nothingLeft !== undefined) {
     print(nothingLeft);
@@ -535,13 +559,18 @@ async function runFind(session: Session, { source, pages, budget }: FindInput, r
   }
   print(findPlanLine(pages - progress.nextPage, budget));
 
-  const search = (next: SearchProgress): StoredSearch => ({ mock: source.kind === 'mock', brief, progress: next });
+  let saves = earlier?.saves ?? 0;
+  const search = (next: SearchProgress, pending?: Creator[]): StoredSearch => {
+    saves += 1;
+    return { mock: source.kind === 'mock', brief, progress: next, pending, saves };
+  };
   const store = writableStore(resultsFile, shown, () => writeSearch(resultsFile, search(progress)));
-  const saveProgress = (next: SearchProgress) => {
+  const saveProgress = (next: SearchProgress, pending: Creator[]) => {
+    const toSave = search(next, pending.length > 0 ? pending : undefined);
     try {
-      writeSearch(resultsFile, search(next));
+      writeSearch(resultsFile, toSave);
     } catch (error) {
-      throw new StoreWriteError(searchFileOf(resultsFile), error);
+      throw new StoreWriteError(searchFileOf(resultsFile), error, recovered(resultsFile, toSave));
     }
   };
   print(`Results go to ${shown}.`);
@@ -560,22 +589,71 @@ async function runFind(session: Session, { source, pages, budget }: FindInput, r
   tidyResults(store, print);
   printIfAny(print, searchSummary(outcome));
   const end = { ...outcome, interrupted: outcome.interrupted === true || pressed };
-  return endRun(session, resultsFile, end, RERUN_FIND, store.all().length > 0 ? [reportsNextLine(shown)] : []);
+  const savedTo = outcome.stoppedBy instanceof StoreWriteError ? outcome.stoppedBy.savedTo : undefined;
+  const rerun =
+    outcome.pageUnsaved === true
+      ? rerunAfter(PAGE_UNSAVED, shown)
+      : savedTo === undefined
+        ? RERUN_FIND
+        : rerunAfter(`How far the run got is saved in ${relative(cwd, savedTo)}, so a rerun pays for no page twice.`, shown);
+  return endRun(session, resultsFile, end, rerun, store.all().length > 0 ? [reportsNextLine(shown)] : []);
+}
+
+/** Saves to the recovery file what the search file did not take. Gives that file, or undefined when it failed too. */
+function recovered(resultsFile: string, search: StoredSearch): string | undefined {
+  try {
+    writeRecovery(resultsFile, search);
+    return recoveryFileOf(resultsFile);
+  } catch {
+    return undefined;
+  }
 }
 
 const reportsNextLine = (shown: string): string =>
   `Next: npm run reports -- ${shown.includes(' ') ? `"${shown}"` : shown} <n> buys a full report for each of the top n, ${credits(REPORT_COST)} each.`;
 
-/** Where an earlier run of this search stopped. A search file the tool cannot read stops the run before anything is sent. */
-function earlierProgress(resultsFile: string, cwd: string): SearchProgress {
-  if (!existsSync(searchFileOf(resultsFile))) {
-    return NO_PROGRESS;
+/**
+ * Finishes what an earlier run could not save, before this run sends anything. The creators it paid for and saved only
+ * beside the results file go into it, so no call buys them again. One already there gets the newer search values and
+ * keeps its rank and its report. A recovery file is written back to the search file, then deleted.
+ */
+function finishEarlierSave(resultsFile: string, shown: string, { pending = [], ...search }: StoredSearch, print: Print): StoredSearch {
+  if (pending.length === 0 && !existsSync(recoveryFileOf(resultsFile))) {
+    return search;
+  }
+  const settled = { ...search, saves: search.saves + 1 };
+  const store = writableStore(resultsFile, shown, () => {});
+  const changed = pending
+    .map((creator) => {
+      const row = store.get(creatorKey(creator));
+      return row === undefined ? creator : updatedRow(row, creator);
+    })
+    .filter((creator) => !isEqual(creator, store.get(creatorKey(creator))));
+  try {
+    store.put(changed);
+    store.tidy();
+    writeSearch(resultsFile, settled);
+    clearRecovery(resultsFile);
+  } catch (error) {
+    throw notWritable(shown, error);
+  }
+  if (changed.length > 0) {
+    print(`An earlier run paid for ${count(changed.length, 'creator')} that it could not write to ${shown}. This run wrote them there from the saved page, at no cost.`);
+  }
+  return settled;
+}
+
+/** The search an earlier run left. A search file the tool cannot read stops the run before anything is sent. */
+function earlierSearch(resultsFile: string, shown: string): StoredSearch | undefined {
+  if (!hasSearch(resultsFile)) {
+    return undefined;
   }
   try {
-    return readSearch(resultsFile).progress;
+    return readSearch(resultsFile);
   } catch (error) {
-    const shown = relative(cwd, resultsFile);
-    throw new UsageError(`${reason(error)}. Delete it and ${shown} to search again from the first page.`);
+    // With a recovery file beside it, the reason already says which file to move and what that costs.
+    const fix = existsSync(recoveryFileOf(resultsFile)) ? '' : ` Delete it and ${shown} to search again from the first page.`;
+    throw new UsageError(`${reason(error)}.${fix}`);
   }
 }
 
@@ -594,15 +672,25 @@ function nothingLeftLine({ nextPage, ended }: SearchProgress, pages: number, sho
 interface ResultsFile {
   path: string;
   shown: string;
-  brief: ResolvedBrief;
+  search: StoredSearch;
 }
 
-/** Checks the results file and its search before the run, and adds what is wrong to `problems`. */
+/** The results file as it is now. Throws `problems` and what is wrong with the file, when there is anything. */
+function checkedResultsFile(input: ReportsInput, cwd: string, problems: string[]): ResultsFile {
+  const target = readResultsFile(input, cwd, problems);
+  if (target === undefined || problems.length > 0) {
+    throw new UsageError(problemsMessage(problems));
+  }
+  return target;
+}
+
+/** Checks the results file and its search, and adds what is wrong to `problems`. */
 function readResultsFile({ resultsFile, count: asked, source }: ReportsInput, cwd: string, problems: string[]): ResultsFile | undefined {
   const path = resolve(cwd, resultsFile);
   const shown = relative(cwd, path);
-  if (!existsSync(path)) {
-    problems.push(`${shown} is not there. Give the results file find wrote: find prints its name.`);
+  const notThere = `${shown} is not there. Give the results file find wrote: find prints its name.`;
+  if (!existsSync(path) && !hasSearch(path)) {
+    problems.push(notThere);
     return undefined;
   }
   let search;
@@ -612,26 +700,35 @@ function readResultsFile({ resultsFile, count: asked, source }: ReportsInput, cw
     problems.push(`${reason(error)}.`);
     return undefined;
   }
+  // A find that could not write its first page leaves the creators beside the results file, and no results file.
+  const { pending = [] } = search;
+  if (!existsSync(path) && pending.length === 0) {
+    problems.push(notThere);
+    return undefined;
+  }
   if (search.mock && source.kind === 'live') {
     problems.push(`${shown} holds the invented creators of a mock run, and they have no reports to buy. Run find with a token first.`);
   }
   if (!search.mock && source.kind === 'mock') {
     problems.push(`${shown} holds real creators, and this is mock mode. Set MODASH_API_TOKEN and leave out --mock to buy their reports.`);
   }
-  const creators = readRows(path, CREATOR_ROWS).length;
+  const rows = existsSync(path) ? readRows(path, CREATOR_ROWS) : [];
+  const creators = uniqBy([...rows, ...pending], creatorKey).length;
   if (asked > creators) {
     problems.push(`${shown} holds ${count(creators, 'creator')}, so reports can buy at most ${number(creators)}, got ${asked}.`);
   }
-  return { path, shown, brief: search.brief };
+  return { path, shown, search };
 }
 
-async function runReports(session: Session, { count: asked, budget }: ReportsInput, { path, shown, brief }: ResultsFile): Promise<number> {
+async function runReports(session: Session, { count: asked, budget }: ReportsInput, { path, shown, search }: ResultsFile): Promise<number> {
   const { reads, stop, print } = session;
+  const { brief } = search;
   print(`Search: ${describeBrief(brief)}.`);
   const cache = reportCache(join(dirname(path), 'reports'), print);
+  finishEarlierSave(path, shown, search, print);
   const store = writableStore(path, shown, () => cache.ready());
   const top = sortBy(store.all(), 'rank').slice(0, asked);
-  const kept = top.filter((creator) => creator.report !== null || cache.get(brief.platform, creator.userId) !== undefined).length;
+  const kept = top.filter((creator) => hasReport(creator) || cache.get(brief.platform, creator.userId) !== undefined).length;
   print(`Reports for the top ${count(top.length, 'creator')} in ${shown}.`);
   print(reportsPlanLine(top.length - kept, kept, budget));
   await readBalanceBefore(session);
@@ -649,7 +746,7 @@ async function runReports(session: Session, { count: asked, budget }: ReportsInp
   printIfAny(print, reportsSummary(outcome));
   // A report that a rerun cannot get leaves nothing to do, so only one a rerun can get is an item left.
   const end = { ...outcome, interrupted: outcome.interrupted === true || pressed, itemsLeft: outcome.reportErrors.some((error) => error.askAgain) };
-  return endRun(session, path, end, RERUN_REPORTS, []);
+  return endRun(session, path, end, outcome.reportUnsaved === true ? rerunAfter(REPORT_UNSAVED, shown) : RERUN_REPORTS, []);
 }
 
 /** Prints how a find or reports run ended and gives its exit code. `done` holds the lines a run that is done prints first. */
@@ -683,7 +780,7 @@ function doneLine({ input, client }: Session, shown: string | undefined): string
 function ending(session: Session, resultsFile: string, stoppedBy: KnownError | undefined, next: string | undefined): string {
   const shown = relative(session.cwd, resultsFile);
   const spent = spentLine(session);
-  const saved = existsSync(resultsFile) && !(stoppedBy instanceof StoreWriteError);
+  const saved = existsSync(resultsFile) && !(stoppedBy instanceof StoreWriteError && stoppedBy.path === resultsFile);
   const where = saved ? `Every result answered so far is in ${shown}.` : `Not every answer could be written to ${shown}.`;
   return compact([spent, where, next]).join(' ');
 }
@@ -709,6 +806,6 @@ function writableStore(resultsFile: string, shown: string, prepare: () => void):
     prepare();
     return openStore<Creator>(resultsFile, CREATOR_ROWS);
   } catch (error) {
-    throw new UsageError(`The run did not start: the tool cannot write its results to ${dirname(shown)}/. Nothing was spent. ${reason(error)}`);
+    throw notWritable(shown, error);
   }
 }

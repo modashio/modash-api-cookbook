@@ -5,9 +5,14 @@ import { partition } from 'lodash-es';
 
 import { reason } from './error-message.js';
 
-/** The results file could not be written to after the run started. */
+/** The results file, or a file beside it, could not be written to after the run started. */
 export class StoreWriteError extends Error {
-  constructor(path: string, cause: unknown) {
+  constructor(
+    readonly path: string,
+    cause: unknown,
+    /** The file that took what `path` did not, so nothing is lost. Undefined when no file did. */
+    readonly savedTo?: string,
+  ) {
     super(`could not write to ${path}: ${reason(cause)}`, { cause });
     this.name = 'StoreWriteError';
   }
