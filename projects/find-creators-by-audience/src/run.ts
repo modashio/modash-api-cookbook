@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { accessSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 
-import { compact, isEqual, sortBy, uniqBy } from 'lodash-es';
+import { compact, isEqual, sortBy } from 'lodash-es';
 
 import {
   type Args,
@@ -30,7 +30,7 @@ import { reason, systemCode } from './error-message.js';
 import { exitOf, type RunEnd } from './exit.js';
 import { untilInterrupted } from './interrupt.js';
 import { resolveLocations } from './locations.js';
-import { type Held, type Lock, takeLock } from './lock.js';
+import { blockingLock, type Held, type Lock, takeLock } from './lock.js';
 import { liveTransport, ModashClient, type ModashRequest } from './modash/client.js';
 import { loadFixtures, mockTransport } from './modash/mock.js';
 import { LOCATIONS_LIMIT, MAX_SEARCH_PAGES, modashReads, type ModashReads, REPORT_COST, SEARCH_PAGE_HOLD } from './modash/reads.js';
@@ -294,6 +294,9 @@ async function runCommand(input: Input, problems: string[], cwd: string, print: 
   if (!example && source.kind === 'mock') {
     print(source.byDefault ? NO_TOKEN_NOTE : `Mock mode: ${MOCK_NOTE}`);
   }
+  if (input.command === 'find' || input.command === 'coverage') {
+    checkDestination(input, cwd);
+  }
   const session = openSession(input, cwd, print);
   const lookedUp = input.command === 'find' ? input.brief.locations.length > 0 : input.command === 'coverage' && input.market.location !== undefined;
   try {
@@ -338,6 +341,30 @@ async function runCommand(input: Input, problems: string[], cwd: string, print: 
 /** Where a run writes: `output/` with a token, `output/mock/` in mock mode, and `output/example/` for find-example. */
 const outputRoot = ({ source, example }: SendingInput, cwd: string): string => join(cwd, OUTPUT, ...(example ? ['example'] : source.kind === 'mock' ? ['mock'] : []));
 
+// Read only. The actual lock is taken after location resolution and still checks for a competing writer.
+function checkDestination(input: FindInput | CoverageInput, cwd: string): void {
+  const root = outputRoot(input, cwd);
+  const lock = join(root, 'run.lock');
+  try {
+    let parent = root;
+    while (!existsSync(parent) && parent !== dirname(parent)) {
+      parent = dirname(parent);
+    }
+    if (!statSync(parent).isDirectory()) {
+      throw new Error(`${relative(cwd, parent)} is not a folder.`);
+    }
+    accessSync(parent, constants.W_OK | constants.X_OK);
+  } catch (error) {
+    throw notWritable(relative(cwd, lock), error);
+  }
+  if (input.command === 'find') {
+    const held = blockingLock(lock);
+    if (held) {
+      throw new UsageError(heldMessage(held, cwd));
+    }
+  }
+}
+
 /** What the run spent with a token, or in mock mode what the same run costs with one. */
 const spentLine = ({ input, client }: Session): string => (input.source.kind === 'mock' ? `Mock mode: ${MOCK_END} ${liveCostLine(client)}` : creditsLine(client));
 
@@ -347,8 +374,7 @@ async function stopped(session: Session, error: KnownError, rerun: string | unde
   print(`Stopped: ${error.message}`);
   const { code, next } = exitOf({ stoppedBy: error, interrupted: stop.signal.aborted }, rerun);
   print(compact([code === 130 ? 'Stopped by Ctrl-C.' : undefined, spentLine(session), next]).join(' '));
-  await printBalanceChange(session);
-  return code;
+  return finishBalance(session, code);
 }
 
 async function runLocations({ reads, print }: Session, { platform, text, source }: LocationsInput): Promise<number> {
@@ -430,8 +456,7 @@ async function runCoverage(session: Session, { platform, budget }: CoverageInput
     // When Ctrl-C came during the last call, the count is whole. The exit code still says the run was interrupted.
     print(code === 130 ? `Stopped by Ctrl-C. ${spentLine(session)}` : doneLine(session, undefined));
   }
-  await printBalanceChange(session);
-  return code;
+  return finishBalance(session, code);
 }
 
 /** A count file that cannot be saved stops the run before the first search, which it would otherwise pay for on every rerun. */
@@ -486,12 +511,21 @@ async function readBalanceBefore({ client, balance }: Session): Promise<void> {
 }
 
 /** After a paid call with no clear answer, reads the balance again and prints what the run used. */
-async function printBalanceChange({ input, client, balance, print }: Session): Promise<void> {
+async function finishBalance(session: Session, code: number): Promise<number> {
+  const { input, client, balance, print, stop } = session;
   if (input.source.kind !== 'live' || client.unconfirmed <= 0) {
-    return;
+    return code;
   }
-  const after = balance.before === undefined ? undefined : await client.accountCredits();
+  if (balance.before === undefined || stop.signal.aborted) {
+    print(balanceLine(balance.before, undefined));
+    return code;
+  }
+  const { value: after, pressed } = await untilInterrupted(stop, () => client.accountCredits(), {
+    onFirst: () => print('Stopped by Ctrl-C. Finishing the balance check. Press Ctrl-C again to stop now.'),
+    onSecond: () => print(`Stopped by Ctrl-C. ${spentLine(session)}`),
+  });
   print(balanceLine(balance.before, after));
+  return pressed ? 130 : code;
 }
 
 /**
@@ -763,12 +797,17 @@ function readResultsFile({ resultsFile, count: asked, source }: Pick<ReportsInpu
     problems.push(`Cannot read ${shown}. Check its permissions. ${reason(error)}`);
     return undefined;
   }
+  const merged = new Map(rows.map((creator) => [creatorKey(creator), creator]));
   for (const creator of pending) {
     if (!check(creator)) {
       problems.push(`The saved page for ${shown} contains an unknown creator. Restore its search file.`);
+      continue;
     }
+    const key = creatorKey(creator);
+    const previous = merged.get(key);
+    merged.set(key, previous ? updatedRow(previous, creator) : creator);
   }
-  const creators = sortBy(uniqBy([...rows, ...pending], creatorKey), 'rank');
+  const creators = sortBy([...merged.values()], 'rank');
   if (asked > creators.length) {
     problems.push(`${shown} holds ${count(creators.length, 'creator')}, so reports can buy at most ${number(creators.length)}, got ${asked}.`);
   }
@@ -807,7 +846,7 @@ async function showSavedReports(args: Args, cwd: string, print: Print): Promise<
     saved.push(row);
   }
   const lock = join(dirname(path), 'run.lock');
-  const repair = changed.length > 0 || search.pending !== undefined || existsSync(recoveryFileOf(path));
+  const repair = search.pending !== undefined || existsSync(recoveryFileOf(path));
   const show = async () => {
     if (repair || dirname(path) === join(cwd, EXAMPLE_FOLDER)) {
       // A find can advance the saved page between the first read and taking the lock.
@@ -851,7 +890,7 @@ async function runReports(session: Session, { count: asked, budget }: ReportsInp
   const { brief } = search;
   print(`Search: ${describeBrief(brief)}.`);
   const cache = reportCache(join(dirname(path), 'reports'), print);
-  finishEarlierSave(path, shown, search, print);
+  const settled = finishEarlierSave(path, shown, search, print);
   const store = writableStore(path, shown, () => cache.ready());
   const top = sortBy(store.all(), 'rank').slice(0, asked);
   const available = top.filter((creator) => !creator.reportRefused);
@@ -873,6 +912,10 @@ async function runReports(session: Session, { count: asked, budget }: ReportsInp
     },
   );
 
+  if (outcome.pendingReport) {
+    // A cached report by itself is a read-only result. Only a failed append needs a repair on the next run.
+    recovered(path, { ...settled, saves: settled.saves + 1, pending: [outcome.pendingReport] });
+  }
   tidyResults(store, print);
   printIfAny(print, reportsSummary(outcome));
   // A report that a rerun cannot get leaves nothing to do, so only one a rerun can get is an item left.
@@ -893,8 +936,7 @@ async function endRun(session: Session, resultsFile: string, end: RunEnd, rerun:
     done.forEach((line) => print(line));
     print(doneLine(session, existsSync(resultsFile) ? relative(cwd, resultsFile) : undefined));
   }
-  await printBalanceChange(session);
-  return code;
+  return finishBalance(session, code);
 }
 
 /** The last line of a run that ended: where the results are, and what it spent. */

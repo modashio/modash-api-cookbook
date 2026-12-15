@@ -45,8 +45,13 @@ export const hasReport = ({ report, reportError }: Creator): boolean => report !
 export const creatorKey = ({ platform, userId }: Pick<Creator, 'platform' | 'userId'>): string => `${platform}:${userId}`;
 
 /** A creator's row with the values of a later search result. The rank and all that came from a report stay as they were. */
-export const updatedRow = ({ rank, report, review, reportError, reportRefused }: Creator, found: Creator): Creator =>
-  ({ ...found, rank, report, review, reportError, ...(reportRefused ? { reportRefused } : {}) });
+export function updatedRow(previous: Creator, found: Creator): Creator {
+  const { rank, report, review, reportError, reportRefused } = previous;
+  if (!hasReport(previous) && !reportRefused && hasReport(found)) {
+    return { ...found, rank };
+  }
+  return { ...found, rank, report, review, reportError, ...(reportRefused ? { reportRefused } : {}) };
+}
 
 /** The creator on a parsed results line, or undefined when the line does not hold one. */
 export const creatorIn = (value: unknown): Creator | undefined => creatorSchema.safeParse(value).data;
@@ -195,7 +200,7 @@ export async function searchCreators({ brief, pages, reads, store, progress, sav
   return outcome;
 }
 
-const hasUserId = (row: SearchRow): row is SearchRow & { userId: string } => typeof row.userId === 'string' && row.userId !== '';
+const hasUserId = (row: SearchRow): row is SearchRow & { userId: string } => typeof row.userId === 'string' && /\S/.test(row.userId);
 
 function creatorFrom(row: SearchRow & { userId: string }, rank: number, brief: ResolvedBrief): Creator {
   return {
@@ -246,6 +251,7 @@ export interface ReportsOutcome extends Stop {
   reportErrors: { message: string; askAgain: boolean }[];
   /** A report was paid for and could be saved nowhere, so a rerun buys it again. */
   reportUnsaved?: boolean;
+  pendingReport?: Creator;
 }
 
 /** This many reports in a row with no answer, a 429 or a server error is an outage, so the run stops and leaves the rest for a rerun. */
@@ -317,6 +323,9 @@ export async function buyReports({ brief, creators, reads, store, cache, shouldS
         store.put([reported]);
       } catch (error) {
         outcome.reportUnsaved = !isKept;
+        if (isKept) {
+          outcome.pendingReport = reported;
+        }
         throw error;
       }
       noteNoAudience(outcome, reported);

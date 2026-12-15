@@ -280,6 +280,10 @@ interface OptionToken {
  * strict mode would throw on the first unknown option, and read a value that starts with a dash as an error.
  */
 export function readArgs(argv: string[]): Args | 'help' {
+  // parseArgs can consume a help flag as the missing value of the previous option.
+  if (argv.includes('--help') || argv.includes('-h')) {
+    return 'help';
+  }
   const { tokens } = parseArgs({ args: argv, allowPositionals: true, options: OPTION_TYPES, tokens: true, strict: false });
   // Node reads an unknown option as one with no value, so the word after it would count as an argument. It is taken
   // as that option's value instead, so `--reprots 2` is one problem, not two.

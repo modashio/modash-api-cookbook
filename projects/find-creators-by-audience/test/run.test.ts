@@ -167,6 +167,8 @@ describe('command line', () => {
       for (const flag of ['-h', '--help']) {
         assert.equal(await run({ argv: [command, flag], cwd: dir, env, print }), 0);
         assert.equal(lines.at(-1), USAGE);
+        assert.equal(await run({ argv: [command, 'instagram', '--max-credits', flag], cwd: dir, env, print }), 0);
+        assert.equal(lines.at(-1), USAGE);
       }
     }
     assert.deepEqual(readdirSync(dir), []);
@@ -317,6 +319,36 @@ describe('command line', () => {
       await assert.rejects(live('find', 'instagram', '--gender', 'female=60'), problems(/the tool cannot write its results to output\/\. Nothing was spent\./));
     });
     assert.deepEqual(requests, []);
+  });
+
+  it('refuses a blocked output folder or an existing find lock before a free location lookup', async () => {
+    const folder = join(dir, 'output');
+    const lock = join(folder, 'run.lock');
+    const blocked = async () => {
+      await assert.rejects(live('find', 'instagram', '--location', 'United States=25'), UsageError);
+      await assert.rejects(live('coverage', 'instagram', '--creator-location', 'United States'), UsageError);
+    };
+    const requests = await withApi(exampleApi, async () => {
+      writeFileSync(folder, 'blocked');
+      await blocked();
+      assert.equal(readFileSync(folder, 'utf8'), 'blocked');
+      rmSync(folder);
+      mkdirSync(folder, { mode: 0o500 });
+      try {
+        await blocked();
+        assert.deepEqual(readdirSync(folder), []);
+      } finally {
+        chmodSync(folder, 0o700);
+      }
+      for (const text of ['', JSON.stringify({ pid: process.pid, startedAt: '2026-01-01' })]) {
+        writeFileSync(lock, text);
+        await assert.rejects(live('find', 'instagram', '--location', 'United States=25'), problems(/run.lock is there/));
+        assert.equal(readFileSync(lock, 'utf8'), text);
+        assert.deepEqual(readdirSync(folder), ['run.lock']);
+      }
+    });
+    assert.deepEqual(requests, []);
+    assert.equal(accountReads, 0);
   });
 
   it('ends a mock run that stops early by saying it was mock mode', async () => {
@@ -674,6 +706,39 @@ describe('command line', () => {
     assert.match(out(), /Credits this run: 0/);
   });
 
+  it('shows a cached report without changing a read-only results file', async () => {
+    await go('find', 'instagram', '--gender', 'female=60');
+    const file = resultsPath();
+    const path = join(dir, file);
+    const original = readFileSync(path, 'utf8');
+    await go('reports', file, '1');
+    writeFileSync(path, original);
+    chmodSync(path, 0o400);
+    lines = [];
+    assert.equal(await go('reports', file, '1', '--mock', '--max-credits', '0'), 0);
+    assert.equal(readFileSync(path, 'utf8'), original);
+    assert.match(out(), /report @example_dancer.*free now/);
+  });
+
+  it('uses the pending creator details when restoring a saved page and a cached report', async () => {
+    await go('find', 'instagram', '--gender', 'female=60');
+    const file = resultsPath();
+    const path = join(dir, file);
+    const original = readFileSync(path, 'utf8');
+    const first = JSON.parse(resultLines()[0] ?? '');
+    await go('reports', file, '1');
+    const reported = JSON.parse(resultLines()[0] ?? '');
+    writeFileSync(path, original);
+    const side = path.replace('.jsonl', '.search.json');
+    const pending = [{ ...first, rank: 99, username: 'example_changed', followers: 32100 }];
+    writeFileSync(side, JSON.stringify({ ...JSON.parse(readFileSync(side, 'utf8')), pending }));
+    lines = [];
+    assert.equal(await go('reports', file, '1', '--mock', '--max-credits', '0'), 0);
+    assert.match(out(), /report @example_changed/);
+    assert.deepEqual(JSON.parse(resultLines()[0] ?? ''), { ...reported, username: 'example_changed', followers: 32100 });
+    assert.equal(JSON.parse(readFileSync(side, 'utf8')).pending, undefined);
+  });
+
   it('rejects directories, malformed rows and unknown fixture IDs before buying a report', async () => {
     assert.equal(await go('find', 'instagram', '--gender', 'female=60'), 0);
     const file = resultsPath();
@@ -814,6 +879,30 @@ describe('command line', () => {
     lines = [];
     assert.equal(await go('locations', 'tiktok', 'atlantis'), 0);
     assert.match(lines.at(-1) ?? '', /^The tiktok locations dictionary returned nothing for "atlantis"\. This was mock mode.*A run with a token costs nothing for this: the lookup is free\.$/);
+  });
+
+  it('stops during the final balance check with the uncertain cost and no extra purchase', async () => {
+    const original = globalThis.fetch;
+    const calls: string[] = [];
+    globalThis.fetch = async (url) => {
+      calls.push(new URL(String(url)).pathname);
+      if (String(url).endsWith('/search')) {
+        return new Response('[]');
+      }
+      if (calls.length === 3) {
+        process.emit('SIGINT');
+      }
+      return new Response(JSON.stringify(accountInfo(100)));
+    };
+    try {
+      assert.equal(await live('find', 'instagram', '--gender', 'female=60'), 130);
+      assert.deepEqual(calls, ['/v1/user/info', '/v1/instagram/search', '/v1/user/info']);
+      assert.match(out(), /up to 0.15 more/);
+      assert.match(out(), /Stopped by Ctrl-C/);
+      assert.ok(!existsSync(join(dir, 'output/run.lock')));
+    } finally {
+      globalThis.fetch = original;
+    }
   });
 
   it('stops during the initial balance check and releases the lock before a paid call', async () => {

@@ -87,7 +87,9 @@ The count cannot exceed the number of creators in the file. The next step that `
 uses one creator. If a purchase would exceed your budget, it offers a free estimate instead.
 If every requested report or permanent refusal is saved, `reports` reads the saved results
 without checking your token, budget or account balance. The free command uses `--max-credits 0`
-so it cannot buy anything if the saved report disappears.
+so it cannot buy anything if the saved report disappears. A saved report can be displayed
+from the reports folder without updating the results file. If an earlier run left a pending
+page or a recovery file, the tool finishes that save under the lock.
 
 | Option | What it does |
 | --- | --- |

@@ -252,6 +252,15 @@ describe('searching, then buying reports', () => {
     assert.deepEqual(asked.pages, [0, 1]);
   });
 
+  it('drops whitespace-only IDs before saving creators or buying reports', async () => {
+    const { reads, asked } = fakeReads({ pages: [[{ userId: '   ' }, row(2)]] });
+    const results = store();
+    const output = await shortlist({ brief, pages: 1, reports: 1, reads, store: results });
+    assert.equal(output.withoutUserId, 1);
+    assert.deepEqual(results.all().map(({ userId }) => userId), ['2']);
+    assert.deepEqual(asked.reports, ['2']);
+  });
+
   it('leaves out a result with no userId and a creator an earlier page returned, and counts both', async () => {
     const first = [...fullPage(1).slice(0, 14), { profile: { username: 'example_nameless', url: null, followers: 5 } }];
     const { reads } = fakeReads({ pages: [first, [row(1), row(20)]], total: 17 });

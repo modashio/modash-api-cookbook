@@ -59,6 +59,15 @@ export function takeLock(path: string, startedAt: Date, pause: (step: LockStep) 
   return { heldBy: undefined, file: path, running: true };
 }
 
+export function blockingLock(path: string): Held | undefined {
+  const guard = heldIn(takeoverFileOf(path));
+  if (guard) {
+    return guard;
+  }
+  const holder = heldIn(path);
+  return holder?.running ? holder : undefined;
+}
+
 /** The file a run creates before it removes a stale lock. Only the run that creates it may remove the lock. */
 export const takeoverFileOf = (path: string): string => `${path}.takeover`;
 
