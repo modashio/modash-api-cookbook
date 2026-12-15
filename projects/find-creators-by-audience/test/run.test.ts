@@ -243,6 +243,37 @@ describe('command line', () => {
     });
   }
 
+  it('blocks another purchase across searches when a report save is incomplete or foreign', async () => {
+    await go('find', 'instagram', '--gender', 'female=60');
+    const first = join(dir, resultsPath());
+    const initial = readFileSync(first, 'utf8');
+    await go('reports', first, '1');
+    const folder = join(dirname(first), 'reports');
+    const report = join(folder, readdirSync(folder)[0] ?? '');
+    const partial = readFileSync(report, 'utf8').slice(0, 30);
+    rmSync(report);
+    writeFileSync(first, initial);
+    const tmp = `${report}.tmp`;
+    writeFileSync(tmp, partial);
+    await go('find', 'instagram', '--gender', 'female=59');
+    const files = readdirSync(dirname(first)).filter((name) => name.endsWith('.jsonl'));
+    assert.equal(files.length, 2);
+    for (const file of files) {
+      const path = join(dirname(first), file);
+      const before = readFileSync(path, 'utf8');
+      await assert.rejects(go('reports', path, '1'), problems(/may already have been charged/, /Move .*\.tmp aside/));
+      assert.equal(readFileSync(path, 'utf8'), before);
+      assert.equal(readFileSync(tmp, 'utf8'), partial);
+    }
+    writeFileSync(tmp, 'unrelated');
+    await assert.rejects(go('reports', first, '1'), problems(/may already have been charged/));
+    assert.equal(readFileSync(tmp, 'utf8'), 'unrelated');
+    rmSync(tmp);
+    symlinkSync('absent', tmp);
+    await assert.rejects(go('reports', first, '1'), problems(/may already have been charged/));
+    assert.equal(readlinkSync(tmp), 'absent');
+  });
+
   it('validates results under the purchase lock before publishing staged progress', async () => {
     await go('find', 'instagram', '--gender', 'female=60');
     const path = join(dir, resultsPath());

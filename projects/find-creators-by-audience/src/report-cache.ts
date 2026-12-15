@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import * as z from 'zod';
@@ -47,14 +47,20 @@ export function reportCache(dir: string, warn: (line: string) => void, readOnly 
           return kept.data.report;
         }
       }
-      if (!existsSync(path)) {
-        return undefined;
-      }
-      const kept = keptSchema.safeParse(readJson(path));
+      const present = existsSync(path);
+      const kept = keptSchema.safeParse(present ? readJson(path) : undefined);
       if (kept.success && kept.data.userId === userId) {
         return kept.data.report;
       }
       if (readOnly) {
+        return undefined;
+      }
+      // A partial save can be the only trace of a purchase. It would also block the next save.
+      const tmp = `${path}.tmp`;
+      if (existsSync(dir) && lstatSync(tmp, { throwIfNoEntry: false })) {
+        throw new Error(`The report for ${userId} may already have been charged. Check your balance and restore a complete saved report if available. Move ${tmp} aside only if you accept paying again.`);
+      }
+      if (!present) {
         return undefined;
       }
       try {
