@@ -11,7 +11,8 @@ const TITLES_SHOWN = 10;
 export async function resolveLocations(reads: ModashReads, platform: Platform, asks: LocationAsk[], problems: string[], option = '--location'): Promise<ResolvedLocation[]> {
   const resolved: ResolvedLocation[] = [];
   for (const ask of asks) {
-    const list = await reads.findLocations(platform, ask.title);
+    const query = ask.title.split(',')[0]?.trim() || ask.title;
+    const list = await reads.findLocations(platform, query);
     const exact = list.locations.filter((location) => sameTitle(location.title, ask.title));
     const [only, ...others] = exact;
     if (only !== undefined && others.length === 0) {

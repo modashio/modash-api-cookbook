@@ -106,7 +106,6 @@ export function mockTransport(fixtures: Fixtures): Transport {
 
 function locationsAnswer(locations: MockLocation[], { query }: ModashRequest): ModashResponse {
   const text = (query?.query ?? '').toLowerCase();
-  // As in the API, a full title with a comma in it, such as "Example City, United States", finds nothing.
   const found = locations.filter((location) => location.title.toLowerCase().split(',').some((part) => part.includes(text))).slice(0, Number(query?.limit ?? 20));
   return { status: 200, body: { error: false, locations: found.map(({ id, name, title }) => ({ id, name, title })), total: found.length } };
 }

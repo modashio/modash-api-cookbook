@@ -713,6 +713,17 @@ describe('command line', () => {
     assert.match(out(), /report @example_gardener\n {4}United Kingdom 50%/);
   });
 
+  it('locations sends the whole query including commas', async () => {
+    const query = 'Example City, Canada';
+    const requests = await withApi(
+      () => ({ status: 200, body: { error: false, locations: [] } }),
+      async () => {
+        assert.equal(await run({ argv: ['locations', 'instagram', query], env: { MODASH_API_TOKEN: 'test-token' }, cwd: dir, print }), 0);
+      },
+    );
+    assert.deepEqual(requests.map(({ url }) => new URL(url).searchParams.get('query')), [query]);
+  });
+
   it('locations lists ids and titles, and says the list is invented in mock mode', async () => {
     assert.equal(await go('locations', 'instagram', 'united'), 0);
     assert.deepEqual(lines.slice(1, 4), ['      1001  United States', '      1002  United Kingdom', '      2001  Example City, United States']);

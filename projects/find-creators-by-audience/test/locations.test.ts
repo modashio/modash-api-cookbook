@@ -74,7 +74,7 @@ describe('locations', () => {
     assert.deepEqual(requests.map((request) => request.query?.query), ['Georgia', 'Georgia']);
   });
 
-  it('finds a city by its full title in mock mode, where the lookup returns nothing for the full title, as the API does', async () => {
+  it('resolves a city by its full title when the mock lookup only matches parts of the title', async () => {
     const transport = mockTransport(loadFixtures());
     const title = 'Example City, United States';
     const raw = await transport({ method: 'GET', path: 'instagram/locations', query: { query: title, limit: '1000' } });
