@@ -196,6 +196,22 @@ describe('shares read from a search result and a report', () => {
     }
   });
 
+  it('requires full titles when two qualified places share a short name', () => {
+    const locations = ['Northland', 'Southland'].map((country, i) => ({
+      name: 'Example Town', title: `Example Town, ${country}`, id: 3001 + i, share: 0.5,
+    }));
+    const asked = { ...only('', ''), locations };
+    const matched = matchedShares(asked, foundIn('cities', 'Example Town'));
+    const ambiguous = { name: 'Example Town', weight: 0.8 };
+    const report = known(reportShares(asked, { ...thinAudience, geoCities: [ambiguous] }, matched));
+    assert.deepEqual(report.locations.map((location) => location.share), [null, null]);
+    assert.equal(reviewOf(asked, report).length, 2);
+    const qualified = locations.map(({ title }, i) => ({ name: title, weight: i === 0 ? 0.6 : 0.1 }));
+    const clear = known(reportShares(asked, { ...thinAudience, geoCities: [ambiguous, ...qualified] }, matched));
+    assert.deepEqual(clear.locations.map((location) => location.share), [0.6, 0.1]);
+    assert.deepEqual(reviewOf(asked, clear), []);
+  });
+
   it('gives no figure for a city or a state whose name is in the list twice', () => {
     const twice = [{ name: 'Example Town', weight: 0.3 }, { name: 'Example Town', weight: 0.01 }];
     const asked = only('Example Town, United States', 'Example Town');

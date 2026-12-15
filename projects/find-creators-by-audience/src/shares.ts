@@ -78,7 +78,10 @@ export function reportShares(brief: ResolvedBrief, audience: ReportAudience | nu
   const age = groups.length > 0 && groups.every((weight) => weight !== null) ? sumShares(groups) : null;
   const { gender, credibility } = sharedShares(brief, audience);
   return {
-    locations: brief.locations.map((location, i) => ({ title: location.title, share: placeShare(audience, location, matched?.locations[i]) })),
+    locations: brief.locations.map((location, i) => {
+      const sharedName = brief.locations.some((other) => other.id !== location.id && hasParent(other) && sameText(other.name, location.name));
+      return { title: location.title, share: placeShare(audience, location, matched?.locations[i], sharedName) };
+    }),
     gender,
     age: age === null ? null : Number(age),
     ...(typeof age === 'string' ? { ageExact: age } : {}),
@@ -121,9 +124,10 @@ function subdivisionsNamed(groups: ReportAudience['geoSubdivisions'], location: 
  * found by its code, else by its name; a state or a city by its name; a subdivision by its name and its country. A US
  * state's code, such as "CA" for California, is never compared with a country's, such as "CA" for Canada.
  */
-function placeShare(audience: ReportAudience, location: ResolvedLocation, matched: LocationShare | undefined): number | null {
+function placeShare(audience: ReportAudience, location: ResolvedLocation, matched: LocationShare | undefined, sharedName: boolean): number | null {
   const { geoCountries, geoStates, geoSubdivisions, geoCities } = audience;
-  const byName = (place: Slice): boolean => sameName(place.name, location);
+  // An unqualified city or state cannot settle two different titles in the same search.
+  const byName = (place: Slice): boolean => sameText(place.name, location.title) || (!sharedName && sameText(place.name, location.name));
   const code = matched?.code;
   switch (matched?.kind) {
     case 'countries':
