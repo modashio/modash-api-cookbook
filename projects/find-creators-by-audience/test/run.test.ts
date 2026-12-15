@@ -321,8 +321,26 @@ describe('command line', () => {
     assert.deepEqual(requests, []);
   });
 
+  it('keeps the option terminator when a preceding option has no value', async () => {
+    for (const flag of ['--help', '-h', '-xh']) {
+      for (const prefix of [['find', 'instagram', '--location', '--'], ['find', '--gender', '--', '--pages']]) {
+        const argv = [...prefix, flag];
+        const errors: string[] = [];
+        const code = await main({ argv, runCommand: () => go(...argv), printError: (message) => errors.push(message) });
+        assert.equal(code, 2, argv.join(' '));
+        assert.match(errors.join('\n'), /--(location|gender) takes a value/);
+        assert.ok(errors[0]?.includes(`"${flag}"`));
+        assert.doesNotMatch(errors.join('\n'), /Usage:|Unknown option/);
+        assert.deepEqual(lines, []);
+      }
+    }
+    assert.ok(!existsSync(join(dir, 'output')));
+    assert.equal(await go('find', 'instagram', '--location', '--help'), 0);
+    assert.deepEqual(lines, [USAGE]);
+  });
+
   it('treats help flags after the option terminator as location text', async () => {
-    for (const text of ['-h', '--help']) {
+    for (const text of ['-h', '--help', '-xh']) {
       assert.equal(await go('locations', 'instagram', '--', text), 0);
       assert.ok(lines.at(-1)?.includes(`returned nothing for "${text}"`));
     }

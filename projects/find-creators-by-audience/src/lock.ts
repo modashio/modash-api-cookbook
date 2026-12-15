@@ -102,12 +102,18 @@ function takeOver(path: string, guard: string, mine: string, pause: (step: LockS
 function heldIn(file: string): Held | undefined {
   let text;
   try {
-    // A dangling link occupies the lock name even though reading its target gives ENOENT.
-    if (lstatSync(file, { throwIfNoEntry: false }) === undefined) {
-      return undefined;
-    }
     text = readFileSync(file, 'utf8');
-  } catch {
+  } catch (error) {
+    // ENOENT also occurs for a dangling link. Only a vacant name lets the contender retry.
+    if (systemCode(error) === 'ENOENT') {
+      try {
+        if (lstatSync(file, { throwIfNoEntry: false }) === undefined) {
+          return undefined;
+        }
+      } catch {
+        // If the directory became unreadable, treat the lock as held.
+      }
+    }
     return { heldBy: undefined, file, running: true };
   }
   const heldBy = holderIn(text);

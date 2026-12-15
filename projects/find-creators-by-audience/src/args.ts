@@ -280,16 +280,13 @@ interface OptionToken {
  * strict mode would throw on the first unknown option, and read a value that starts with a dash as an error.
  */
 export function readArgs(argv: string[]): Args | 'help' {
-  // parseArgs can consume a help flag as the missing value of the previous option.
-  for (const arg of argv) {
-    if (arg === '--') {
-      break;
-    }
-    if (arg === '--help' || arg === '-h') {
-      return 'help';
-    }
+  // parseArgs can consume the terminator or a help flag as the missing value of a preceding option.
+  const end = argv.indexOf('--');
+  const prefix = end < 0 ? argv : argv.slice(0, end);
+  if (prefix.includes('--help') || prefix.includes('-h')) {
+    return 'help';
   }
-  const { tokens } = parseArgs({ args: argv, allowPositionals: true, options: OPTION_TYPES, tokens: true, strict: false });
+  const { tokens } = parseArgs({ args: prefix, allowPositionals: true, options: OPTION_TYPES, tokens: true, strict: false });
   // Node reads an unknown option as one with no value, so the word after it would count as an argument. It is taken
   // as that option's value instead, so `--reprots 2` is one problem, not two.
   const isUnknownOptionsValue = (i: number): boolean => {
@@ -297,6 +294,9 @@ export function readArgs(argv: string[]): Args | 'help' {
     return before?.kind === 'option' && !Object.hasOwn(OPTION_TYPES, before.name) && before.value === undefined;
   };
   const positionals = tokens.flatMap((token, i) => (token.kind === 'positional' && !isUnknownOptionsValue(i) ? [token.value] : []));
+  if (end >= 0) {
+    positionals.push(...argv.slice(end + 1));
+  }
   const optionTokens = tokens.flatMap((token) => (token.kind === 'option' ? [token] : []));
   if (optionTokens.some(({ name }) => name === 'help')) {
     return 'help';
@@ -463,7 +463,7 @@ function readPositionals(command: 'locations' | 'coverage' | 'find', values: str
   const [first = '', text = ''] = values;
   if (values.length !== (command === 'locations' ? 2 : 1)) {
     problems.push(`${command} takes ${takes}, got ${gotText(values)}.`);
-    return { platform: undefined, text, showUsage: true };
+    return { platform: undefined, text, showUsage: problems.length === 1 };
   }
   const platform = first.trim().toLowerCase();
   if (!isPlatform(platform)) {

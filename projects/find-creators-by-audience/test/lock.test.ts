@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -60,6 +61,35 @@ describe('the lock file', () => {
     path = join(dir, 'run.lock');
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('retries when the owner releases the lock just before the contender reads it', () => {
+    const owner = takeLock(path, new Date());
+    assert.ok(!('heldBy' in owner));
+    const read = fs.readFileSync;
+    let released = false;
+    fs.readFileSync = new Proxy(read, {
+      apply(target, receiver, args) {
+        if (!released && args[0] === path) {
+          released = true;
+          owner.release();
+        }
+        return Reflect.apply(target, receiver, args);
+      },
+    });
+    syncBuiltinESMExports();
+    try {
+      const contender = takeLock(path, new Date());
+      assert.ok(released);
+      assert.ok(!('heldBy' in contender), 'the contender should acquire the released lock');
+      assert.ok(existsSync(path));
+      contender.release();
+      assert.ok(!existsSync(path));
+    } finally {
+      fs.readFileSync = read;
+      syncBuiltinESMExports();
+      owner.release();
+    }
+  });
 
   it('refuses a dangling takeover link at acquisition even without a lock file', () => {
     const guard = takeoverFileOf(path);
