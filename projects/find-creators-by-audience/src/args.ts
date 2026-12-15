@@ -186,7 +186,7 @@ export function parseInput(args: Args, env: NodeJS.ProcessEnv, example: boolean)
     if (budget + 1e-9 < REPORT_COST) {
       problems.push(`reports buys reports of ${REPORT_COST} credit each, so --max-credits must be ${REPORT_COST} or more, got ${budget}.`);
     }
-    const input = source === undefined || resultsFile === undefined ? undefined : { command, source, example, resultsFile, count, budget };
+    const input = showUsage || source === undefined || resultsFile === undefined ? undefined : { command, source, example, resultsFile, count, budget };
     return { input, problems, showUsage, mock };
   }
   const { platform, text, showUsage } = readPositionals(command, args.values, problems);
@@ -491,7 +491,7 @@ export function readReportsPositionals(values: string[], problems: string[]): { 
   const [file = '', n = ''] = values;
   if (values.length !== 2) {
     problems.push(`reports takes a results file and a number of reports, got ${gotText(values)}.`);
-    return { resultsFile: undefined, count: 0, showUsage: true };
+    return { resultsFile: file.trim() || undefined, count: 0, showUsage: true };
   }
   const parsed = countSchema.safeParse(n);
   if (!parsed.success) {

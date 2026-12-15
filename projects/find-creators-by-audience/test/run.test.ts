@@ -261,6 +261,8 @@ describe('command line', () => {
   it('collects independent missing values, invalid filters, environment and file problems', async () => {
     await assert.rejects(go('find', 'instagram', '--pages', '--gender', 'invalid', '--age', 'invalid'),
       problems(/--pages takes a value/, /--gender takes a value and a share/, /--age takes a value and a share/));
+    await assert.rejects(go('reports', 'absent.jsonl', '--mock'),
+      problems(/reports takes a results file and a number of reports/, /absent.jsonl is not there/, /Usage:/));
     await assert.rejects(run({ argv: ['reports', 'absent.jsonl', 'oops'], env: { MODASH_API_TOKEN: 'bad token' }, cwd: dir, print }),
       problems(/MODASH_API_TOKEN must/, /whole number of reports/, /absent.jsonl is not there/));
     assert.deepEqual(readdirSync(dir), []);
