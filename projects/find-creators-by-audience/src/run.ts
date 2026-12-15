@@ -15,6 +15,8 @@ import {
   parseInput,
   problemsMessage,
   readArgs,
+  readReportsPositionals,
+  takesOption,
   type ReportsInput,
   type SendingInput,
   USAGE,
@@ -30,7 +32,7 @@ import { untilInterrupted } from './interrupt.js';
 import { resolveLocations } from './locations.js';
 import { type Held, type Lock, takeLock } from './lock.js';
 import { liveTransport, ModashClient, type ModashRequest } from './modash/client.js';
-import { mockTransport } from './modash/mock.js';
+import { loadFixtures, mockTransport } from './modash/mock.js';
 import { LOCATIONS_LIMIT, MAX_SEARCH_PAGES, modashReads, type ModashReads, REPORT_COST, SEARCH_PAGE_HOLD } from './modash/reads.js';
 import { number, round2 } from './numbers.js';
 import {
@@ -66,7 +68,7 @@ import {
   writeRecovery,
   writeSearch,
 } from './search-file.js';
-import { buyReports, type Creator, creatorIn, creatorKey, hasReport, searchCreators, updatedRow } from './shortlist.js';
+import { buyReports, type Creator, creatorIn, creatorKey, hasReport, searchCreators, updatedRow, withReport } from './shortlist.js';
 import { openStore, readRows, type Store, StoreWriteError } from './store.js';
 
 interface RunOptions {
@@ -126,6 +128,9 @@ export async function run({ argv, env = process.env, cwd = process.cwd(), print 
   const args = readArgs(argv);
   if (args === 'help') {
     print(USAGE);
+    return 0;
+  }
+  if (args.command === 'reports' && await showSavedReports(args, cwd, print)) {
     return 0;
   }
   if (args.command !== 'find-example') {
@@ -485,7 +490,7 @@ async function printBalanceChange({ input, client, balance, print }: Session): P
  * Runs `work` while this run holds the lock file at `path`, so two runs never write the same files or pay for the same
  * call at once.
  */
-async function whileLocked({ input, cwd, print }: Session, path: string, work: () => Promise<number>): Promise<number> {
+async function whileLocked({ input, cwd, print }: { input: { example: boolean }; cwd: string; print: Print }, path: string, work: () => Promise<number>): Promise<number> {
   if (input.example) {
     return work();
   }
@@ -665,6 +670,7 @@ interface ResultsFile {
   path: string;
   shown: string;
   search: StoredSearch;
+  top: Creator[];
 }
 
 /** The results file as it is now. Throws `problems` and what is wrong with the file, when there is anything. */
@@ -677,10 +683,18 @@ function checkedResultsFile(input: ReportsInput, cwd: string, problems: string[]
 }
 
 /** Checks the results file and its search, and adds what is wrong to `problems`. */
-function readResultsFile({ resultsFile, count: asked, source }: ReportsInput, cwd: string, problems: string[]): ResultsFile | undefined {
+function readResultsFile({ resultsFile, count: asked, source }: Pick<ReportsInput, 'resultsFile' | 'count'> & Partial<Pick<ReportsInput, 'source'>>, cwd: string, problems: string[]): ResultsFile | undefined {
   const path = resolve(cwd, resultsFile);
   const shown = relative(cwd, path);
   const notThere = `${shown} is not there. Give the results file find wrote: find prints its name.`;
+  if (existsSync(path) && !lstatSync(path).isFile()) {
+    problems.push(`${shown} is not a regular file. Give the .jsonl results file find wrote.`);
+    return undefined;
+  }
+  if (!path.endsWith('.jsonl')) {
+    problems.push(`Give the .jsonl results file find wrote, got ${shown}.`);
+    return undefined;
+  }
   if (!existsSync(path) && !hasSearch(path)) {
     problems.push(notThere);
     return undefined;
@@ -698,18 +712,109 @@ function readResultsFile({ resultsFile, count: asked, source }: ReportsInput, cw
     problems.push(notThere);
     return undefined;
   }
-  if (search.mock && source.kind === 'live') {
+  if (search.mock && source?.kind === 'live') {
     problems.push(`${shown} holds the invented creators of a mock run, and they have no reports to buy. Run find with a token first.`);
   }
-  if (!search.mock && source.kind === 'mock') {
+  if (!search.mock && source?.kind === 'mock') {
     problems.push(`${shown} holds real creators, and this is mock mode. Set MODASH_API_TOKEN and leave out --mock to buy their reports.`);
   }
-  const rows = existsSync(path) ? readRows(path, CREATOR_ROWS) : [];
-  const creators = uniqBy([...rows, ...pending], creatorKey).length;
-  if (asked > creators) {
-    problems.push(`${shown} holds ${count(creators, 'creator')}, so reports can buy at most ${number(creators)}, got ${asked}.`);
+  const fixtures = search.mock ? (source?.kind === 'mock' ? source.fixtures : loadFixtures()) : undefined;
+  const ids = fixtures && new Set(fixtures.creators.map(creatorKey));
+  const check = (creator: Creator | undefined): Creator | undefined => {
+    if (creator?.platform !== search.brief.platform || (ids && !ids.has(creatorKey(creator)))) {
+      return undefined;
+    }
+    return creator;
+  };
+  const invalid = (line: number) => problems.push(`${shown} line ${line}: expected a creator from this ${search.mock ? 'mock ' : ''}search with a valid platform and userId.`);
+  let rows: Creator[];
+  try {
+    rows = existsSync(path) ? readRows(path, { keyOf: creatorKey, rowIn: (value) => check(creatorIn(value)) }, invalid) : [];
+  } catch (error) {
+    problems.push(`Cannot read ${shown}. Check its permissions. ${reason(error)}`);
+    return undefined;
   }
-  return { path, shown, search };
+  for (const creator of pending) {
+    if (!check(creator)) {
+      problems.push(`The saved page for ${shown} contains an unknown creator. Restore its search file.`);
+    }
+  }
+  const creators = sortBy(uniqBy([...rows, ...pending], creatorKey), 'rank');
+  if (asked > creators.length) {
+    problems.push(`${shown} holds ${count(creators.length, 'creator')}, so reports can buy at most ${number(creators.length)}, got ${asked}.`);
+  }
+  return { path, shown, search, top: creators.slice(0, asked) };
+}
+
+/** A complete selection can be read without looking at the token or the credit budget. */
+async function showSavedReports(args: Args, cwd: string, print: Print): Promise<boolean> {
+  if (args.problems.length > 0 || args.given.some((name) => !takesOption.reports(name))) {
+    return false;
+  }
+  const problems: string[] = [];
+  const { resultsFile, count: asked } = readReportsPositionals(args.values, problems);
+  if (!resultsFile || problems.length > 0) {
+    return false;
+  }
+  const target = readResultsFile({ resultsFile, count: asked }, cwd, problems);
+  if (!target || problems.length > 0 || (args.options.mock && !target.search.mock)) {
+    return false;
+  }
+  const { path, shown, search, top } = target;
+  const cache = reportCache(join(dirname(path), 'reports'), print, true);
+  const saved: Creator[] = [];
+  const changed: Creator[] = [];
+  for (const creator of top) {
+    if (creator.reportRefused || hasReport(creator)) {
+      saved.push(creator);
+      continue;
+    }
+    const report = cache.get(creator.platform, creator.userId);
+    if (!report) {
+      return false;
+    }
+    const row = withReport(creator, search.brief, report);
+    changed.push(row);
+    saved.push(row);
+  }
+  const lock = join(dirname(path), 'run.lock');
+  const repair = changed.length > 0 || search.pending !== undefined || existsSync(recoveryFileOf(path));
+  const show = async () => {
+    if (repair || dirname(path) === join(cwd, EXAMPLE_FOLDER)) {
+      // A find can advance the saved page between the first read and taking the lock.
+      const current = readResultsFile({ resultsFile, count: asked }, cwd, problems);
+      if (problems.length || !isEqual(target, current)) {
+        throw new UsageError('The results changed. Run reports again to read the current file.');
+      }
+    }
+    if (repair) {
+      finishEarlierSave(path, shown, search, print);
+      const store = writableStore(path, shown, () => {});
+      try {
+        store.put(changed);
+        store.tidy();
+      } catch (error) {
+        throw notWritable(shown, error);
+      }
+    }
+    print(search.mock ? `Mock mode: ${MOCK_NOTE}` : 'Reading saved reports. Nothing is sent.');
+    print(`Search: ${describeBrief(search.brief)}.`);
+    print(`Reports for the top ${count(asked, 'creator')} in ${shown}. No purchases are needed.`);
+    const kept = saved.filter(hasReport);
+    for (const row of kept) {
+      print(reportLines(row, 'kept', search.brief));
+    }
+    const reportErrors = saved.flatMap((row) => row.reportError === null ? [] : [{ message: `@${row.username ?? row.userId}: ${row.reportError}`, askAgain: false }]);
+    print(reportsSummary({ creators: saved, reportsBought: 0, reportsKept: kept.length, reportErrors }));
+    print(`Results in ${shown}. ${search.mock ? `This was mock mode: ${MOCK_END} A run with a token costs 0 credits for this.` : 'Credits this run: 0.'}`);
+    return 0;
+  };
+  if (repair || dirname(path) === join(cwd, EXAMPLE_FOLDER)) {
+    await whileLocked({ input: { example: false }, cwd, print }, lock, show);
+  } else {
+    await show();
+  }
+  return true;
 }
 
 async function runReports(session: Session, { count: asked, budget }: ReportsInput, { path, shown, search }: ResultsFile): Promise<number> {
@@ -720,14 +825,15 @@ async function runReports(session: Session, { count: asked, budget }: ReportsInp
   finishEarlierSave(path, shown, search, print);
   const store = writableStore(path, shown, () => cache.ready());
   const top = sortBy(store.all(), 'rank').slice(0, asked);
-  const kept = top.filter((creator) => hasReport(creator) || cache.get(brief.platform, creator.userId) !== undefined).length;
+  const available = top.filter((creator) => !creator.reportRefused);
+  const kept = available.filter((creator) => hasReport(creator) || cache.get(brief.platform, creator.userId) !== undefined).length;
   print(`Reports for the top ${count(top.length, 'creator')} in ${shown}.`);
-  print(reportsPlanLine(top.length - kept, kept, budget));
+  print(reportsPlanLine(available.length - kept, kept, budget));
 
   const { value: outcome, pressed } = await untilInterrupted(
     stop,
     async (shouldStop) => {
-      if (kept < top.length) {
+      if (kept < available.length) {
         await readBalanceBefore(session);
       }
       return buyReports({ brief, creators: top, reads, store, cache, shouldStop, onReport: (creator, from) => print(reportLines(creator, from, brief)) });

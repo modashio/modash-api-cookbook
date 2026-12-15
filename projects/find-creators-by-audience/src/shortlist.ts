@@ -19,22 +19,22 @@ const sharesSchema = z.object({
 
 export const creatorSchema = z.object({
   platform: z.enum(PLATFORMS),
-  userId: z.string(),
+  userId: z.string().regex(/\S/),
   username: z.string().nullable(),
   url: z.string().nullable(),
   followers: z.number().nullable(),
   /** The search that returned the creator, in words. */
   search: z.string(),
   /** The creator's place in that search's results. 1 is the largest share of the audience the search sorted by. */
-  rank: z.number(),
+  rank: z.number().int().positive(),
   /** The shares the search result carried, or null when it carried none. */
   matched: sharesSchema.nullable(),
   /** The same shares from the creator's full report, or null when no report was bought. */
   report: sharesSchema.nullable(),
   /** Why a person should check the creator by hand. Empty when the report agrees with the search, or there is no report. */
   review: z.array(z.string()),
-  /** Why the report could not be bought, or null. The reports command asks again. */
   reportError: z.string().nullable(),
+  reportRefused: z.literal(true).optional(),
 });
 /** One line of the results file. */
 export type Creator = z.infer<typeof creatorSchema>;
@@ -45,7 +45,8 @@ export const hasReport = ({ report, reportError }: Creator): boolean => report !
 export const creatorKey = ({ platform, userId }: Pick<Creator, 'platform' | 'userId'>): string => `${platform}:${userId}`;
 
 /** A creator's row with the values of a later search result. The rank and all that came from a report stay as they were. */
-export const updatedRow = ({ rank, report, review, reportError }: Creator, found: Creator): Creator => ({ ...found, rank, report, review, reportError });
+export const updatedRow = ({ rank, report, review, reportError, reportRefused }: Creator, found: Creator): Creator =>
+  ({ ...found, rank, report, review, reportError, ...(reportRefused ? { reportRefused } : {}) });
 
 /** The creator on a parsed results line, or undefined when the line does not hold one. */
 export const creatorIn = (value: unknown): Creator | undefined => creatorSchema.safeParse(value).data;
@@ -214,7 +215,7 @@ function creatorFrom(row: SearchRow & { userId: string }, rank: number, brief: R
 }
 
 /** What a report on a creator says. A report with no audience was paid for, and can never give a share: it is an error on that creator. */
-const withReport = (creator: Creator, brief: ResolvedBrief, report: ReportProfile): Creator => {
+export const withReport = (creator: Creator, brief: ResolvedBrief, report: ReportProfile): Creator => {
   const shares = reportShares(brief, report.audience, creator.matched);
   return shares === null
     ? { ...creator, report: null, review: [], reportError: NO_AUDIENCE }
@@ -259,6 +260,10 @@ export async function buyReports({ brief, creators, reads, store, cache, shouldS
   let failedInARow = 0;
   try {
     for (const [i, creator] of creators.entries()) {
+      if (creator.reportRefused) {
+        outcome.reportErrors.push({ message: `@${creator.username ?? creator.userId}: ${creator.reportError}`, askAgain: false });
+        continue;
+      }
       const kept = cache.get(brief.platform, creator.userId);
       if (hasReport(creator) || kept !== undefined) {
         const reported = creator.report === null && kept !== undefined ? withReport(creator, brief, kept) : creator;
@@ -287,7 +292,10 @@ export async function buyReports({ brief, creators, reads, store, cache, shouldS
           outcome.stoppedBy = error;
           return outcome;
         }
-        const failed = { ...creator, reportError: error.message };
+        const failed: Creator = { ...creator, reportError: error.message };
+        if (verdict.action === 'item-final') {
+          failed.reportRefused = true;
+        }
         store.put([failed]);
         outcome.creators[i] = failed;
         outcome.reportErrors.push({ message: `@${creator.username ?? creator.userId}: ${error.message}`, askAgain: verdict.rerunHelps });

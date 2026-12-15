@@ -93,14 +93,33 @@ export function openStore<T>(path: string, { keyOf, rowIn }: StoreOptions<T>): S
 }
 
 /** The rows of a results file, one per key, read without opening the file for writing. */
-export function readRows<T>(path: string, { keyOf, rowIn }: StoreOptions<T>): T[] {
+export function readRows<T>(path: string, { keyOf, rowIn }: StoreOptions<T>, invalid?: (line: number) => void): T[] {
   const rows = readFileSync(path, 'utf8')
     .split(/\r?\n/)
-    .flatMap((line) => {
+    .flatMap((line, index, lines) => {
+      if (!line.trim()) {
+        return [];
+      }
       const row = parsed(line, rowIn);
+      if (row === undefined && !(index === lines.length - 1 && cutShort(line))) {
+        invalid?.(index + 1);
+      }
       return row === undefined ? [] : [row];
     });
   return [...new Map(rows.map((row) => [keyOf(row), row])).values()];
+}
+
+// An append interrupted by a crash can leave an unfinished JSON object with no final newline.
+function cutShort(line: string): boolean {
+  if (!line.startsWith('{')) {
+    return false;
+  }
+  try {
+    JSON.parse(line);
+    return false;
+  } catch (error) {
+    return error instanceof SyntaxError && (error.message.includes('end of JSON') || error.message.includes(`at position ${line.length} (`));
+  }
 }
 
 function parsed<T>(line: string, rowIn: (value: unknown) => T | undefined): T | undefined {

@@ -514,7 +514,8 @@ describe('command line', () => {
     assert.match(out(), /An earlier run read this search to the end of its results, so there is no page left to read and no new search is sent\. To search again from the first page, delete output\/results-instagram-[0-9a-f]{8}\.jsonl and output\/results-instagram-[0-9a-f]{8}\.search\.json\./);
     assert.match(out(), /Next: npm run reports -- /);
     assert.match(out(), /report @example_1 \(bought by an earlier run, so free now\)/);
-    assert.match(out(), /This run buys up to 0 reports \(1 credit each\): at most 0 credits\. Its budget is 5 credits\. 1 report was bought by an earlier run, so it is free\./);
+    assert.match(out(), /No purchases are needed/);
+    assert.equal(accountReads, 0);
     assert.equal(lines.at(-1), `Results in ${resultsPath()}. Credits this run: 0.`);
     assert.equal(resultLines().length, 2);
     assert.match(resultLines()[0] ?? '', /"report":\{/);
@@ -613,6 +614,61 @@ describe('command line', () => {
     lines = [];
     await go('-h');
     assert.match(out(), /Exit codes: 0 done, nothing left that a rerun can get, 1 stopped early or a report a rerun can get failed: run it again, 2 the run did not start, 70 a bug in the tool, 130 Ctrl-C\./);
+  });
+
+  it('reads a permanent refusal again without a token, a balance check or a second purchase', async () => {
+    const requests = await withApi(
+      (sent) => sent.url.endsWith('/report') ? { status: 404, body: { error: true, code: 'not_found' } } : exampleApi(sent),
+      async () => {
+        assert.equal(await findThenReports(live, 1, 'instagram', '--gender', 'female=60'), 0);
+        const before = accountReads;
+        lines = [];
+        assert.equal(await go('reports', resultsPath(), '1'), 0);
+        assert.equal(accountReads, before);
+      },
+    );
+    assert.equal(requests.filter(({ url }) => url.endsWith('/report')).length, 1);
+    assert.match(out(), /not_found/);
+    assert.doesNotMatch(out(), /Run the same command again/);
+  });
+
+  it('reads saved reports without the token or budget and leaves the results file alone', async () => {
+    await withApi(exampleApi, async () => {
+      assert.equal(await findThenReports(live, 1, 'instagram', '--gender', 'female=60'), 0);
+    });
+    const path = resultsPath();
+    const env = new Proxy({}, { get: () => { throw new Error('read the environment'); } });
+    const before = readFileSync(join(dir, path), 'utf8');
+    chmodSync(join(dir, path), 0o400);
+    lines = [];
+    assert.equal(await run({ argv: ['reports', path, '1', '--max-credits', '0.15'], cwd: dir, env, print }), 0);
+    assert.equal(readFileSync(join(dir, path), 'utf8'), before);
+    assert.match(out(), /report @example_1/);
+    assert.match(out(), /Credits this run: 0/);
+  });
+
+  it('rejects directories, malformed rows and unknown fixture IDs before buying a report', async () => {
+    assert.equal(await go('find', 'instagram', '--gender', 'female=60'), 0);
+    const file = resultsPath();
+    const rows = resultLines();
+    const badId = JSON.stringify({ ...JSON.parse(rows[0] ?? ''), userId: '1000000999' });
+    const bad = [badId, 'not json', ...rows.slice(1), '{}'].join('\n');
+    writeFileSync(join(dir, file), bad);
+    await assert.rejects(go('reports', file, '1'), problems(/line 1:/, /line 2:/, /line 7:/));
+    assert.equal(readFileSync(join(dir, file), 'utf8'), bad);
+    assert.ok(!existsSync(join(dir, dirname(file), 'reports')));
+    rmSync(join(dir, file));
+    mkdirSync(join(dir, file));
+    await assert.rejects(go('reports', file, '1'), problems(/not a regular file/));
+  });
+
+  it('keeps an incomplete last append separate when reading reports', async () => {
+    assert.equal(await go('find', 'instagram', '--gender', 'female=60'), 0);
+    const file = resultsPath();
+    const cut = '{"platform":"instagram","userId":"1';
+    writeFileSync(join(dir, file), resultLines().join('\n') + '\n' + cut);
+    assert.equal(await go('reports', file, '1'), 0);
+    assert.equal(readFileSync(join(dir, file + '.rejected'), 'utf8'), cut + '\n');
   });
 
   it('records a report with no audience as an error on the creator, and does not buy it again', async () => {

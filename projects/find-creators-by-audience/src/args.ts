@@ -71,7 +71,7 @@ const COVERAGE_OPTIONS = ['creator-location', 'followers'];
 const AUDIENCE_OPTIONS = ['location', 'gender', 'age'];
 
 /** The options each command reads. Any other one given to it is a mistake, and the run says so. */
-const takesOption: Record<Command, (name: string) => boolean> = {
+export const takesOption: Record<Command, (name: string) => boolean> = {
   'find-example': () => false,
   estimate: (name) => ['pages', 'reports', 'max-credits'].includes(name),
   locations: (name) => name === 'mock',
@@ -466,7 +466,7 @@ function readPositionals(command: 'locations' | 'coverage' | 'find', values: str
 }
 
 /** `reports` takes the results file find wrote, then how many of its top creators get a report. */
-function readReportsPositionals(values: string[], problems: string[]): { resultsFile: string | undefined; count: number; showUsage: boolean } {
+export function readReportsPositionals(values: string[], problems: string[]): { resultsFile: string | undefined; count: number; showUsage: boolean } {
   const [file = '', n = ''] = values;
   if (values.length !== 2) {
     problems.push(`reports takes a results file and a number of reports, got ${gotText(values)}.`);

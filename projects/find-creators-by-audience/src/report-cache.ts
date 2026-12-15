@@ -20,7 +20,7 @@ export interface ReportCache {
 /** A kept report names the creator it is for, so a file under the wrong name is never read as another creator's. */
 const keptSchema = z.object({ userId: z.string(), report: reportProfileSchema });
 
-export function reportCache(dir: string, warn: (line: string) => void): ReportCache {
+export function reportCache(dir: string, warn: (line: string) => void, readOnly = false): ReportCache {
   // Named by a hash of the id: an id can hold a "/", and two YouTube ids can differ only in upper and lower case,
   // which macOS and Windows file names do not tell apart.
   const file = (platform: Platform, userId: string) => join(dir, `${platform}_${createHash('sha256').update(userId).digest('hex').slice(0, 32)}.json`);
@@ -37,6 +37,9 @@ export function reportCache(dir: string, warn: (line: string) => void): ReportCa
       const kept = keptSchema.safeParse(readJson(path));
       if (kept.success && kept.data.userId === userId) {
         return kept.data.report;
+      }
+      if (readOnly) {
+        return undefined;
       }
       try {
         rmSync(path);
