@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 import * as z from 'zod';
@@ -102,11 +102,12 @@ function takeOver(path: string, guard: string, mine: string, pause: (step: LockS
 function heldIn(file: string): Held | undefined {
   let text;
   try {
-    text = readFileSync(file, 'utf8');
-  } catch (error) {
-    if (systemCode(error) === 'ENOENT') {
+    // A dangling link occupies the lock name even though reading its target gives ENOENT.
+    if (lstatSync(file, { throwIfNoEntry: false }) === undefined) {
       return undefined;
     }
+    text = readFileSync(file, 'utf8');
+  } catch {
     return { heldBy: undefined, file, running: true };
   }
   const heldBy = holderIn(text);

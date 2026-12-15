@@ -347,7 +347,7 @@ function checkDestination(input: FindInput | CoverageInput, cwd: string): void {
   const lock = join(root, 'run.lock');
   try {
     let parent = root;
-    while (!existsSync(parent) && parent !== dirname(parent)) {
+    while (lstatSync(parent, { throwIfNoEntry: false }) === undefined && parent !== dirname(parent)) {
       parent = dirname(parent);
     }
     if (!statSync(parent).isDirectory()) {

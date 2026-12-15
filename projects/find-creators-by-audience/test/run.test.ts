@@ -321,6 +321,47 @@ describe('command line', () => {
     assert.deepEqual(requests, []);
   });
 
+  it('treats help flags after the option terminator as location text', async () => {
+    for (const text of ['-h', '--help']) {
+      assert.equal(await go('locations', 'instagram', '--', text), 0);
+      assert.ok(lines.at(-1)?.includes(`returned nothing for "${text}"`));
+    }
+    assert.equal(await go('find', '-xh'), 0);
+    assert.equal(lines.at(-1), USAGE);
+  });
+
+  it('refuses dangling output and lock links before any request and leaves them intact', async () => {
+    const folder = join(dir, 'output');
+    const missing = join(dir, 'missing');
+    const requests = await withApi(exampleApi, async () => {
+      symlinkSync(missing, folder);
+      await assert.rejects(live('find', 'instagram', '--location', 'United States=25'), UsageError);
+      await assert.rejects(live('coverage', 'instagram', '--creator-location', 'United States'), UsageError);
+      assert.equal(readlinkSync(folder), missing);
+      rmSync(folder);
+      mkdirSync(folder);
+      for (const name of ['run.lock', 'run.lock.takeover']) {
+        const lock = join(folder, name);
+        symlinkSync(missing, lock);
+        await assert.rejects(live('find', 'instagram', '--location', 'United States=25'), problems(/run.lock.*is there/));
+        assert.equal(readlinkSync(lock), missing);
+        assert.deepEqual(readdirSync(folder), [name]);
+        rmSync(lock);
+      }
+    });
+    assert.deepEqual(requests, []);
+    assert.equal(accountReads, 0);
+    assert.ok(!existsSync(missing));
+  });
+
+  it('allows an output link to a writable directory', async () => {
+    const target = join(dir, 'saved');
+    mkdirSync(target);
+    symlinkSync(target, join(dir, 'output'));
+    assert.equal(await go('find', 'instagram', '--location', 'United States=25'), 0);
+    assert.ok(readdirSync(join(target, 'mock')).some((name) => name.endsWith('.jsonl')));
+  });
+
   it('refuses a blocked output folder or an existing find lock before a free location lookup', async () => {
     const folder = join(dir, 'output');
     const lock = join(folder, 'run.lock');

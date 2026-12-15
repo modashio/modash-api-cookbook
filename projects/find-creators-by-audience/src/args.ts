@@ -281,8 +281,13 @@ interface OptionToken {
  */
 export function readArgs(argv: string[]): Args | 'help' {
   // parseArgs can consume a help flag as the missing value of the previous option.
-  if (argv.includes('--help') || argv.includes('-h')) {
-    return 'help';
+  for (const arg of argv) {
+    if (arg === '--') {
+      break;
+    }
+    if (arg === '--help' || arg === '-h') {
+      return 'help';
+    }
   }
   const { tokens } = parseArgs({ args: argv, allowPositionals: true, options: OPTION_TYPES, tokens: true, strict: false });
   // Node reads an unknown option as one with no value, so the word after it would count as an argument. It is taken
