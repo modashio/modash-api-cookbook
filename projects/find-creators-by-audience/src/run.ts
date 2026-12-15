@@ -641,12 +641,16 @@ async function runFind(session: Session, { source, pages, budget }: FindInput, r
   print(`Search: ${describeBrief(brief)}.`);
   const resultsFile = resultsFileFor(root, brief);
   const shown = relative(cwd, resultsFile);
+  let legacyLocations = false;
   if (existsSync(resultsFile)) {
     try {
-      const requireIds = brief.locations.length > 0 && (!hasSearch(resultsFile) || previewSearch(resultsFile).locationIdsRequired === true);
+      const requireIds = brief.locations.length > 0 && hasSearch(resultsFile) && previewSearch(resultsFile).locationIdsRequired === true;
       let mismatch = false;
       readRows(resultsFile, { keyOf: creatorKey, rowIn: (value) => {
         const row = creatorIn(value);
+        if (row && row.locationIds === undefined) {
+          legacyLocations = true;
+        }
         if (row && !belongsToSearch(row, brief, requireIds)) {
           mismatch = true;
         }
@@ -682,7 +686,7 @@ async function runFind(session: Session, { source, pages, budget }: FindInput, r
   printPlan(session, findPlanLine(pages - progress.nextPage, budget));
 
   let saves = earlier?.saves ?? 0;
-  const requireIds = brief.locations.length > 0 && (earlier === undefined || earlier.locationIdsRequired === true);
+  const requireIds = brief.locations.length > 0 && !legacyLocations && (earlier === undefined || earlier.locationIdsRequired === true);
   const search = (next: SearchProgress, pending?: Creator[]): StoredSearch => {
     saves += 1;
     return { mock: source.kind === 'mock', brief, progress: next, pending, saves, ...(requireIds ? { locationIdsRequired: true } : {}) };

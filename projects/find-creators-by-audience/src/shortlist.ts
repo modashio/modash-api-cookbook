@@ -60,7 +60,12 @@ export function updatedRow(previous: Creator, found: Creator): Creator {
   if (!hasReport(previous) && !reportRefused && hasReport(found)) {
     return { ...found, rank };
   }
-  return { ...found, rank, report, review, reportError, ...(reportRefused ? { reportRefused } : {}) };
+  const updated = { ...found, rank, report, review, reportError, ...(reportRefused ? { reportRefused } : {}) };
+  // A new search cannot establish which locations an earlier report used.
+  if (report && previous.locationIds === undefined) {
+    delete updated.locationIds;
+  }
+  return updated;
 }
 
 /** The creator on a parsed results line, or undefined when the line does not hold one. */

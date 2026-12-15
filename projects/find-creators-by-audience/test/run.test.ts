@@ -291,6 +291,14 @@ describe('command line', () => {
     assert.equal(await go('reports', file, '2', '--max-credits', '1'), 0);
     assert.match(out(), /Example Town, Northland -, Example Town, Southland -/);
     assert.match(out(), /Reports: 1 bought, 1 kept from an earlier run/);
+    const pending = [{ ...rows[0], locationIds: [401, 402], report: null, followers: 42 }];
+    writeFileSync(side, JSON.stringify({ ...search, pending }));
+    lines = [];
+    assert.equal(await go('reports', file, '1', '--max-credits', '0'), 0);
+    assert.match(out(), /Example Town, Northland -, Example Town, Southland -/);
+    const refreshed = JSON.parse(resultLines()[0] ?? '');
+    assert.equal(refreshed.followers, 42);
+    assert.equal(refreshed.locationIds, undefined);
     assert.equal(readFileSync(`${raw}.tmp`, 'utf8'), 'partial');
   });
 
@@ -1154,6 +1162,35 @@ describe('command line', () => {
     assert.match(out(), /report @example_changed/);
     assert.deepEqual(JSON.parse(resultLines()[0] ?? ''), { ...reported, username: 'example_changed', followers: 32100 });
     assert.equal(JSON.parse(readFileSync(side, 'utf8')).pending, undefined);
+  });
+
+  it('restarts a legacy location search without metadata and keeps its report free', async () => {
+    const find = ['find', 'instagram', '--location', 'United States=25'];
+    await go(...find);
+    const file = resultsPath();
+    const path = join(dir, file);
+    const side = path.replace('.jsonl', '.search.json');
+    await go('reports', file, '1');
+    const before = JSON.parse(resultLines()[0] ?? '');
+    const legacy = resultLines().map((line) => {
+      const row = JSON.parse(line);
+      delete row.locationIds;
+      delete row.mock;
+      return JSON.stringify(row);
+    });
+    writeFileSync(path, legacy.join('\n') + '\n');
+    await assert.rejects(go(...find), problems(/different search/));
+    rmSync(side);
+    lines = [];
+    assert.equal(await go(...find), 0);
+    assert.match(out(), /Read 1 page/);
+    const row = JSON.parse(resultLines()[0] ?? '');
+    assert.equal(row.locationIds, undefined);
+    assert.deepEqual(row.report, before.report);
+    assert.equal(JSON.parse(readFileSync(side, 'utf8')).locationIdsRequired, undefined);
+    assert.equal(await go('reports', file, '1', '--max-credits', '0'), 0);
+    assert.equal(await go('reports', file, '2', '--max-credits', '1'), 0);
+    assert.match(out(), /Reports: 1 bought, 1 kept/);
   });
 
   it('checks resolved location IDs on saved, pending and cached rows even when titles match', async () => {
