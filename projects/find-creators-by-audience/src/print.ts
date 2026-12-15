@@ -71,14 +71,14 @@ export function estimateLines({ pages, reports, budget }: EstimateInput): string
   ].join('\n');
 }
 
-const shareText = (share: number | null): string => (share === null ? '-' : percent(share));
+const shareText = (share: number | string | null): string => (share === null ? '-' : percent(share));
 
 /** The shares of one creator as one line, in the order the options are listed. Only the filters the search has are shown. */
 function sharesText(shares: Shares, { gender, age, credibility }: ResolvedBrief): string {
   return compact([
     ...shares.locations.map(({ title, share }) => `${title} ${shareText(share)}`),
     gender && `${genderName(gender.id)} ${shareText(shares.gender)}`,
-    age && `aged ${age.label} ${shareText(shares.age)}`,
+    age && `aged ${age.label} ${shareText(shares.ageExact ?? shares.age)}`,
     credibility !== undefined && `credibility ${shareText(shares.credibility)}`,
   ]).join(', ');
 }

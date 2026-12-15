@@ -30,6 +30,16 @@ describe('shares read from a search result and a report', () => {
     assert.equal(range(0.1999999999999999).age, 0.2999999999999999);
     assert.equal(reviewOf(ageOnly, range(0.1999999999999999)).length, 1);
     assert.equal(range(1e-7).age, 0.1000001);
+    const justBelow = range(0.19999999999999998);
+    assert.equal(justBelow.age, 0.3);
+    assert.deepEqual(reviewOf(ageOnly, justBelow), ['the report puts the share aged 18-34 at 29.999999999999998%, under the 30% asked']);
+    assert.equal(justBelow.ageExact, '0.29999999999999998');
+    const justAbove = known(reportShares(ageOnly, {
+      ...thinAudience, ages: [{ code: '18-24', weight: 0.29 }, { code: '25-34', weight: 0.010000000000000002 }],
+    }));
+    assert.equal(justAbove.age, 0.3);
+    assert.equal(justAbove.ageExact, '0.300000000000000002');
+    assert.deepEqual(reviewOf(ageOnly, justAbove), []);
   });
 
   it('keeps a 29.996% age range below a 30% floor without rounding the comparison', () => {

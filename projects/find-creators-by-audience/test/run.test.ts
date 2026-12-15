@@ -254,6 +254,22 @@ describe('command line', () => {
     assert.ok(!existsSync(lock));
   });
 
+  it('shows the precise age range both when buying and when reading a saved report', async () => {
+    const ages = [{ code: '18-24', weight: 0.1 }, { code: '25-34', weight: 0.19999999999999998 }];
+    const sent = await withApi(
+      (request) => request.url.endsWith('/report') ? { status: 200, body: { profile: { audience: { ages } } } } : exampleApi(request),
+      async () => {
+        assert.equal(await findThenReports(live, 1, 'instagram', '--age', '18-34=30'), 0);
+        assert.match(out(), /aged 18-34 29\.999999999999998%/);
+        lines = [];
+        assert.equal(await go('reports', resultsPath(), '1', '--max-credits', '0'), 0);
+        assert.match(out(), /aged 18-34 29\.999999999999998%/);
+        assert.match(out(), /at 29\.999999999999998%, under the 30% asked/);
+        assert.doesNotMatch(out(), /at 30%, under/);
+      },
+    );
+    assert.equal(sent.filter(({ url }) => url.endsWith('/report')).length, 1);
+  });
 
   it('ranks both result lists together before buying the top report and keeps ties stable', async () => {
     const lower = result(1);

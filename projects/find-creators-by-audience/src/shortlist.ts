@@ -14,8 +14,9 @@ const sharesSchema = z.object({
   locations: z.array(z.object({ title: z.string(), share: z.number().nullable(), code: z.string().nullish(), kind: z.enum(PLACE_KINDS).nullish() })),
   gender: z.number().nullable(),
   age: z.number().nullable(),
+  ageExact: z.string().max(326).regex(/^\d+\.\d+$/).optional(),
   credibility: z.number().nullable(),
-});
+}).refine(({ age, ageExact }) => ageExact === undefined || Number(ageExact) === age);
 
 export const creatorSchema = z.object({
   platform: z.enum(PLATFORMS),

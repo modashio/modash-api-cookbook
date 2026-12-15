@@ -1,6 +1,6 @@
 import { genderName, type ResolvedBrief, type ResolvedLocation } from './audience.js';
 import type { MatchedAudience, ReportAudience, Slice } from './modash/responses.js';
-import { percent, sumShares } from './numbers.js';
+import { compareShares, percent, sumShares } from './numbers.js';
 
 /** The four lists a search result's `match.audience.geo` holds places in. */
 export const PLACE_KINDS = ['countries', 'states', 'subdivisions', 'cities'] as const;
@@ -22,6 +22,8 @@ export interface Shares {
   /** Null when the search had no gender filter, and so on for the others. */
   gender: number | null;
   age: number | null;
+  /** Present when the numeric age field alone would lose the exact sum of the age groups. */
+  ageExact?: string;
   credibility: number | null;
 }
 
@@ -73,11 +75,13 @@ export function reportShares(brief: ResolvedBrief, audience: ReportAudience | nu
   const { ages } = audience;
   // A range is the sum of its groups. With one of them missing from the report, the sum is not the range's share.
   const groups = (brief.age?.groups ?? []).map((group) => weightOf(ages, (age) => age.code === group));
+  const age = groups.length > 0 && groups.every((weight) => weight !== null) ? sumShares(groups) : null;
   const { gender, credibility } = sharedShares(brief, audience);
   return {
     locations: brief.locations.map((location, i) => ({ title: location.title, share: placeShare(audience, location, matched?.locations[i]) })),
     gender,
-    age: groups.length > 0 && groups.every((weight) => weight !== null) ? sumShares(groups) : null,
+    age: age === null ? null : Number(age),
+    ...(typeof age === 'string' ? { ageExact: age } : {}),
     credibility,
   };
 }
@@ -143,7 +147,7 @@ function placeShare(audience: ReportAudience, location: ResolvedLocation, matche
 interface Floor {
   what: string;
   asked: number;
-  got: number | null;
+  got: number | string | null;
 }
 
 /** Each filter of the search beside the share the report gives for it. */
@@ -151,7 +155,7 @@ function floors(brief: ResolvedBrief, shares: Shares): Floor[] {
   return [
     ...brief.locations.map(({ title, share }, i) => ({ what: `the share in ${title}`, asked: share, got: shares.locations[i]?.share ?? null })),
     ...(brief.gender ? [{ what: `the ${genderName(brief.gender.id)} share`, asked: brief.gender.share, got: shares.gender }] : []),
-    ...(brief.age ? [{ what: `the share aged ${brief.age.label}`, asked: brief.age.share, got: shares.age }] : []),
+    ...(brief.age ? [{ what: `the share aged ${brief.age.label}`, asked: brief.age.share, got: shares.ageExact ?? shares.age }] : []),
     ...(brief.credibility === undefined ? [] : [{ what: 'audience credibility', asked: brief.credibility, got: shares.credibility }]),
   ];
 }
@@ -171,4 +175,4 @@ export function reviewOf(brief: ResolvedBrief, report: Shares): string[] {
     );
 }
 
-const isMet = ({ asked, got }: Floor): boolean => got !== null && got >= asked;
+const isMet = ({ asked, got }: Floor): boolean => got !== null && compareShares(got, asked) >= 0;

@@ -4,7 +4,7 @@ import { orderBy } from 'lodash-es';
 import * as z from 'zod';
 
 import { AGE_GROUPS, PLATFORMS, type Platform } from '../audience.js';
-import { sumShares } from '../numbers.js';
+import { compareShares, sumShares } from '../numbers.js';
 import type { ModashRequest, ModashResponse, Transport } from './client.js';
 import { MockDataMissingError } from './errors.js';
 import { SEARCH_PAGE_SIZE } from './reads.js';
@@ -132,7 +132,7 @@ const rangeGroups = (min: string, max: string): string[] => {
   return AGE_GROUPS.slice(first, last + 1);
 };
 
-const rangeShare = (audience: MockAudience, { min, max }: { min: string; max: string }): number =>
+const rangeShare = (audience: MockAudience, { min, max }: { min: string; max: string }): number | string =>
   sumShares(rangeGroups(min, max).map((group) => shareOf(audience.ages, group)));
 
 /** `hasAudienceData` is true when left out. False returns every creator, with audience data or without. */
@@ -156,7 +156,7 @@ function passes(audience: MockAudience | undefined, filter: MockFilter): boolean
     (location === undefined || location.some(({ id, weight }) => shareOf(audience.locations, id) >= weight)) &&
     (gender === undefined || shareOf(audience.genders, gender.id) >= gender.weight) &&
     (age === undefined || age.some(({ id, weight }) => shareOf(audience.ages, id) >= weight)) &&
-    (ageRange === undefined || rangeShare(audience, ageRange) >= ageRange.weight) &&
+    (ageRange === undefined || compareShares(rangeShare(audience, ageRange), ageRange.weight) >= 0) &&
     (credibility === undefined || (audience.credibility ?? 0) >= credibility)
   );
 }
@@ -171,7 +171,7 @@ function sortShare(audience: MockAudience | undefined, { field, value }: MockSea
   if (field === 'audienceGender') {
     return shareOf(audience.genders, gender?.id ?? '');
   }
-  return ageRange ? rangeShare(audience, ageRange) : shareOf(audience.ages, age?.[0]?.id ?? '');
+  return ageRange ? Number(rangeShare(audience, ageRange)) : shareOf(audience.ages, age?.[0]?.id ?? '');
 }
 
 const profileOf = ({ platform, userId, username, followers }: MockCreator) => ({
@@ -205,7 +205,7 @@ function searchRow(locations: MockLocation[], creator: MockCreator, filter: Mock
         ...(asked.length > 0 ? { geo: { countries: asked.map(({ id, name, code }) => ({ id, name, code, weight: shareOf(audience.locations, id) })) } } : {}),
         ...(gender ? { genders: [{ code: gender.id, weight: shareOf(audience.genders, gender.id) }] } : {}),
         ...(age ? { ages: age.map(({ id }) => ({ code: id, weight: shareOf(audience.ages, id) })) } : {}),
-        ...(ageRange ? { ageRange: { code: `${ageRange.min}-${ageRange.max}`, weight: rangeShare(audience, ageRange) } } : {}),
+        ...(ageRange ? { ageRange: { code: `${ageRange.min}-${ageRange.max}`, weight: Number(rangeShare(audience, ageRange)) } } : {}),
         ...(credibility === undefined ? {} : { credibility: audience.credibility }),
       },
     },

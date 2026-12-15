@@ -318,6 +318,19 @@ describe('mock mode', () => {
     return rowsOf(response.body).map((row) => row.profile?.username);
   };
 
+  it('compares the exact decimal age range with the mock floor before rounding the response', async () => {
+    const transport = mockTransport({
+      locations: [],
+      creators: [0.19999999999999998, 0.2, 0.20000000000000004].map((weight, i) => ({
+        platform: 'instagram', userId: String(i), username: `creator_${i}`, followers: 1, location: 1,
+        audience: { ages: { '18-24': 0.1, '25-34': weight }, genders: {}, locations: {} },
+      })),
+    });
+    const body = { page: 0, sort: { field: 'audienceAge' }, filter: { audience: { ageRange: { min: '18', max: '34', weight: 0.3 } } } };
+    const response = await transport({ method: 'POST', path: 'instagram/search', body });
+    assert.deepEqual(rowsOf(response.body).map((row) => row.userId), ['2', '1']);
+  });
+
   it('keeps the creators at or over every floor, largest sorted share first', async () => {
     assert.deepEqual(await usernames('instagram/search', women(0.65)), ['example_dancer', 'example_runner', 'example_chef']);
     assert.deepEqual(await usernames('instagram/search', women(0.65, { credibility: 0.8 })), ['example_runner', 'example_chef']);
