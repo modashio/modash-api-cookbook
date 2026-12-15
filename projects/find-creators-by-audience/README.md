@@ -63,7 +63,7 @@ with the id search takes. `npm run locations` prints the titles, and step 3 expl
 | `--gender <female\|male>=<share>` | The least audience share of one gender, such as `female=60`. |
 | `--age <group>=<share>` | The least audience share of one age group (`13-17`, `18-24`, `25-34`, `35-44`, `45-64`, `65+`), or of a range that starts and ends on those groups, such as `18-34=30`. A range cannot end on `65+`. |
 | `--credibility <share>` | Instagram only. The least audience credibility, such as `75`. The API reference describes credibility as the inverse of fake followers: see step 6. |
-| `--sort <location\|gender\|age>` | The share the results are ranked by, largest first. It must be a filter you gave. By default, the first of the three you gave. With two locations, `location` ranks by the first. |
+| `--sort <location\|gender\|age>` | Rank by a share you filtered on, largest first. By default, `find` uses location if present, then gender, then age, regardless of flag order. With two locations, it uses the first for location ranking. |
 | `--pages <n>` | Pages of 15 results to read for this search, 1 to 666, counted over every run of it. 1 by default. A rerun reads on from the page after the last one stored, up to this number. |
 | `--max-credits <n>` | Most credits this run may spend. `MODASH_CREDIT_BUDGET` by default, or 10. Must be 0.15 or more. |
 | `--mock` | Answer from the invented creators, with no token and no network. On by default when no token is set; pass it to keep a run with a token off the network. The only switch for mock mode: there is no environment variable for it. |
@@ -348,6 +348,7 @@ the title you typed may not come first.
 Give `--location` and `--creator-location` the full title. For example, with
 `--location "Georgia, United States=10"`, the tool looks up `Georgia` and matches the full title
 `Georgia, United States`. The standalone `locations` command sends the entire query, including commas.
+If a full title gives no results, try just the place name, then copy the full title from the list.
 
 ## Step 4: set a minimum share for each filter
 
@@ -500,9 +501,9 @@ The two prices are 0.01 credits for a search result and 1 credit for a report. F
 A report for every creator costs 100 times what the search results do. Searching wide and buying
 reports for the shortlist costs 1,000 credits here, 2% of the reports-for-all price.
 
-One search reaches 9,990 results at most: `page` runs from 0 to 665, at 15 results a page. So 50,000
-results take 3,334 pages across six or more searches that do not overlap, such as one per follower
-range. `--pages` reads one search; run `find` once per range.
+One search can return up to 9,990 results across pages 0 to 665, with 15 results per page.
+The 50,000-creator estimate assumes at least six searches with no overlap. Use `--pages` to
+read more pages of one search. Only `coverage` accepts `--followers`.
 
 Location lookups and the balance read are free. A search that returns nothing costs nothing. Reports
 are where the credits go, which is why `find` buys none and `reports` buys only the number you give. Requests run one after
