@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import * as z from 'zod';
+
+import { recoverJson, saveJson } from './staged.js';
 
 import type { Platform } from './audience.js';
 import { reason } from './error-message.js';
@@ -31,6 +33,12 @@ export function reportCache(dir: string, warn: (line: string) => void, readOnly 
     },
     get(platform, userId) {
       const path = file(platform, userId);
+      if (!readOnly && !existsSync(path)) {
+        recoverJson(path, (value) => {
+          const kept = keptSchema.safeParse(value);
+          return kept.success && kept.data.userId === userId;
+        });
+      }
       if (!existsSync(path)) {
         return undefined;
       }
@@ -53,8 +61,7 @@ export function reportCache(dir: string, warn: (line: string) => void, readOnly 
       const path = file(platform, userId);
       try {
         mkdirSync(dir, { recursive: true });
-        writeFileSync(`${path}.tmp`, JSON.stringify(keptSchema.parse({ userId, report })));
-        renameSync(`${path}.tmp`, path);
+        saveJson(path, keptSchema.parse({ userId, report }));
         return true;
       } catch (error) {
         warn(`Could not keep the report for ${userId} in ${dir}, so another search that finds this creator would buy it again: ${reason(error)}`);

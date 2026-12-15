@@ -147,6 +147,37 @@ describe('command line', () => {
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
+  for (const command of ['find', 'reports', 'coverage']) {
+    it(`resumes ${command} after a complete temporary write without paying twice`, async () => {
+      const find = ['find', 'instagram', '--gender', 'female=60'];
+      if (command === 'reports') {
+        await go(...find);
+      }
+      const argv = command === 'reports' ? ['reports', resultsPath(), '1'] : command === 'coverage' ? ['coverage', 'instagram', '--followers', '1000-10000'] : find;
+      const script = `
+        import fs from 'node:fs';
+        import { syncBuiltinESMExports } from 'node:module';
+        import { run } from ${JSON.stringify(new URL('../src/run.ts', import.meta.url).href)};
+        const rename = fs.renameSync;
+        fs.renameSync = (src, dest) => {
+          if (dest.endsWith('.search.json') && JSON.parse(fs.readFileSync(src)).progress.nextPage === 1 ||
+              dest.includes('/reports/') || dest.includes('/count-') && dest.endsWith('.json')) {
+            process.exit(99);
+          }
+          rename(src, dest);
+        };
+        syncBuiltinESMExports();
+        await run({ argv: ${JSON.stringify(argv)}, cwd: ${JSON.stringify(dir)}, env: {}, print: () => {} });
+      `;
+      const stopped = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], { encoding: 'utf8' });
+      assert.equal(stopped.status, 99, stopped.stderr);
+      lines = [];
+      assert.equal(await go(...argv), 0);
+      assert.match(out(), command === 'coverage' ? /only the second search/ : command === 'reports' ? /1 report was bought by an earlier run/ : /no new search/);
+      assert.ok(!readdirSync(join(dir, 'output'), { recursive: true, encoding: 'utf8' }).some((file) => file.endsWith('.tmp')));
+    });
+  }
+
   it('offers an explicit mock report, a free saved read or an estimate within the original budget', async () => {
     assert.equal(await go('find', 'instagram', '--gender', 'female=60', '--max-credits', '0.15'), 0);
     assert.ok(lines.includes('npm run estimate -- --reports 1 --max-credits 0.15'));
@@ -1930,7 +1961,7 @@ describe('a count that stops halfway', () => {
     );
     assert.deepEqual(requests.map(hasAudienceData), [true]);
     assert.deepEqual(countFiles('output').length, 1);
-    assert.deepEqual(Object.keys(stored('output') as object), ['market', 'withAudienceData', 'countedAt']);
+    assert.deepEqual(Object.keys(stored('output') as object), ['market', 'withAudienceData', 'countedAt', 'saveDigest']);
     assert.equal((stored('output') as { withAudienceData: number }).withAudienceData, 900);
     assert.ok(!readdirSync(join(dir, 'output')).some((name) => name.endsWith('.lock') || name.endsWith('.tmp')));
 

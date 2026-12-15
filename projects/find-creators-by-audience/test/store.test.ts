@@ -85,4 +85,3 @@ describe('the results file', () => {
     assert.equal(store.get('instagram:nobody'), undefined);
   });
 });
-

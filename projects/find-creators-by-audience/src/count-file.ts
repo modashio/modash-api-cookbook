@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import * as z from 'zod';
+
+import { recoverJson, saveJson } from './staged.js';
 
 import { describeMarket, type Market } from './coverage.js';
 
@@ -41,8 +43,7 @@ export const countTmpOf = (path: string): string => `${path}.tmp`;
  * first is created new: a file, a folder or a link already at that name is never written to or through.
  */
 export function writeCount(path: string, count: StoredCount): void {
-  writeFileSync(countTmpOf(path), `${JSON.stringify(count, null, 2)}\n`, { flag: 'wx' });
-  renameSync(countTmpOf(path), path);
+  saveJson(path, count);
 }
 
 /**
@@ -57,6 +58,12 @@ export function checkCountWritable(path: string): void {
 
 /** The first total an earlier count of `market` stored, or undefined. Throws an Error that says what is wrong with the file. */
 export function readCount(path: string, market: Market): StoredCount | undefined {
+  if (!existsSync(path)) {
+    recoverJson(path, (value) => {
+      const parsed = storedCountSchema.safeParse(value);
+      return parsed.success && parsed.data.market === marketKey(market);
+    });
+  }
   if (!existsSync(path)) {
     return undefined;
   }

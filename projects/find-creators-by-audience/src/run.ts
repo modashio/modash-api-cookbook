@@ -60,6 +60,7 @@ import {
   hasSearch,
   NO_PROGRESS,
   readSearch,
+  recoverSearch,
   recoveryFileOf,
   resultsFileFor,
   type SearchProgress,
@@ -318,11 +319,14 @@ async function runCommand(input: Input, problems: string[], cwd: string, print: 
       }
       case 'reports': {
         // Checked before the lock too, so a wrong file name is refused without making a folder for the lock.
-        checkedResultsFile(input, cwd, problems);
+        const { path, search } = checkedResultsFile(input, cwd, problems);
         const lock = join(dirname(resolve(cwd, input.resultsFile)), 'run.lock');
         // Read again under the lock: a find that ended since the first check may have read more pages, and this run
         // must not write the older progress over them.
-        return await whileLocked(session, lock, async () => runReports(session, input, checkedResultsFile(input, cwd, [])));
+        return await whileLocked(session, lock, async () => {
+          earlierSearch(path, relative(cwd, path), search.brief, search.mock);
+          return runReports(session, input, checkedResultsFile(input, cwd, []));
+        });
       }
     }
   } catch (error) {
@@ -577,7 +581,7 @@ async function runFind(session: Session, { source, pages, budget }: FindInput, r
   print(`Search: ${describeBrief(brief)}.`);
   const resultsFile = resultsFileFor(root, brief);
   const shown = relative(cwd, resultsFile);
-  const left = earlierSearch(resultsFile, shown);
+  const left = earlierSearch(resultsFile, shown, brief, source.kind === 'mock');
   if (left && (!isEqual(left.brief, brief) || left.mock !== (source.kind === 'mock'))) {
     throw new UsageError(`The saved search for ${shown} has different filters or location IDs. Move the results and search files together before starting a new search.`);
   }
@@ -704,12 +708,10 @@ function finishEarlierSave(resultsFile: string, shown: string, { pending = [], .
 }
 
 /** The search an earlier run left. A search file the tool cannot read stops the run before anything is sent. */
-function earlierSearch(resultsFile: string, shown: string): StoredSearch | undefined {
-  if (!hasSearch(resultsFile)) {
-    return undefined;
-  }
+function earlierSearch(resultsFile: string, shown: string, brief: ResolvedBrief, mock: boolean): StoredSearch | undefined {
   try {
-    return readSearch(resultsFile);
+    recoverSearch(resultsFile, brief, mock);
+    return hasSearch(resultsFile) ? readSearch(resultsFile) : undefined;
   } catch (error) {
     // With a recovery file beside it, the reason already says which file to move and what that costs.
     const fix = existsSync(recoveryFileOf(resultsFile)) ? '' : ` Delete it and ${shown} to search again from the first page.`;

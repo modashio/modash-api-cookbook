@@ -1,8 +1,11 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { isEqual } from 'lodash-es';
 import * as z from 'zod';
+
+import { recoverJson, saveJson } from './staged.js';
 
 import { AGE_GROUPS, describeBrief, PLATFORMS, type ResolvedBrief, SORTS } from './audience.js';
 import { type Creator, creatorSchema } from './shortlist.js';
@@ -70,25 +73,31 @@ export const hasSearch = (resultsFile: string): boolean => existsSync(searchFile
 
 /** Writes the search beside its results file, in one step, so a crash leaves the old file or the new one. */
 export function writeSearch(resultsFile: string, search: StoredSearch): void {
-  const path = searchFileOf(resultsFile);
-  writeFileSync(`${path}.tmp`, `${JSON.stringify(search, null, 2)}\n`);
-  renameSync(`${path}.tmp`, path);
+  saveJson(searchFileOf(resultsFile), search);
 }
 
-/**
- * Writes the search to the recovery file in one step. The file it writes first has a new name each time, so what keeps
- * the search file from being written, such as a folder at its `.tmp` name, does not stop this write too.
- */
+/** Use a separate destination when the normal search file or its temporary file is blocked. */
 export function writeRecovery(resultsFile: string, search: StoredSearch): void {
-  const path = recoveryFileOf(resultsFile);
-  const tmp = `${path}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(tmp, `${JSON.stringify(search, null, 2)}\n`, { flag: 'wx' });
-    renameSync(tmp, path);
-  } catch (error) {
-    rmSync(tmp, { force: true });
-    throw error;
+  saveJson(recoveryFileOf(resultsFile), search);
+}
+
+/** Resume only the next save of this search. A newer recovery record takes precedence over an old temporary file. */
+export function recoverSearch(resultsFile: string, brief: ResolvedBrief, mock: boolean): void {
+  if (![searchFileOf(resultsFile), recoveryFileOf(resultsFile)].some((path) => existsSync(`${path}.tmp`))) {
+    return;
   }
+  const current = hasSearch(resultsFile) ? readSearch(resultsFile) : undefined;
+  const matches = (value: unknown) => {
+    const parsed = storedSearchSchema.safeParse(value);
+    if (!parsed.success) {
+      return false;
+    }
+    const search = parsed.data;
+    const savedBrief = { ...search.brief, gender: search.brief.gender, age: search.brief.age, credibility: search.brief.credibility };
+    return search.saves === (current?.saves ?? 0) + 1 && search.mock === mock && isEqual(savedBrief, brief);
+  };
+  recoverJson(searchFileOf(resultsFile), matches);
+  recoverJson(recoveryFileOf(resultsFile), matches);
 }
 
 export const clearRecovery = (resultsFile: string): void => rmSync(recoveryFileOf(resultsFile), { force: true });
