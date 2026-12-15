@@ -1,0 +1,6 @@
+email,domain,platforms,accounts,profile_urls,largest_following,check
+baker@example.com,example.com,instagram tiktok,instagram @example_baker; tiktok @example_baker,https://www.instagram.com/example_baker/ https://www.tiktok.com/@example_baker,300000,
+talent@example.com,example.com,instagram,instagram @example_runner; instagram @example_chef,https://www.instagram.com/example_runner/ https://www.instagram.com/example_chef/,200000,listed by 2 instagram accounts
+chef@example.com,example.com,instagram,instagram @example_chef,https://www.instagram.com/example_chef/,100000,
+dancer@example.com,example.com,tiktok,tiktok @example_dancer,https://www.tiktok.com/@example_dancer,90000,
+reviews@example.com,example.com,youtube,youtube @example_techreviews,https://www.youtube.com/@example_techreviews,150000,
