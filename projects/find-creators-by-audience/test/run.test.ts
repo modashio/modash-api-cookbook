@@ -1295,6 +1295,21 @@ describe('command line', () => {
     assert.match(out(), /error: @example_1: the report has no audience data/);
   });
 
+  it('names the saved search and prices only the remaining page after an empty page and a timeout', async () => {
+    const find = () => live('find', 'instagram', '--gender', 'female=60', '--pages', '2');
+    await withApi(({ body }) => {
+      if ((body as { page: number }).page === 1) {
+        throw new TypeError('fetch failed');
+      }
+      return { status: 200, body: { error: false, total: 30, directs: [], lookalikes: [] } };
+    }, async () => assert.equal(await find(), 1));
+    assert.match(out(), /Progress through page 1 is in output\/results-instagram-[0-9a-f]{8}\.search\.json/);
+    assert.doesNotMatch(out(), /No results were saved/);
+    assert.match(out(), /A new run with a token can spend at most 0\.15 credits/);
+    const sent = await withApi(exampleApi, async () => assert.equal(await find(), 0));
+    assert.deepEqual(sent.map(({ body }) => (body as { page: number }).page), [1]);
+  });
+
   it('a find stopped on a page carries on from that page on a rerun, with the ranks going on', async () => {
     const page = (sent: Sent) => (typeof sent.body === 'object' && sent.body !== null && 'page' in sent.body ? Number(sent.body.page) : -1);
     const paged = (failOn?: number) => (sent: Sent) => {
@@ -1311,7 +1326,7 @@ describe('command line', () => {
       assert.equal(await live('find', 'instagram', '--gender', 'female=60', '--pages', '3'), 1);
     });
     assert.deepEqual(first.map(page), [0, 1]);
-    assert.match(out(), /it reads on from the next page, and pays for no page twice\./);
+    assert.match(out(), /It reads on from the next page, and pays for no page twice\./);
     lines = [];
     const second = await withApi(paged(), async () => {
       assert.equal(await live('find', 'instagram', '--gender', 'female=60', '--pages', '3'), 0);

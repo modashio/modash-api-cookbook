@@ -119,6 +119,7 @@ const CREATOR_ROWS = { keyOf: creatorKey, rowIn: creatorIn };
 /** What every step of a command that sends requests uses. */
 interface Session {
   retry: string;
+  savedSearch?: { path: string; progress: SearchProgress };
   input: SendingInput;
   client: ModashClient;
   reads: ModashReads;
@@ -389,14 +390,16 @@ function printPlan({ input, print }: Session, plan: string): void {
   print(input.source.kind === 'live' ? `Live mode. ${plan}` : plan);
 }
 
-function printRetry({ input, print, retry, client }: Session): void {
+function printRetry({ input, print, retry, client, savedSearch }: Session): void {
   if (input.example) {
     return;
   }
   if (input.source.kind === 'mock') {
     print('The command below stays in mock mode and spends nothing.');
   } else if (input.command !== 'locations') {
-    const full = input.command === 'find' ? round2(input.pages * SEARCH_PAGE_HOLD) : input.command === 'reports' ? input.count * REPORT_COST : 2 * SEARCH_PAGE_HOLD;
+    const progress = savedSearch?.progress ?? NO_PROGRESS;
+    const remaining = input.command === 'find' && !progress.ended ? Math.max(0, input.pages - progress.nextPage) : 0;
+    const full = input.command === 'find' ? round2(remaining * SEARCH_PAGE_HOLD) : input.command === 'reports' ? input.count * REPORT_COST : 2 * SEARCH_PAGE_HOLD;
     const limit = Math.min(input.budget, full);
     const warning = client.unconfirmed > 0 ? ' Check any unconfirmed charge before continuing.' : '';
     print(`A new run with a token can spend at most ${limit} ${limit === 1 ? 'credit' : 'credits'}.${warning}`);
@@ -669,6 +672,7 @@ async function runFind(session: Session, { source, pages, budget }: FindInput, r
   }
   const earlier = left && finishEarlierSave(resultsFile, shown, left, print);
   const progress = earlier?.progress ?? NO_PROGRESS;
+  session.savedSearch = { path: relative(cwd, searchFileOf(resultsFile)), progress };
   const nothingLeft = nothingLeftLine(progress, pages, shown, relative(cwd, searchFileOf(resultsFile)));
   if (nothingLeft !== undefined) {
     print(nothingLeft);
@@ -696,8 +700,13 @@ async function runFind(session: Session, { source, pages, budget }: FindInput, r
     const toSave = search(next, pending.length > 0 ? pending : undefined);
     try {
       writeSearch(resultsFile, toSave);
+      session.savedSearch = { path: relative(cwd, searchFileOf(resultsFile)), progress: next };
     } catch (error) {
-      throw new StoreWriteError(searchFileOf(resultsFile), error, recovered(resultsFile, toSave));
+      const backup = recovered(resultsFile, toSave);
+      if (backup) {
+        session.savedSearch = { path: relative(cwd, backup), progress: next };
+      }
+      throw new StoreWriteError(searchFileOf(resultsFile), error, backup);
     }
   };
   print(`Results go to ${shown}.`);
@@ -1111,6 +1120,9 @@ function doneLine({ input, client }: Session, shown: string | undefined): string
 function savedResults(session: Session, resultsFile: string, stoppedBy?: KnownError): string {
   const shown = relative(session.cwd, resultsFile);
   const saved = existsSync(resultsFile) && !(stoppedBy instanceof StoreWriteError && stoppedBy.path === resultsFile);
+  if (!saved && session.savedSearch && session.savedSearch.progress.nextPage > 0) {
+    return `Progress through page ${session.savedSearch.progress.nextPage} is in ${session.savedSearch.path}.`;
+  }
   return saved ? `Every result answered so far is in ${shown}.`
     : stoppedBy instanceof StoreWriteError ? `Not every answer could be written to ${shown}.`
     : 'No results were saved.';
