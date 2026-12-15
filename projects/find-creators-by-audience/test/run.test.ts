@@ -115,7 +115,7 @@ async function justBeforeLock(lock: string, other: () => void, work: () => Promi
   assert.ok(ran, 'the run never took the lock');
 }
 
-/** The line a run printed. A second argument fails the test, because console.log would write it to the terminal too. */
+/** A second argument fails the test, because console.log would write it to the terminal too. */
 function onlyLine([line, ...rest]: string[]): string {
   assert.ok(line !== undefined);
   assert.deepEqual(rest, [], 'print takes one line');
