@@ -79,7 +79,7 @@ export function reportShares(brief: ResolvedBrief, audience: ReportAudience | nu
   const { gender, credibility } = sharedShares(brief, audience);
   return {
     locations: brief.locations.map((location, i) => {
-      const sharedName = brief.locations.some((other) => other.id !== location.id && hasParent(other) && sameText(other.name, location.name));
+      const sharedName = brief.locations.some((other) => other.id !== location.id && sameText(other.name, location.name));
       return { title: location.title, share: placeShare(audience, location, matched?.locations[i], sharedName) };
     }),
     gender,
@@ -127,11 +127,11 @@ function subdivisionsNamed(groups: ReportAudience['geoSubdivisions'], location: 
 function placeShare(audience: ReportAudience, location: ResolvedLocation, matched: LocationShare | undefined, sharedName: boolean): number | null {
   const { geoCountries, geoStates, geoSubdivisions, geoCities } = audience;
   // An unqualified city or state cannot settle two different titles in the same search.
-  const byName = (place: Slice): boolean => sameText(place.name, location.title) || (!sharedName && sameText(place.name, location.name));
+  const byName = (place: Slice): boolean => sharedName ? hasParent(location) && sameText(place.name, location.title) : sameName(place.name, location);
   const code = matched?.code;
   switch (matched?.kind) {
     case 'countries':
-      return weightOf(geoCountries, (place) => (code && place.code ? sameText(place.code, code) : byName(place)));
+      return weightOf(geoCountries, (place) => (code && place.code ? sameText(place.code, code) : sameName(place.name, location)));
     case 'states':
       return onlyWeight(geoStates.filter(byName));
     case 'subdivisions':

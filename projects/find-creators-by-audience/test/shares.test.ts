@@ -210,6 +210,12 @@ describe('shares read from a search result and a report', () => {
     const clear = known(reportShares(asked, { ...thinAudience, geoCities: [ambiguous, ...qualified] }, matched));
     assert.deepEqual(clear.locations.map((location) => location.share), [0.6, 0.1]);
     assert.deepEqual(reviewOf(asked, clear), []);
+    const bare = { ...asked, locations: locations.map((where, i) => i ? where : { ...where, title: where.name }) };
+    const cities = matchedShares(bare, {
+      genders: [], ages: [], geo: { countries: [], states: [], subdivisions: [], cities: locations.map(({ id, name }) => ({ id: String(id), name, weight: 0.5 })) },
+    });
+    const unclear = known(reportShares(bare, { ...thinAudience, geoCities: [ambiguous] }, cities));
+    assert.deepEqual(unclear.locations.map((location) => location.share), [null, null]);
   });
 
   it('gives no figure for a city or a state whose name is in the list twice', () => {
