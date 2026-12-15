@@ -32,6 +32,7 @@ import { untilInterrupted } from './interrupt.js';
 import { resolveLocations } from './locations.js';
 import { blockingLock, type Held, type Lock, takeLock } from './lock.js';
 import { liveTransport, ModashClient, type ModashRequest } from './modash/client.js';
+import { CreditBudgetExceededError } from './modash/errors.js';
 import { loadFixtures, mockTransport } from './modash/mock.js';
 import { LOCATIONS_LIMIT, MAX_SEARCH_PAGES, modashReads, type ModashReads, REPORT_COST, SEARCH_PAGE_HOLD } from './modash/reads.js';
 import { number, round2 } from './numbers.js';
@@ -55,6 +56,7 @@ import {
   stopReason,
 } from './print.js';
 import { reportCache } from './report-cache.js';
+import { rerunCommand } from './rerun.js';
 import {
   clearRecovery,
   hasSearch,
@@ -115,6 +117,7 @@ const CREATOR_ROWS = { keyOf: creatorKey, rowIn: creatorIn };
 
 /** What every step of a command that sends requests uses. */
 interface Session {
+  retry: string;
   input: SendingInput;
   client: ModashClient;
   reads: ModashReads;
@@ -263,14 +266,14 @@ async function startCommand(args: Args, env: NodeJS.ProcessEnv, example: boolean
     throw new UsageError(`${message}${showUsage ? `\n\n${USAGE}` : ''}${footer}`);
   }
   try {
-    return await runCommand(input, problems, cwd, print);
+    return await runCommand(input, args, problems, cwd, print);
   } catch (error) {
     throw error instanceof UsageError ? new UsageError(`${error.message}${footer}`) : error;
   }
 }
 
 /** The client and the reads for the source of answers: the API with a token, else the invented creators. */
-function openSession(input: SendingInput, cwd: string, print: Print): Session {
+function openSession(input: SendingInput, args: Args, cwd: string, print: Print): Session {
   const { source, example } = input;
   // The locations lookup is free, so it needs no budget.
   const budget = input.command === 'locations' ? 0 : input.budget;
@@ -280,7 +283,7 @@ function openSession(input: SendingInput, cwd: string, print: Print): Session {
   // Mock mode changes only where the answers come from. Everything after the transport is the same code.
   const transport = source.kind === 'mock' ? mockTransport(source.fixtures) : liveTransport(source.apiToken);
   const client = new ModashClient(transport, { spacingMs: source.kind === 'mock' ? 0 : undefined, budget, onCall, stop: stop.signal });
-  return { input, client, reads: modashReads(client), stop, balance: { before: undefined }, cwd, print };
+  return { input, retry: rerunCommand(input, args), client, reads: modashReads(client), stop, balance: { before: undefined }, cwd, print };
 }
 
 /** Throws the problems found so far, before anything is paid for. */
@@ -290,7 +293,7 @@ const throwProblems = (problems: string[]): void => {
   }
 };
 
-async function runCommand(input: Input, problems: string[], cwd: string, print: Print): Promise<number> {
+async function runCommand(input: Input, args: Args, problems: string[], cwd: string, print: Print): Promise<number> {
   if (input.command !== 'reports') {
     throwProblems(problems);
   }
@@ -305,7 +308,7 @@ async function runCommand(input: Input, problems: string[], cwd: string, print: 
   if (input.command === 'find' || input.command === 'coverage') {
     checkDestination(input, cwd);
   }
-  const session = openSession(input, cwd, print);
+  const session = openSession(input, args, cwd, print);
   const suggestions: string[] = [];
   const lookedUp = input.command === 'find' ? input.brief.locations.length > 0 : input.command === 'coverage' && input.market.location !== undefined;
   try {
@@ -381,11 +384,25 @@ function checkDestination(input: FindInput | CoverageInput, cwd: string): void {
 /** What the run spent with a token, or in mock mode what the same run costs with one. */
 const spentLine = ({ input, client }: Session): string => (input.source.kind === 'mock' ? `Mock mode: ${MOCK_END} ${liveCostLine(client)}` : creditsLine(client));
 
+function printRetry({ input, print, retry }: Session): void {
+  if (input.example) {
+    return;
+  }
+  if (input.command !== 'locations') {
+    const limit = Math.min(input.budget, Number.MAX_SAFE_INTEGER);
+    print(`A new run with a token can spend at most ${limit} ${limit === 1 ? 'credit' : 'credits'}. Check any unconfirmed charge before continuing.`);
+  }
+  print(retry);
+}
+
 /** Prints why a run stopped on an error, what it spent and what to do next, and gives its exit code. */
 async function stopped(session: Session, error: KnownError, rerun: string | undefined): Promise<number> {
   const { print, stop } = session;
   print(`Stopped: ${error.message}`);
   const { code, next } = exitOf({ stoppedBy: error, interrupted: stop.signal.aborted }, rerun);
+  if (next !== undefined || error instanceof CreditBudgetExceededError) {
+    printRetry(session);
+  }
   print(compact([code === 130 ? 'Stopped by Ctrl-C.' : undefined, spentLine(session), next]).join(' '));
   return finishBalance(session, code);
 }
@@ -463,10 +480,14 @@ async function runCoverage(session: Session, { platform, budget }: CoverageInput
   const inconsistent = coverage !== undefined && coverage.withAudienceData > coverage.all;
   const { code } = exitOf({ interrupted: pressed, itemsLeft: inconsistent }, undefined);
   if (coverage === undefined) {
+    printRetry(session);
     print(`Stopped by Ctrl-C. ${spentLine(session)} ${rerun()}`);
   } else {
     forgetCount(countFile, shown, print);
     print(coverageLines(coverage, platform));
+    if (inconsistent) {
+      printRetry(session);
+    }
     // When Ctrl-C came during the last call, the count is whole. The exit code still says the run was interrupted.
     print(code === 130 ? `Stopped by Ctrl-C. ${spentLine(session)}` : doneLine(session, undefined));
   }
@@ -1028,6 +1049,9 @@ async function endRun(session: Session, resultsFile: string, end: RunEnd, rerun:
   const { code, next } = exitOf(end, rerun);
   if (end.stoppedBy !== undefined) {
     print(stopReason(end));
+  }
+  if (next !== undefined || end.stoppedBy instanceof CreditBudgetExceededError || end.itemsLeft) {
+    printRetry(session);
   }
   if (code === 130 || end.stoppedBy !== undefined) {
     print(`${code === 130 ? 'Stopped by Ctrl-C. ' : ''}${ending(session, resultsFile, end.stoppedBy, next)}`);

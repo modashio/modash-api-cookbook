@@ -903,6 +903,35 @@ describe('command line', () => {
     assert.match(out(), /Run the same command again with the same budget/);
   });
 
+  it('keeps the original filters, pages and implicit mock mode in an interrupted find command', async () => {
+    const argv = ['find', 'instagram', '--gender', 'female=50', '--location', 'United States=25', '--age', '18-34=20', '--sort', 'gender', '--pages', '2'];
+    const env = { MODASH_CREDIT_BUDGET: '0.15' };
+    const stopAfterPage = (line: string) => {
+      print(line);
+      if (line.startsWith('The API counts')) {
+        process.emit('SIGINT');
+      }
+    };
+    assert.equal(await run({ argv, env, cwd: dir, print: stopAfterPage }), 130);
+    assert.ok(lines.includes("npm run find -- 'instagram' --gender 'female=50' --location 'United States=25' --age '18-34=20' --sort 'gender' --pages '2' --mock --max-credits 0.15"));
+    const sent = await withApi(exampleApi, async () => {
+      assert.equal(await run({ argv: [...argv, '--mock', '--max-credits', '0.15'], env: { MODASH_API_TOKEN: 'offline-stub' }, cwd: dir, print }), 0);
+    });
+    assert.deepEqual(sent, []);
+    assert.equal(accountReads, 0);
+  });
+
+  it('quotes an apostrophe in a reports path and keeps the count and implicit mock budget', async () => {
+    await go('find', 'instagram', '--gender', 'female=60');
+    const original = join(dir, resultsPath());
+    const file = "output/mock/creator's file.jsonl";
+    const path = join(dir, file);
+    renameSync(original, path);
+    renameSync(original.replace('.jsonl', '.search.json'), path.replace('.jsonl', '.search.json'));
+    assert.equal(await go('reports', file, '2', '--max-credits', '1'), 1);
+    assert.ok(lines.includes("npm run reports -- 'output/mock/creator'\\''s file.jsonl' '2' --mock --max-credits 1"));
+  });
+
   it('a mock run the budget stops says nothing was spent, and carries on from its results file as a run with a token does', async () => {
     const withBudget = (...argv: string[]) => go(...argv, '--max-credits', '1.5');
     assert.equal(await findThenReports(withBudget, 2, 'instagram', '--gender', 'female=60'), 1);
@@ -968,6 +997,7 @@ describe('command line', () => {
         assert.equal(await findThenReports(live, 1, 'instagram', '--gender', 'female=60'), 1);
       },
     );
+    assert.ok(lines.includes(`npm run reports -- '${resultsPath()}' '1' --max-credits 5`));
     assert.match(out(), /1 report got no answer, a server error or "retry later"\. Run the same command again to ask for it\.\n {2}error: @example_1: instagram\/profile\/1\/report: HTTP 503 retry_later/);
     assert.equal(lines.at(-1), `Results in ${resultsPath()}. Credits this run: 0.`);
   });
@@ -1341,6 +1371,7 @@ describe('command line', () => {
       },
     );
     assert.equal(requests.length, 1);
+    assert.ok(lines.includes("npm run coverage -- 'tiktok' --followers '10000+' --max-credits 5"));
     assert.equal(lines.at(-1), 'Stopped by Ctrl-C. Credits this run: 0.01. Run the same command again to carry on: it keeps the first total and makes only the second search.');
     assert.equal(process.listenerCount('SIGINT'), 0);
   });
