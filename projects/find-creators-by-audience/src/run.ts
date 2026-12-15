@@ -614,7 +614,7 @@ async function runFind(session: Session, { source, pages, budget }: FindInput, r
   if (nothingLeft !== undefined) {
     print(nothingLeft);
     if (existsSync(resultsFile)) {
-      reportsNext(session, resultsFile, readRows(resultsFile, CREATOR_ROWS), budget).forEach(print);
+      reportsNext(session, resultsFile, readRows(resultsFile, CREATOR_ROWS), budget).forEach((line) => print(line));
     } else {
       print('No creators were saved for this search.');
     }

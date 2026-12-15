@@ -115,10 +115,17 @@ async function justBeforeLock(lock: string, other: () => void, work: () => Promi
   assert.ok(ran, 'the run never took the lock');
 }
 
+/** The line a run printed. A second argument fails the test, because console.log would write it to the terminal too. */
+function onlyLine([line, ...rest]: string[]): string {
+  assert.ok(line !== undefined);
+  assert.deepEqual(rest, [], 'print takes one line');
+  return line;
+}
+
 describe('command line', () => {
   let dir: string;
   let lines: string[];
-  const print = (line: string) => lines.push(line);
+  const print = (...args: string[]) => lines.push(onlyLine(args));
   const go = (...argv: string[]) => run({ argv, env: {}, cwd: dir, print });
   const live = (...argv: string[]) => run({ argv: [...argv, '--max-credits', '5'], env: { MODASH_API_TOKEN: 'test-token' }, cwd: dir, print });
   const out = () => lines.join('\n');
@@ -1757,7 +1764,7 @@ describe('command line', () => {
 describe('one find at a time', () => {
   let dir: string;
   let lines: string[];
-  const print = (line: string) => lines.push(line);
+  const print = (...args: string[]) => lines.push(onlyLine(args));
   const go = (...argv: string[]) => run({ argv, env: {}, cwd: dir, print });
   const live = (...argv: string[]) => run({ argv: [...argv, '--max-credits', '5'], env: { MODASH_API_TOKEN: 'test-token' }, cwd: dir, print });
   const lockIn = (name: string) => join(dir, 'output', name);
@@ -1864,7 +1871,7 @@ describe('one find at a time', () => {
 describe('find-example and other runs in its folder', () => {
   let dir: string;
   let lines: string[];
-  const print = (line: string) => lines.push(line);
+  const print = (...args: string[]) => lines.push(onlyLine(args));
   const go = (...argv: string[]) => run({ argv, env: {}, cwd: dir, print });
   const example = (...name: string[]) => join(dir, 'output', 'example', ...name);
   const sample = () => readFileSync(new URL('../sample-output/find-example.txt', import.meta.url), 'utf8');
@@ -2059,7 +2066,7 @@ describe('find-example and other runs in its folder', () => {
 describe('what a run says after it stops', () => {
   let dir: string;
   let lines: string[];
-  const print = (line: string) => lines.push(line);
+  const print = (...args: string[]) => lines.push(onlyLine(args));
   const live = (...argv: string[]) => run({ argv: [...argv, '--max-credits', '5'], env: { MODASH_API_TOKEN: 'test-token' }, cwd: dir, print });
   const out = () => lines.join('\n');
   const resultsFile = () => join('output', readdirSync(join(dir, 'output')).find((name) => name.endsWith('.jsonl')) ?? '');
@@ -2146,7 +2153,7 @@ describe('what a run says after it stops', () => {
 describe('a count that stops halfway', () => {
   let dir: string;
   let lines: string[];
-  const print = (line: string) => lines.push(line);
+  const print = (...args: string[]) => lines.push(onlyLine(args));
   const go = (...argv: string[]) => run({ argv, env: {}, cwd: dir, print });
   const live = (...argv: string[]) => run({ argv: [...argv, '--max-credits', '5'], env: { MODASH_API_TOKEN: 'test-token' }, cwd: dir, print });
   const out = () => lines.join('\n');
