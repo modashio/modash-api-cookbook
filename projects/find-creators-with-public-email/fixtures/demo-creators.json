@@ -1,0 +1,29 @@
+{
+  "locations": [
+    { "id": 1001, "name": "United States", "title": "United States" },
+    { "id": 1002, "name": "United Kingdom", "title": "United Kingdom" },
+    { "id": 2001, "name": "Example City", "title": "Example City, United States" }
+  ],
+  "creators": [
+    { "platform": "instagram", "userId": "1000000001", "username": "example_baker", "followers": 300000, "location": 1001, "lastPostedDays": 5, "listsEmail": true,
+      "contacts": [{ "type": "email", "value": "baker@example.com" }, { "type": "tiktok", "value": "https://www.tiktok.com/@example_baker" }] },
+    { "platform": "instagram", "userId": "1000000002", "username": "example_runner", "followers": 200000, "location": 1001, "lastPostedDays": 10, "listsEmail": true,
+      "contacts": [{ "type": "email", "value": "talent@example.com" }] },
+    { "platform": "instagram", "userId": "1000000003", "username": "example_chef", "followers": 100000, "location": 1001, "lastPostedDays": 12, "listsEmail": true,
+      "contacts": [{ "type": "email", "value": "chef@example.com" }, { "type": "email", "value": "talent@example.com" }] },
+    { "platform": "instagram", "userId": "1000000004", "username": "example_painter", "followers": 80000, "location": 1001, "lastPostedDays": 20, "listsEmail": true,
+      "contacts": [] },
+    { "platform": "instagram", "userId": "1000000005", "username": "example_traveler", "followers": 60000, "location": 1002, "lastPostedDays": 3, "listsEmail": true,
+      "contacts": [{ "type": "email", "value": "traveler@example.com" }] },
+    { "platform": "instagram", "userId": "1000000006", "username": "example_gamer", "followers": 50000, "location": 1001, "lastPostedDays": 90, "listsEmail": true,
+      "contacts": [{ "type": "email", "value": "gamer@example.com" }] },
+    { "platform": "instagram", "userId": "1000000007", "username": "example_knitter", "followers": 40000, "location": 1001, "lastPostedDays": 2, "listsEmail": false,
+      "contacts": [] },
+    { "platform": "tiktok", "userId": "2000000001", "username": "example_baker", "followers": 250000, "location": 1001, "lastPostedDays": 4, "listsEmail": true,
+      "contacts": [{ "type": "email", "value": " Baker@Example.com " }] },
+    { "platform": "tiktok", "userId": "2000000002", "username": "example_dancer", "followers": 90000, "location": 1001, "lastPostedDays": 6, "listsEmail": true,
+      "contacts": [{ "type": "email", "value": "dancer@example.com" }] },
+    { "platform": "youtube", "userId": "UCexample0000000000000001", "username": "example_techreviews", "followers": 150000, "location": 1001, "lastPostedDays": 7, "listsEmail": true,
+      "contacts": [{ "type": "email", "value": "reviews@example.com" }, { "type": "email", "value": "see my website" }] }
+  ]
+}
