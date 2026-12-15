@@ -290,7 +290,7 @@ export async function buyReports({ brief, creators, reads, store, cache, shouldS
         outcome.reportErrors.push({ message: `@${creator.username ?? creator.userId}: ${creator.reportError}`, askAgain: false });
         continue;
       }
-      const kept = cache.get(brief.platform, creator.userId);
+      const kept = hasReport(creator) ? undefined : cache.get(brief.platform, creator.userId);
       if (hasReport(creator) || kept !== undefined) {
         const reported = creator.report === null && kept !== undefined ? withReport(creator, brief, kept) : creator;
         if (!isEqual(reported, creator)) {

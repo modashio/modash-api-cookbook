@@ -243,6 +243,23 @@ describe('command line', () => {
     });
   }
 
+  it('uses the inline report when its raw cache is partial and buys only the remaining report', async () => {
+    await findThenReports(go, 1, 'instagram', '--gender', 'female=60');
+    const file = resultsPath();
+    const [first] = resultLines();
+    const folder = join(dir, dirname(file), 'reports');
+    const report = join(folder, readdirSync(folder)[0] ?? '');
+    const partial = readFileSync(report, 'utf8').slice(0, 30);
+    rmSync(report);
+    writeFileSync(`${report}.tmp`, partial);
+    lines = [];
+    assert.equal(await go('reports', file, '2', '--max-credits', '1'), 0);
+    assert.match(out(), /Reports: 1 bought, 1 kept from an earlier run/);
+    assert.equal(resultLines()[0], first);
+    assert.equal(readFileSync(`${report}.tmp`, 'utf8'), partial);
+    assert.ok(!existsSync(report));
+  });
+
   it('blocks another purchase across searches when a report save is incomplete or foreign', async () => {
     await go('find', 'instagram', '--gender', 'female=60');
     const first = join(dir, resultsPath());
