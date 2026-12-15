@@ -1,12 +1,13 @@
 find-example: mock mode. The creators are invented, no token is read and nothing is sent.
-$ npm run estimate -- --pages 1 --reports 2
+The example saves its files in output/example/. Paste the commands below to repeat it in output/mock/ with a sample budget of 10 credits per step.
+$ npm run estimate -- --pages 1 --reports 2 --max-credits 10
 Nothing is sent: these are the most each command can cost. The budget is 10 credits.
   coverage                 2 searches                  at most 0.3 credits, fits the budget
   find --pages 1           1 page of 15 results        at most 0.15 credits, fits the budget
   reports <file> 2         2 reports                   at most 2 credits, fits the budget
 A search page costs 0.01 credits a result, so a short last page costs less. A report bought by an earlier run is free.
 With a budget of 10 credits, find can read up to 66 pages and reports can buy up to 10 reports.
-$ npm run coverage -- instagram --creator-location "United States" --followers 10000-500000
+$ npm run coverage -- instagram --creator-location "United States" --followers 10000-500000 --mock --max-credits 10
 call  GET /v1/instagram/locations?query=United+States&limit=1000  (free)
 Market: instagram, creators in United States, 10,000 to 500,000 followers.
 This run makes 2 searches and reads their totals (up to 0.15 credits each): at most 0.3 credits. Its budget is 10 credits.
@@ -18,7 +19,7 @@ All creators:                            7
 Without audience data:                   2   (28.57% of all creators)
 A search on instagram that leaves hasAudienceData out, as find does, returns only the 5 with audience data.
 This was mock mode: the answers came from the invented creators, and nothing was spent. A run with a token costs 0.12 credits for this.
-$ npm run find -- instagram --location "United States=25" --gender female=60 --age 18-34=30 --credibility 75
+$ npm run find -- instagram --location "United States=25" --gender female=60 --age 18-34=30 --credibility 75 --mock --max-credits 10
 call  GET /v1/instagram/locations?query=United+States&limit=1000  (free)
 Search: instagram, audience at least 25% in United States, 60% female, 30% aged 18-34, 75% credibility; sorted by the share in United States.
 This run reads up to 1 page of 15 results (0.15 credits a full page): at most 0.15 credits. Its budget is 10 credits.
@@ -30,9 +31,8 @@ The API counts 3 results for this search.
    2  @example_baker                 100,000   United States 45%, female 60%, aged 18-34 50%, credibility 85%
    3  @example_chef                   40,000   United States 30%, female 65%, aged 18-34 40%, credibility 80%
 Read 1 page: 3 creators.
-Next: npm run reports -- output/example/results-instagram-d880abea.jsonl <n> buys a full report for each of the top n, 1 credit each.
 Results in output/example/results-instagram-d880abea.jsonl. This was mock mode: the answers came from the invented creators, and nothing was spent. A run with a token costs 0.03 credits for this.
-$ npm run reports -- output/example/results-instagram-d880abea.jsonl 2
+$ npm run reports -- "output/mock/results-instagram-d880abea.jsonl" 2 --mock --max-credits 10
 Search: instagram, audience at least 25% in United States, 60% female, 30% aged 18-34, 75% credibility; sorted by the share in United States.
 Reports for the top 2 creators in output/example/results-instagram-d880abea.jsonl.
 This run buys up to 2 reports (1 credit each): at most 2 credits. Its budget is 10 credits.

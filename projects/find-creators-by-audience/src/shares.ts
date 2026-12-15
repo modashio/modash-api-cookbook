@@ -41,13 +41,15 @@ export function matchedShares(brief: ResolvedBrief, matched: MatchedAudience | n
   }
   const { geo, ages, ageRange } = matched;
   const [group, ...moreGroups] = brief.age?.groups ?? [];
+  const { gender, credibility } = sharedShares(brief, matched);
   return {
-    ...sharedShares(brief, matched),
     locations: brief.locations.map(({ title, id }) => {
       const found = placeById(geo, id);
       return { title, share: found?.place.weight ?? null, code: found?.place.code ?? null, kind: found?.kind ?? null };
     }),
+    gender,
     age: moreGroups.length > 0 ? (ageRange?.weight ?? null) : weightOf(ages, (age) => age.code === group),
+    credibility,
   };
 }
 
@@ -73,10 +75,12 @@ export function reportShares(brief: ResolvedBrief, audience: ReportAudience | nu
   const { ages } = audience;
   // A range is the sum of its groups. With one of them missing from the report, the sum is not the range's share.
   const groups = (brief.age?.groups ?? []).map((group) => weightOf(ages, (age) => age.code === group));
+  const { gender, credibility } = sharedShares(brief, audience);
   return {
-    ...sharedShares(brief, audience),
     locations: brief.locations.map((location, i) => ({ title: location.title, share: placeShare(audience, location, matched?.locations[i]) })),
+    gender,
     age: groups.length > 0 && groups.every((weight) => weight !== null) ? round4(sumBy(groups, (weight) => weight ?? 0)) : null,
+    credibility,
   };
 }
 

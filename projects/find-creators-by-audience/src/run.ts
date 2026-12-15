@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 
 import { compact, isEqual, sortBy, uniqBy } from 'lodash-es';
 
@@ -147,10 +147,18 @@ export async function run({ argv, env = process.env, cwd = process.cwd(), print 
     // The transcript names the published results. Show it only once those files are in place.
     const transcript = ['find-example: mock mode. The creators are invented, no token is read and nothing is sent.'];
     const record: Print = (line) => transcript.push(line);
+    record('The example saves its files in output/example/. Paste the commands below to repeat it in output/mock/ with a sample budget of 10 credits per step.');
     for (const typedFor of EXAMPLE_RUNS) {
       const [command = '', ...typed] = typedFor(scratch);
-      record(`$ npm run ${command} -- ${typed.map((arg) => (arg.includes(' ') ? `"${arg}"` : arg)).join(' ')}`);
-      const exampleArgs = readArgs([command, ...typed]);
+      const options = [...(command === 'estimate' ? [] : ['--mock']), '--max-credits', '10'];
+      const replay = typed.map((arg) => {
+        if (arg.endsWith('.jsonl')) {
+          return `"${join(OUTPUT, 'mock', basename(arg))}"`;
+        }
+        return arg.includes(' ') ? `"${arg}"` : arg;
+      });
+      record(`$ npm run ${command} -- ${[...replay, ...options].join(' ')}`);
+      const exampleArgs = readArgs([command, ...typed, ...options]);
       // The example runs on fixed settings: nothing in the environment or in .env changes what it prints.
       const exitCode = exampleArgs === 'help' ? 0 : await startCommand(exampleArgs, {}, true, scratch, record);
       if (exitCode !== 0) {
@@ -544,8 +552,10 @@ async function runFind(session: Session, { source, pages, budget }: FindInput, r
   const nothingLeft = nothingLeftLine(progress, pages, shown, relative(cwd, searchFileOf(resultsFile)));
   if (nothingLeft !== undefined) {
     print(nothingLeft);
-    if (existsSync(resultsFile) && readRows(resultsFile, CREATOR_ROWS).length > 0) {
-      print(reportsNextLine(shown));
+    if (existsSync(resultsFile)) {
+      reportsNext(session, resultsFile, readRows(resultsFile, CREATOR_ROWS), budget).forEach(print);
+    } else {
+      print('No creators were saved for this search.');
     }
     print(doneLine(session, existsSync(resultsFile) ? shown : undefined));
     return 0;
@@ -593,7 +603,7 @@ async function runFind(session: Session, { source, pages, budget }: FindInput, r
       : savedTo === undefined
         ? RERUN_FIND
         : rerunAfter(`How far the run got is saved in ${relative(cwd, savedTo)}, so a rerun pays for no page twice.`, shown);
-  return endRun(session, resultsFile, end, rerun, store.all().length > 0 ? [reportsNextLine(shown)] : []);
+  return endRun(session, resultsFile, end, rerun, reportsNext(session, resultsFile, store.all(), budget));
 }
 
 /** Saves to the recovery file what the search file did not take. Gives that file, or undefined when it failed too. */
@@ -606,8 +616,27 @@ function recovered(resultsFile: string, search: StoredSearch): string | undefine
   }
 }
 
-const reportsNextLine = (shown: string): string =>
-  `Next: npm run reports -- ${shown.includes(' ') ? `"${shown}"` : shown} <n> buys a full report for each of the top n, ${credits(REPORT_COST)} each.`;
+function reportsNext({ input, cwd, print }: Session, path: string, rows: Creator[], budget: number): string[] {
+  const [first] = sortBy(rows, 'rank');
+  if (input.example || !first || first.reportRefused) {
+    return [];
+  }
+  const cache = reportCache(join(dirname(path), 'reports'), print, true);
+  const kept = hasReport(first) ? undefined : cache.get(first.platform, first.userId);
+  if ((hasReport(first) && !first.report) || (kept && !kept.audience)) {
+    return [];
+  }
+  const cost = first.report || kept ? 0 : REPORT_COST;
+  if (cost > budget) {
+    return [
+      `One report costs ${credits(cost)}, above this run's budget. Check the estimate for free.`,
+      `npm run estimate -- --reports 1 --max-credits ${budget}`,
+    ];
+  }
+  const mock = input.source.kind === 'mock' ? ' --mock' : '';
+  const label = cost === 0 ? 'Show the saved report for free.' : `Get the top creator's report for at most ${credits(cost)}.`;
+  return [label, `npm run reports -- "${relative(cwd, path)}" 1${mock} --max-credits ${cost === 0 ? 0 : budget}`];
+}
 
 /**
  * Finishes what an earlier run could not save, before this run sends anything. The creators it paid for and saved only

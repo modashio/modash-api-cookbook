@@ -8,7 +8,8 @@
     "node": ">=22"
   },
   "scripts": {
-    "dev": "npm run find-example",
+    "dev": "tsx src/cli.ts find-example",
+    "help": "tsx src/cli.ts --help",
     "find-example": "tsx src/cli.ts find-example",
     "estimate": "tsx src/cli.ts estimate",
     "locations": "tsx src/cli.ts locations",

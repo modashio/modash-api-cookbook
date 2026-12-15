@@ -33,15 +33,16 @@ npm run estimate -- --pages 2 --reports 5              # sends nothing: what eac
 npm run locations -- instagram "united"                # free: the titles --location takes
 npm run coverage -- instagram --creator-location "United States" --followers 10000-100000
 npm run find -- instagram --location "United States=25" --gender female=60 --age 18-34=30 --pages 2
-npm run reports -- output/results-instagram-<hash>.jsonl 5 --max-credits 6
+# Use the reports command printed by find. It quotes the saved path and keeps your budget.
 ```
 
 Setting `MODASH_API_TOKEN` in your shell works too. With no token set, `locations`, `coverage`,
 `find` and `reports` run in mock mode and say so on their first line: nothing is sent, and the answers
 come from the invented creators. Their last line says so again. Mock mode changes only where the
 answers come from: the results file, the kept reports, the lock and the rerun work as in a live run,
-in `output/mock/`. `npm run find -- -h` (or `estimate`, `coverage`, `reports`, `locations`) prints
-every option. Every mock run ends by saying that nothing was spent and what the same run costs with a
+in `output/mock/`. Run `npm run help` or add `-- -h` or `-- --help` to any script for the same help.
+For a mock search with a sample budget, even with a token set, run
+`npm run find -- instagram --gender female=60 --mock --max-credits 2`. Every mock run ends by saying that nothing was spent and what the same run costs with a
 token: also a run that stops early, on an error or on Ctrl-C, and a run whose answers an earlier run
 already paid for. A call that got no clear answer is shown apart from the cost that is certain. A
 mock run that cannot start or an example that cannot save its files ends with one line that says
@@ -80,38 +81,41 @@ below.
 | `--max-credits <n>` | Most credits this run may spend. Must be 0.3 or more. |
 | `--mock` | As for `find`. |
 
-`reports` takes the results file that `find` wrote and a number n, such as
-`npm run reports -- output/results-instagram-1a2b3c4d.jsonl 5`. It buys a full report for each of the
-top n creators in the file, in rank order, 1 credit each, and compares each report with the search
-that `find` ran. n must not be more than the creators in the file.
+`reports` takes the results file that `find` wrote and a count. It compares reports for that many
+creators, starting at rank 1, with the original search. Each new report costs 1 credit.
+The count cannot exceed the number of creators in the file. The next step that `find` prints
+uses one creator. If a purchase would exceed your budget, it offers a free estimate instead.
+If every requested report or permanent refusal is saved, `reports` reads the saved results
+without checking your token, budget or account balance. The free command uses `--max-credits 0`
+so it cannot buy anything if the saved report disappears.
 
 | Option | What it does |
 | --- | --- |
-| `--max-credits <n>` | Most credits this run may spend. Must be 1 or more, the cost of one report. |
-| `--mock` | As for `find`. A results file from a mock run takes a mock `reports`, and a file from a live run takes a live one. |
+| `--max-credits <n>` | Most credits this run may spend. Must be 1 or more to buy a new report. |
+| `--mock` | As for `find`. Use `--mock` for invented creators. A new report for a real creator needs a token. |
 
-- **Checks first.** Before anything is bought or written, the tool reads every option and looks up every location, which is free. If an option, a share or a location is wrong, the run does not start, and it lists the problems it found together.
+- **Checks first.** The tool checks local input before looking up locations or writing files. It lists up to 20 problems at a time. A bad results row stops the whole report run. Mock reports accept only creator IDs for that platform in the fixtures.
 - **Budget.** Before each page, the tool sets aside 0.15 credits of your budget, the most a page can cost, and frees what the page did not cost when its answer comes back. Before each report it sets aside 1 credit. The run stops before any call that could take it over the budget, and says before the first paid call what it can cost at most.
 - **Output folder.** The tool checks that it can write to its output folder before it pays for anything. If it cannot, the run does not start. A live run writes to `output/`, a mock run to `output/mock/`, and `find-example` to `output/example/`.
 - **Example files.** `find-example` runs in a new temporary folder. It copies only the files it generated to `output/example/`, replacing files with those exact names. It leaves all other files and folders alone. It holds `output/example/run.lock` for the whole run. A second example or a `reports` run on its results exits with code 2 while the lock is held.
   The example refuses a link at `output/`, `output/example/` or `output/example/reports/`, and a folder where it needs to write a file. It replaces a link at an exact file name without writing through it. It prints the example only after it saves the files. If it cannot save them, it exits with code 2 and says what to fix.
-- **Results** go to one file per search, such as `output/results-instagram-1a2b3c4d.jsonl`: JSONL, one JSON record per line, one line per creator, written as each page and each report is answered. The run prints the file's name before the first paid call and again at the end. The name ends in a short hash of the search, so the same search finds its file again and two searches never mix. Beside it, `find` writes the search itself, such as `output/results-instagram-1a2b3c4d.search.json`, which `reports` reads to compare each report with what you asked for. It also holds how far the search was read, so a rerun of `find` reads on from there. Each page is saved there with that progress, in one step, until its creators are in the results file. If that file cannot be written after a paid call, the same record goes to a recovery file, such as `output/results-instagram-1a2b3c4d.recovery.json`. The next `find` or `reports` on that search carries on from it, writes it back to the `.search.json` file and deletes it before it sends anything.
+- **Results** go to one file per search, such as `output/results-instagram-1a2b3c4d.jsonl`: JSONL, one JSON record per line, one line per creator, written as each page and each report is answered. The run prints the planned file name before the first paid call and the saved file name at the end. An empty search saves its progress without creating a results file. The name ends in a short hash of the search, so the same search finds its file again and two searches never mix. Beside it, `find` writes the search itself, such as `output/results-instagram-1a2b3c4d.search.json`, which `reports` reads to compare each report with what you asked for. It also holds how far the search was read, so a rerun of `find` reads on from there. Each page is saved there with that progress, in one step, until its creators are in the results file. If that file cannot be written after a paid call, the same record goes to a recovery file, such as `output/results-instagram-1a2b3c4d.recovery.json`. The next `find` or `reports` on that search carries on from it, writes it back to the `.search.json` file and deletes it before it sends anything.
 - **Reports** are kept in a `reports/` folder beside the results file, one file per creator, with only the fields the tool reads. A creator whose report is there, or on its line in the results file, is not bought again, by this search or another. Delete the file to buy a fresh one.
-- **Resume.** Run the same command again. A rerun of `find` reads on from the page after the last one it stored, and pays for no page twice. When the search was read to the end of its results, or as far as `--pages` asks, the rerun sends nothing and says so: raise `--pages` to read on. A rerun of `reports` does not buy again the reports already bought. When a page was paid for but could not be written to the results file, the next `find` or `reports` on that search writes its creators there from the saved page, at no cost. A creator already in the file gets the newer search values and keeps its rank and its report. Ctrl-C lets the call in progress finish and records it, then stops and prints what the run spent. A call waiting to be sent again after a 429 (rate limit) or a server error is not sent again. Press Ctrl-C again, more than a second later, to stop at once: a second signal within one second counts as the same press, because `npm run` passes one Ctrl-C on twice.
+- **Resume.** Run the same command again. A rerun of `find` reads on from the page after the last one it stored, and pays for no page twice. When the search was read to the end of its results, or as far as `--pages` asks, the rerun sends no new search. It still checks location titles for free and stops if their IDs have changed. Increase `--pages` to read on when there are more pages. A rerun of `reports` does not buy again the reports already bought. When a page was paid for but could not be written to the results file, the next `find` or `reports` on that search writes its creators there from the saved page, at no cost. A creator already in the file gets the newer search values and keeps its rank and its report. Ctrl-C lets the call in progress finish and records it, then stops and prints what the run spent. A call waiting to be sent again after a 429 (rate limit) or a server error is not sent again. Press Ctrl-C again, more than a second later, to stop at once: a second signal within one second counts as the same press, because `npm run` passes one Ctrl-C on twice.
 
   `coverage` writes the first total to a count file, such as `output/count-instagram-1a2b3c4d.json`, in one step as soon as its search is answered. When the count stops before the second search, on Ctrl-C or on a failed call, a rerun of the same command uses that total, makes only the second search and says when the first one was counted. The file is deleted when the count is done, so the next count of the market makes both searches again. The two totals then come from two moments: to count both afresh, delete the file before the rerun. A count file the tool cannot read stops the run before anything is sent, and names the file to delete. Before the first search, the tool also checks that it can write the count file, through a file beside it such as `output/count-instagram-1a2b3c4d.json.tmp`. If it cannot, for example because a file, folder or link of that name is in the way, the run does not start and names what to fix, so a rerun never pays for the first search again and again. If the total still cannot be saved after the first search, the run stops with exit 1, prints the total, and says to fix the folder before a rerun, because a rerun pays for that search again.
-- **One run at a time.** `find` and `reports` hold `run.lock` in their output folder for the whole run, such as `output/run.lock`, so two runs never write the same results file or buy the same report. `coverage` holds a lock for its market beside the count file, such as `output/count-instagram-1a2b3c4d.lock`, so two counts of one market never pay for the same search, while a count of another market or a `find` can run beside it. Each lock file holds the run's process id and start time, and is removed when the run ends, also after an error or Ctrl-C. A second run while the first is going stops with exit 2 and names the file. If the run named in the file is no longer alive, the next run takes the lock over and says so. Only one run can take a lock over: it first creates a takeover file beside the lock, such as `output/run.lock.takeover`, and removes it straight after. While it holds that file, it reads the lock again and removes it only when it still names a run that is no longer alive. A lock that is empty or that the tool cannot read is never removed: the run stops with exit 2 and names it. A run that finds a takeover file stops with exit 2 and names it, also when there is no lock beside it. When the run that created the takeover file is no longer alive, the message says so: delete that file, then run the same command again. `estimate` and `locations` write nothing and take no lock.
+- **One run at a time.** `find` and `reports` hold `run.lock` in their output folder for the whole run, such as `output/run.lock`, so two runs never write the same results file or buy the same report. `coverage` holds a lock for its market beside the count file, such as `output/count-instagram-1a2b3c4d.lock`, so two counts of one market never pay for the same search, while a count of another market or a `find` can run beside it. Each lock file holds the run's process id and start time, and is removed when the run ends, also after an error or Ctrl-C. A competing writer stops and names the lock file. Reading reports already in the results file needs no lock outside the example folder. If the run named in the file is no longer alive, the next run takes the lock over and says so. Only one run can take a lock over: it first creates a takeover file beside the lock, such as `output/run.lock.takeover`, and removes it straight after. While it holds that file, it reads the lock again and removes it only when it still names a run that is no longer alive. A lock that is empty or that the tool cannot read is never removed: the run stops with exit 2 and names it. A run that finds a takeover file stops with exit 2 and names it, also when there is no lock beside it. When the run that created the takeover file is no longer alive, the message says so: delete that file, then run the same command again. `estimate` and `locations` write nothing and take no lock.
 - **Exit code.**
 
   | Code | Meaning |
   | --- | --- |
   | 0 | The run finished, and a rerun has nothing more to do. Also when the API refused a report or a report had no audience: a rerun gets the same answer. |
-  | 1 | The run stopped early, or a report got no answer that a rerun can get. |
-  | 2 | The run could not start or the example could not save its files. Nothing was bought. Fix what the message names. A free location lookup that failed is listed here too, with what to do. |
+  | 1 | A live location lookup failed or could not resolve a filter, the run stopped early, or a report can be retried. |
+  | 2 | The tool rejected local input before sending a request or the mock example could not save its files. Fix the problem shown. |
   | 70 | A bug in the tool, not in your input or the API. The message gives the stack and where to report it. |
   | 130 | Stopped by Ctrl-C. |
 
-  After an outage, Ctrl-C or a results file that could not be written, the last line says to run the same command again. When the progress went to the recovery file, it says so, and to fix the folder first. When the tool could not save that a page was read in either file, or could not save a report anywhere, it says that a rerun pays for it again and to fix the folder first. After a refused token, no credits or a plan without the endpoint, it says the same command carries on once that is fixed. After an answer the tool cannot read, the stop line gives the API's message. After the budget, it says to raise `--max-credits`. When reports fail, the summary says to run again for the ones a rerun can get, and to leave the others out of the shortlist or check them by hand.
+  After an outage, Ctrl-C or a results file that could not be written, the last line says to run the same command again. When the progress went to the recovery file, it says so, and to fix the folder first. When the tool could not save that a page was read in either file, or could not save a report anywhere, it says that a rerun pays for it again and to fix the folder first. After a refused token, no credits or a plan without the endpoint, it says the same command carries on once that is fixed. After an answer the tool cannot read, the stop line gives the API's message. When the run reaches the budget, rerun with the same limit to continue from saved progress. When reports fail, the summary says to run again for the ones a rerun can get, and to leave the others out of the shortlist or check them by hand.
 - **Errors.** Error responses carry a `code` field. The tool branches on it, as the [root README](../../README.md#branch-on-error-codes-not-messages) describes. `api_token_invalid`, `not_enough_credits`, `feature_not_available`, an HTTP 401 or 403, or an answer the tool cannot read stops the run with the API's message, because every later call would fail the same way. A search page that fails also stops the run, because the pages after it would be out of order. A report that fails is listed at the end, and the run goes on to the next creator. Three reports in a row with no answer, a 429 or a server error stop the run.
 
 `npm test` runs the tests offline, with no token and no network.
@@ -125,18 +129,20 @@ returns, and each `call` line shows an API call a live run makes and what it cos
 `find-example` prints these `call` lines; the other commands in mock mode print their results without
 them. This is mock mode: the answers come from the invented creators and nothing is sent. In the
 output, `hasAudienceData` is a search switch that step 2 explains, and credibility is an audience
-figure that step 6 explains. It prints:
+figure that step 6 explains. To repeat the steps separately, copy the commands after each `$`.
+They use `output/mock/`. The example keeps its own copy in `output/example/`. The transcript follows.
 
 ```
 find-example: mock mode. The creators are invented, no token is read and nothing is sent.
-$ npm run estimate -- --pages 1 --reports 2
+The example saves its files in output/example/. Paste the commands below to repeat it in output/mock/ with a sample budget of 10 credits per step.
+$ npm run estimate -- --pages 1 --reports 2 --max-credits 10
 Nothing is sent: these are the most each command can cost. The budget is 10 credits.
   coverage                 2 searches                  at most 0.3 credits, fits the budget
   find --pages 1           1 page of 15 results        at most 0.15 credits, fits the budget
   reports <file> 2         2 reports                   at most 2 credits, fits the budget
 A search page costs 0.01 credits a result, so a short last page costs less. A report bought by an earlier run is free.
 With a budget of 10 credits, find can read up to 66 pages and reports can buy up to 10 reports.
-$ npm run coverage -- instagram --creator-location "United States" --followers 10000-500000
+$ npm run coverage -- instagram --creator-location "United States" --followers 10000-500000 --mock --max-credits 10
 call  GET /v1/instagram/locations?query=United+States&limit=1000  (free)
 Market: instagram, creators in United States, 10,000 to 500,000 followers.
 This run makes 2 searches and reads their totals (up to 0.15 credits each): at most 0.3 credits. Its budget is 10 credits.
@@ -148,7 +154,7 @@ All creators:                            7
 Without audience data:                   2   (28.57% of all creators)
 A search on instagram that leaves hasAudienceData out, as find does, returns only the 5 with audience data.
 This was mock mode: the answers came from the invented creators, and nothing was spent. A run with a token costs 0.12 credits for this.
-$ npm run find -- instagram --location "United States=25" --gender female=60 --age 18-34=30 --credibility 75
+$ npm run find -- instagram --location "United States=25" --gender female=60 --age 18-34=30 --credibility 75 --mock --max-credits 10
 call  GET /v1/instagram/locations?query=United+States&limit=1000  (free)
 Search: instagram, audience at least 25% in United States, 60% female, 30% aged 18-34, 75% credibility; sorted by the share in United States.
 This run reads up to 1 page of 15 results (0.15 credits a full page): at most 0.15 credits. Its budget is 10 credits.
@@ -160,9 +166,8 @@ The API counts 3 results for this search.
    2  @example_baker                 100,000   United States 45%, female 60%, aged 18-34 50%, credibility 85%
    3  @example_chef                   40,000   United States 30%, female 65%, aged 18-34 40%, credibility 80%
 Read 1 page: 3 creators.
-Next: npm run reports -- output/example/results-instagram-d880abea.jsonl <n> buys a full report for each of the top n, 1 credit each.
 Results in output/example/results-instagram-d880abea.jsonl. This was mock mode: the answers came from the invented creators, and nothing was spent. A run with a token costs 0.03 credits for this.
-$ npm run reports -- output/example/results-instagram-d880abea.jsonl 2
+$ npm run reports -- "output/mock/results-instagram-d880abea.jsonl" 2 --mock --max-credits 10
 Search: instagram, audience at least 25% in United States, 60% female, 30% aged 18-34, 75% credibility; sorted by the share in United States.
 Reports for the top 2 creators in output/example/results-instagram-d880abea.jsonl.
 This run buys up to 2 reports (1 credit each): at most 2 credits. Its budget is 10 credits.
@@ -218,6 +223,7 @@ One record per creator. Shares are numbers from 0 to 1.
 | `review` has entries | The report puts a share under what you asked, or gives no figure for it | Show the creator to a person |
 | `matched` is `null` | The search result carried no shares. The API reference lists none on YouTube results | Rank by the report, not the search |
 | `reportError` is `the report has no audience data` | The report was bought and has no audience. A rerun does not buy it again | Leave the creator out, or check the audience by hand |
+| `reportRefused` is `true` | The tool saved a permanent refusal in this file and skips the creator on a rerun | Check the creator by hand |
 | `reportError` is set to anything else | The report could not be bought. Nothing in the record says the creator is a poor fit | Do what the end of the `reports` run says: run it again, or leave the creator out |
 
 `userId` is the account's id on its platform. Pass it to the other Discovery endpoints when you want
@@ -318,7 +324,7 @@ does not document one.
 ## Step 3: turn each country into a location id
 
 Search takes a location as a number, not a name. The locations dictionary is free. The call below
-needs a token; without one, `npm run locations -- instagram united` shows the same in mock mode:
+needs a token; without one, `npm run locations -- instagram united --mock` shows the same in mock mode:
 
 ```bash
 curl "https://api.modash.io/v1/instagram/locations?query=united&limit=1000" \
@@ -373,7 +379,7 @@ for it.
 
 ## Step 5: combine the filters in one search
 
-The call below needs a token. Without one, `npm run find -- instagram --location "United States=25" --gender female=60 --age 18-34=30`
+The call below needs a token. Without one, `npm run find -- instagram --location "United States=25" --gender female=60 --age 18-34=30 --mock --max-credits 2`
 shows the same in mock mode.
 
 ```bash
@@ -445,9 +451,9 @@ filter. The reference does not say whether a range counts as the corresponding f
 sort, so check the order of the age shares in your first results.
 
 A search result is the cheap answer, at 0.01 credits. A report is the full one, at 1 credit. `find`
-buys no reports. It ends with the `reports` command to run next on its results file. The call below
-needs a token; without one, run `npm run reports -- <results file> 1` on a mock results file to see it
-in mock mode:
+buys no reports. For a mock report, run `npm run find-example`, then
+`npm run reports -- "output/example/results-instagram-d880abea.jsonl" 1 --mock --max-credits 0`.
+The API call below needs a token.
 
 ```bash
 curl "https://api.modash.io/v1/instagram/profile/1000000002/report" \
@@ -469,7 +475,7 @@ curl "https://api.modash.io/v1/instagram/profile/1000000002/report" \
 ```
 
 The response above is invented and holds only the fields the tool reads.
-`npm run reports -- <results file> 5` buys a report for the top five results, in rank order. `reportShares()` reads the same shares from the report, and
+Giving `reports` a count of 5 buys a report for the top five results, in rank order. `reportShares()` reads the same shares from the report, and
 `reviewOf()` compares each with what you asked for. A share under its floor, or one the report gives
 no figure for, goes in `review` for a person to look at. The tool does not drop the creator, because
 you paid for the report and the decision is yours.
@@ -516,7 +522,7 @@ The common ones first:
 
 - **No token, or a wrong one.** With no token the commands run in mock mode. A wrong or expired token stops the run with `api_token_invalid` (HTTP 401): copy it again from [marketer.modash.io/developer](https://marketer.modash.io/developer).
 - **`MODASH_API_TOKEN must be one line with no spaces`.** The token was pasted with a space or a line break inside it. The run does not start. Set it again as one line. A line break at the end is trimmed. The tool never prints the value.
-- **Two runs at once.** A second `find` or `reports` while one is going stops with exit 2 and names `output/run.lock`. A second count of the same market names its `count-….lock` file. A `find-example` while another `find-example`, or a `reports` run on its results, is going names `output/example/run.lock`. Wait for the first to end. If no run is going, delete the file the message names. A lock left by a run that is no longer alive is taken over by the next run.
+- **Two runs at once.** A second writer to the same results folder stops and names `output/run.lock`. A second count of the same market names its `count-….lock` file. A `find-example` while another `find-example`, or a `reports` run on its results, is going names `output/example/run.lock`. Wait for the first to end. If no run is going, delete the file the message names. A lock left by a run that is no longer alive is taken over by the next run.
 - **No credits left.** The run stops with `not_enough_credits` and prints what it spent. Top up, then run the same command again.
 - **A location not found.** The run does not start. Run `npm run locations` and copy a title in full.
 
@@ -539,7 +545,7 @@ The rest:
 - **A creator returned twice,** on one page or on two. The second copy is left out and the summary counts it. It is still charged as a result.
 - **A page where every result repeats a creator already returned.** The tool stops reading pages there and says so, so a search that repeats a page is not paid for again and again.
 - **More than 15 results on one page.** The tool counts all of them against the budget and stops, because its cost plan rests on 15 a page.
-- **An answer that is not a page of results,** such as one with no `total`, or a `total` that is not a whole number of 0 or more. The tool stops with `unexpected_response` and does not read it as an empty page. The call's hold stays counted, because the tool cannot tell what it cost.
+- **An answer that is not a page of results,** such as one with no `total`, a negative or fractional total, or more results on the page than the total. The tool stops with `unexpected_response` and does not read it as an empty page. The call's hold stays counted, because the tool cannot tell what it cost.
 - **An output folder the tool cannot write to.** The run does not start, and nothing is spent. If a file cannot be written after a paid call, the run stops and prints what it spent. A page is saved in the `.search.json` file before it goes to the results file, and a report in the `reports/` folder, so when only the results file fails, a rerun uses the saved copy and pays for nothing twice. If the `.search.json` file fails, the tool saves the page and the progress in the `.recovery.json` file, stops, and a rerun pays for nothing twice. If the `.recovery.json` file fails too, the tool still tries to write the page's creators to the results file, and says that a rerun pays for that page again. If the `reports/` folder and the results file both fail, it says that a rerun buys that report again. If only the `reports/` folder fails, the report is in the results file and the run goes on. The tool warns that another search that finds the creator would buy the report again.
 - **No shares on a search result.** `matched` is `null`, or one share in it is. The creator is kept. Buy the report to see the figures.
 - **A report share under your floor.** The search result and the report each carry their own estimated figure. The record keeps both for you to compare, and `review` says where the report is under your floor.
@@ -551,11 +557,11 @@ The rest:
 - **A rate limit or a server error (HTTP 429, 500 or 503).** The tool waits as long as the answer's `Retry-After` header asks, at most 60 seconds, or 3, 6, 9 then 12 seconds when there is none, and sends the call again. The API's [error handling guide](https://help.modash.io/en/articles/14035652-api-error-handling) says failed requests are not billed, and the [root README](../../README.md#budget-for-credits-before-you-write-a-loop) says the same of server errors (5xx), so if the call still fails the tool counts nothing against the budget for it.
 - **HTTP 502 or 504, or a page that is not JSON.** These come from a gateway in front of the API, which may have run the call and lost its answer. A free lookup is sent again. A paid call is treated like a timeout, below.
 - **A timeout or a dropped connection.** The tool cannot tell a request that failed from a call that ran and lost its answer on the way back. A free lookup is sent again. A paid call is not sent again in that run, and its highest possible cost stays counted against the budget. This is stricter than the root README, which calls a timeout free to retry.
-- **An answer that is `null` or a string.** The tool stops with `unexpected_response` and says what came back.
+- **An answer that is `null`, an array or a string.** The tool stops with `unexpected_response` and says what came back.
 - **`up to Y more for calls that got no clear answer`.** The run ends with this after a timeout or a dropped connection on a paid call. The tool then reads `billing.credits` from `GET /v1/user/info` again and prints how far it moved since before the first paid call: that is what the run used. Calls made with the same token by anything else in that time count too. If the balance cannot be read, it says so: check your balance before you run again.
 - **A file in a `reports/` folder that is not a report the tool kept for that creator.** The tool warns you and tries to delete the file. It leaves directories alone. It buys the report again if the run asks for it.
-- **A results line the tool cannot read.** A last line a crash cut short is moved to `<results file>.rejected`, so every line of the results file is a record. Any other line it cannot read, such as one edited by hand, stays in the file and is ignored.
-- **A search file that is not there, or cannot be read.** With no `.search.json` beside the results, `find` reads from the first page and keeps the creators and reports already in the results file. One it cannot read stops the run before anything is sent: delete it and the results file to search again. When there is a `.recovery.json` file, the run carries on from the newer of the two. If it cannot read one of them, the message says which file to move and what that costs.
+- **A results line the tool cannot read.** A last line a crash cut short is moved to `<results file>.rejected`, so every line of the results file is a record. Any other malformed line stops `reports` before it buys anything. Fix the lines it names and try again.
+- **A search file that is not there, or cannot be read.** With no `.search.json` beside the results, `find` reads from the first page and keeps the creators and reports already in the results file. One it cannot read stops the run before any paid request: delete it and the results file to search again. When there is a `.recovery.json` file, the run carries on from the newer of the two. If it cannot read one of them, the message says which file to move and what that costs.
 - **A locations answer with no `locations` list.** The run stops with `unexpected_response`. It does not say the location was not found, because the location you typed may be correct.
 - **A results file `reports` cannot use.** A file that is not there, one with no `.search.json` beside it, a mock file on a live run or a live file on a mock run, or an n larger than the creators in the file: the run does not start, and it lists the problems it found together.
 - **`find --reports`.** `find` does not buy reports, and refuses the option with the `reports` command to run instead.

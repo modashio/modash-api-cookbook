@@ -147,6 +147,33 @@ describe('command line', () => {
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
+  it('offers an explicit mock report, a free saved read or an estimate within the original budget', async () => {
+    assert.equal(await go('find', 'instagram', '--gender', 'female=60', '--max-credits', '0.15'), 0);
+    assert.ok(lines.includes('npm run estimate -- --reports 1 --max-credits 0.15'));
+    assert.doesNotMatch(out(), /npm run reports/);
+    const file = resultsPath();
+    assert.equal(await go('find', 'instagram', '--gender', 'female=60'), 0);
+    assert.ok(lines.includes(`npm run reports -- "${file}" 1 --mock --max-credits 10`));
+    assert.equal(await go('reports', file, '1'), 0);
+    lines = [];
+    assert.equal(await go('find', 'instagram', '--gender', 'female=60'), 0);
+    assert.ok(lines.includes(`npm run reports -- "${file}" 1 --mock --max-credits 0`));
+    assert.equal(await go('reports', file, '1', '--mock', '--max-credits', '0'), 0);
+  });
+
+  it('shows the same help for all commands with either help flag', async () => {
+    const env = new Proxy({}, { get: () => { throw new Error('read the environment'); } });
+    for (const command of ['find-example', 'find', 'reports', 'estimate', 'locations', 'coverage']) {
+      for (const flag of ['-h', '--help']) {
+        assert.equal(await run({ argv: [command, flag], cwd: dir, env, print }), 0);
+        assert.equal(lines.at(-1), USAGE);
+      }
+    }
+    assert.deepEqual(readdirSync(dir), []);
+    assert.match(USAGE, /location, then gender, then age/);
+    assert.match(USAGE, /npm run find -- instagram .*--mock --max-credits 2/);
+  });
+
   it('find-example reproduces the sample output and the sample results', async () => {
     const sample = (name: string) => readFileSync(new URL(`../sample-output/${name}`, import.meta.url), 'utf8');
     assert.equal(await go('find-example'), 0);
@@ -496,7 +523,7 @@ describe('command line', () => {
     assert.doesNotMatch(out(), /mock mode/i);
     assert.match(out(), /check by hand: the report puts the female share at 50%, under the 60% asked/);
     assert.match(out(), /check by hand: the report gives no figure for the share in United States/);
-    assert.ok(lines.includes(`Next: npm run reports -- ${resultsPath()} <n> buys a full report for each of the top n, 1 credit each.`));
+    assert.ok(lines.includes(`npm run reports -- "${resultsPath()}" 1 --max-credits 5`));
     assert.equal(lines.at(-1), `Results in ${resultsPath()}. Credits this run: 1.`);
     assert.match(resultsPath(), /^output\/results-instagram-[0-9a-f]{8}\.jsonl$/);
     assert.equal(resultLines().length, 2);
@@ -512,7 +539,7 @@ describe('command line', () => {
     });
     assert.deepEqual(requests, []);
     assert.match(out(), /An earlier run read this search to the end of its results, so there is no page left to read and no new search is sent\. To search again from the first page, delete output\/results-instagram-[0-9a-f]{8}\.jsonl and output\/results-instagram-[0-9a-f]{8}\.search\.json\./);
-    assert.match(out(), /Next: npm run reports -- /);
+    assert.ok(lines.includes(`npm run reports -- "${resultsPath()}" 1 --max-credits 0`));
     assert.match(out(), /report @example_1 \(bought by an earlier run, so free now\)/);
     assert.match(out(), /No purchases are needed/);
     assert.equal(accountReads, 0);

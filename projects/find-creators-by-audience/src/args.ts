@@ -31,6 +31,8 @@ const DEFAULT_ESTIMATE_REPORTS = 1;
 export const COVERAGE_HOLD = round2(2 * SEARCH_PAGE_HOLD);
 
 export const USAGE = `Usage:
+  npm run help                              show this help, also available with -h or --help on every command
+  npm run dev                               alias for find-example
   npm run estimate -- [options]             free, and sends nothing: the most each paid command can cost, and what the budget covers
   npm run locations -- <platform> <text>    free: lists the locations that match the text, with the title --location takes
   npm run coverage -- <platform> [options]  counts the creators in a market with audience data and without, with two searches.
@@ -42,7 +44,6 @@ Platforms: ${PLATFORMS.join(', ')}
 Options for estimate:
   --pages <n>                    the pages of results find would read (default: ${DEFAULT_PAGES})
   --reports <n>                  the reports the reports command would buy (default: ${DEFAULT_ESTIMATE_REPORTS})
-  --max-credits <n>              the budget to compare with (default: MODASH_CREDIT_BUDGET, or 10)
 Options for find. Give at least one of --location, --gender and --age. A share is a percentage: 60 means at least 60% of the audience.
   --location <title>=<share>     the audience share in a location, by its title in the locations dictionary, such as "United States=25".
                                  Give it again for a second location: a creator then needs one of them, not both
@@ -50,18 +51,19 @@ Options for find. Give at least one of --location, --gender and --age. A share i
   --age <group>=<share>          the audience share of one age group (13-17, 18-24, 25-34, 35-44, 45-64, 65+) or of a range
                                  of them, such as 18-34=30
   --credibility <share>          instagram only: the least audience credibility, such as 75
-  --sort <${SORTS.join('|')}>   the share the results are ranked by, largest first (default: the first of these three you gave)
+  --sort <${SORTS.join('|')}>   the share the results are ranked by, largest first (default: location, then gender, then age, regardless of flag order)
   --pages <n>                    pages of ${SEARCH_PAGE_SIZE} results to read (default: ${DEFAULT_PAGES})
-  --max-credits <n>              stop before this run could spend more than n credits (default: MODASH_CREDIT_BUDGET, or 10)
 Options for coverage. Give at least one of the first two.
   --creator-location <title>     where the creators are, by its title in the locations dictionary, such as "United States"
   --followers <range>            the creators' follower range, such as 10000-100000, or 10000+
-  --max-credits <n>              as for find. Must be ${COVERAGE_HOLD} or more
-Options for reports. A report costs ${REPORT_COST} credit. A report an earlier run bought is used again, for free.
-  --max-credits <n>              as for find. Must be ${REPORT_COST} or more
+Options for estimate, coverage, find and reports:
+  --max-credits <n>              budget per run (default: MODASH_CREDIT_BUDGET, or ${DEFAULT_CREDIT_BUDGET})
+                                 minimum ${SEARCH_PAGE_HOLD} for estimate and find, ${COVERAGE_HOLD} for coverage, ${REPORT_COST} to buy a report
+                                 saved reports are free and need no token or budget
 Options for locations, coverage, find and reports:
   --mock                         answer from the invented fixtures, with no network (default: on when no token is set)
-  -h, --help                     print this text
+Mock example with a sample budget of 2 credits. Nothing is sent or spent.
+  npm run find -- instagram --gender female=60 --mock --max-credits 2
 Exit codes: 0 done, nothing left that a rerun can get, 1 stopped early or a report a rerun can get failed: run it again, 2 the run did not start, 70 a bug in the tool, 130 Ctrl-C.`;
 
 const COMMANDS = ['find-example', 'estimate', 'locations', 'coverage', 'find', 'reports'] as const;
