@@ -924,13 +924,15 @@ function readResultsFile({ resultsFile, count: asked, source }: Pick<ReportsInpu
 }
 
 /** Older rows could assign one unqualified place to two filters. Recheck the raw report or mark those shares unknown. */
-function recheckLegacyReport(creator: Creator, brief: ResolvedBrief, cache: ReportCache): Creator {
+function recheckLegacyReport(creator: Creator, brief: ResolvedBrief, cache: ReportCache, fromCache: Creator[]): Creator {
   if (!creator.report || creator.locationIds || !brief.locations.some((place) => sharesPlaceName(brief.locations, place))) {
     return creator;
   }
   const raw = cache.get(creator.platform, creator.userId);
   if (raw?.audience) {
-    return withReport(creator, brief, raw);
+    const corrected = withReport(creator, brief, raw);
+    fromCache.push(corrected);
+    return corrected;
   }
   const report = {
     ...creator.report,
@@ -940,6 +942,16 @@ function recheckLegacyReport(creator: Creator, brief: ResolvedBrief, cache: Repo
     })),
   };
   return { ...creator, report, review: reviewOf(brief, report) };
+}
+
+/** Include raw reports used to correct an older inline report, even though its results line needs no write. */
+function checkCachedReports(rows: Creator[], brief: ResolvedBrief, cache: ReportCache): void {
+  for (const row of rows) {
+    const report = cache.get(row.platform, row.userId);
+    if (!report || !isEqual(withReport(row, brief, report), row)) {
+      throw new UsageError('The saved report changed. Run reports again.');
+    }
+  }
 }
 
 /** A complete selection can be read without looking at the token or the credit budget. */
@@ -960,9 +972,10 @@ async function showSavedReports(args: Args, cwd: string, print: Print): Promise<
   const cache = reportCache(join(dirname(path), 'reports'), print, true);
   const saved: Creator[] = [];
   const changed: Creator[] = [];
+  const fromCache: Creator[] = [];
   for (const creator of top) {
     if (creator.reportRefused || hasReport(creator)) {
-      saved.push(recheckLegacyReport(creator, search.brief, cache));
+      saved.push(recheckLegacyReport(creator, search.brief, cache, fromCache));
       continue;
     }
     const report = cache.get(creator.platform, creator.userId);
@@ -971,6 +984,7 @@ async function showSavedReports(args: Args, cwd: string, print: Print): Promise<
     }
     const row = withReport(creator, search.brief, report);
     changed.push(row);
+    fromCache.push(row);
     saved.push(row);
   }
   const lock = join(dirname(path), 'run.lock');
@@ -1000,12 +1014,7 @@ async function showSavedReports(args: Args, cwd: string, print: Print): Promise<
       if (problems.length || !isEqual(target, current)) {
         throw new UsageError('The results changed. Run reports again to read the current file.');
       }
-      for (const row of changed) {
-        const report = cache.get(row.platform, row.userId);
-        if (!report || !isEqual(withReport(row, search.brief, report), row)) {
-          throw new UsageError('The saved report changed. Run reports again.');
-        }
-      }
+      checkCachedReports(fromCache, search.brief, cache);
     }
     if (repair) {
       earlierSearch(path, shown, search.brief, search.mock);
@@ -1013,12 +1022,7 @@ async function showSavedReports(args: Args, cwd: string, print: Print): Promise<
     if (cache.staged) {
       const writable = reportCache(join(dirname(path), 'reports'), print);
       try {
-        for (const row of changed) {
-          const report = writable.get(row.platform, row.userId);
-          if (!report || !isEqual(withReport(row, search.brief, report), row)) {
-            throw new Error('The saved report changed. Run reports again.');
-          }
-        }
+        checkCachedReports(fromCache, search.brief, writable);
       } catch (error) {
         throw new UsageError(`Cannot recover a saved report. ${reason(error)}`);
       }
@@ -1064,10 +1068,14 @@ async function runReports(session: Session, { count: asked, budget }: ReportsInp
   const settled = finishEarlierSave(path, shown, search, print);
   const store = writableStore(path, shown, () => cache.ready());
   const preview = reportCache(join(dirname(path), 'reports'), print, true);
-  const top = sortBy(store.all(), 'rank').slice(0, asked).map((creator) => recheckLegacyReport(creator, brief, preview));
+  const fromCache: Creator[] = [];
+  const top = sortBy(store.all(), 'rank').slice(0, asked).map((creator) => recheckLegacyReport(creator, brief, preview, fromCache));
   const available = top.filter((creator) => !creator.reportRefused);
   let kept;
   try {
+    if (preview.staged) {
+      checkCachedReports(fromCache, brief, cache);
+    }
     kept = available.filter((creator) => hasReport(creator) || cache.get(brief.platform, creator.userId) !== undefined).length;
   } catch (error) {
     throw new UsageError(`Cannot recover a saved report. ${reason(error)}`);

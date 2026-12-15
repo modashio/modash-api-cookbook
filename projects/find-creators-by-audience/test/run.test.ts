@@ -312,8 +312,20 @@ describe('command line', () => {
     assert.match(out(), /Example Town, Northland -, Example Town, Southland -/);
     assert.match(out(), /1 creator to check by hand/);
     cached.report.audience.geoCities = locations.map(({ title }, i) => ({ name: title, weight: i === 0 ? 0.6 : 0.1 }));
-    writeFileSync(raw, JSON.stringify(cached));
+    rmSync(raw);
+    saveJson(raw, { userId: cached.userId, report: cached.report });
+    renameSync(raw, `${raw}.tmp`);
+    const staged = readFileSync(`${raw}.tmp`);
+    await justBeforeLock(join(dirname(file), 'run.lock'), () => {
+      writeFileSync(`${raw}.tmp`, 'partial');
+    }, async () => {
+      await assert.rejects(display(), problems(/saved report changed/));
+    });
+    assert.ok(!existsSync(raw));
+    writeFileSync(`${raw}.tmp`, staged);
     await display();
+    assert.ok(!existsSync(`${raw}.tmp`));
+    assert.deepEqual(readFileSync(raw), staged);
     assert.match(out(), /Example Town, Northland 60%, Example Town, Southland 10%/);
     rmSync(raw);
     writeFileSync(`${raw}.tmp`, 'partial');
