@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import { ageFrom, audienceFilter, credibilityFrom, describeBrief, genderFrom, locationFrom, type ResolvedBrief, searchBody, shareFrom, sortFor } from '../src/audience.js';
+import { resultsFileFor } from '../src/search-file.js';
 
 const brief = (over: Partial<ResolvedBrief> = {}): ResolvedBrief => ({
   platform: 'instagram',
@@ -23,6 +24,13 @@ describe('shares typed as percentages', () => {
     const precise = brief({ age: ageFrom('18-34=30.004') });
     assert.equal(searchBody(precise, 0).filter.audience.ageRange?.weight, 0.30004);
     assert.match(describeBrief(precise), /30\.004% aged/);
+  });
+
+  it('keeps distinct long decimal percentages in requests, descriptions and output names', () => {
+    const above = brief({ age: ageFrom('18-34=30.0000000000000017%') });
+    assert.equal(searchBody(above, 0).filter.audience.ageRange?.weight, 0.30000000000000004);
+    assert.match(describeBrief(above), /30\.000000000000004%/);
+    assert.notEqual(resultsFileFor('output', above), resultsFileFor('output', brief()));
   });
 
   it('refuses a fraction, so 0.6 is not read as 0.6%', () => {

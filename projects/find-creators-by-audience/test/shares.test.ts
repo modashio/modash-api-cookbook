@@ -16,6 +16,22 @@ import { audience, brief } from './fakes.js';
 const thinAudience: ReportAudience = { genders: [], ages: [], geoCountries: [], geoStates: [], geoSubdivisions: [], geoCities: [], credibility: null };
 
 describe('shares read from a search result and a report', () => {
+  it('distinguishes a share just below the floor from an exact decimal sum at the floor', () => {
+    const ageOnly = { ...brief, gender: undefined, locations: [], credibility: undefined };
+    const single: ResolvedBrief = { ...ageOnly, age: { groups: ['18-24'], label: '18-24', share: 0.3 } };
+    const shares = known(reportShares(single, { ...thinAudience, ages: [{ code: '18-24', weight: 0.2999999999999999 }] }));
+    assert.equal(shares.age, 0.2999999999999999);
+    assert.deepEqual(reviewOf(single, shares), ['the report puts the share aged 18-24 at 29.99999999999999%, under the 30% asked']);
+    const range = (weight: number) => known(reportShares(ageOnly, {
+      ...thinAudience, ages: [{ code: '18-24', weight: 0.1 }, { code: '25-34', weight }],
+    }));
+    assert.equal(range(0.2).age, 0.3);
+    assert.deepEqual(reviewOf(ageOnly, range(0.2)), []);
+    assert.equal(range(0.1999999999999999).age, 0.2999999999999999);
+    assert.equal(reviewOf(ageOnly, range(0.1999999999999999)).length, 1);
+    assert.equal(range(1e-7).age, 0.1000001);
+  });
+
   it('keeps a 29.996% age range below a 30% floor without rounding the comparison', () => {
     const ageOnly = { ...brief, gender: undefined, locations: [], credibility: undefined };
     const shares = known(reportShares(ageOnly, { ...thinAudience, ages: [{ code: '18-24', weight: 0.15998 }, { code: '25-34', weight: 0.13998 }] }));

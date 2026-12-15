@@ -60,10 +60,10 @@ export type ResolvedBrief = Brief<ResolvedLocation>;
 export function shareFrom(text: string): number {
   const match = /^(\d+(?:\.\d+)?)%?$/.exec(text.trim());
   const typed = match ? Number(match[1]) : Number.NaN;
-  if (!(typed >= 1 && typed <= 100)) {
+  if (!match || !(typed >= 1 && typed <= 100)) {
     throw new Error(`takes a share as a percentage from 1 to 100, such as 60 for 60%, got "${text}"`);
   }
-  return Number(`${typed}e-2`);
+  return Number(`${match[1]}e-2`);
 }
 
 /** Splits "value=share" at the last "=", so a value may hold one. */
