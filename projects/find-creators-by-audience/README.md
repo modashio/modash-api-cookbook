@@ -310,7 +310,7 @@ Without audience data:                   2   (28.57% of all creators)
 Three things to know before you read the numbers:
 
 - **`false` is not "without".** It returns every creator. The count without audience data is the difference between the two totals, so the tool always writes the switch out and never leaves it to the default.
-- **`total` is the search's "number of results".** The reference does not say more about it than that. The two totals come from two calls a moment apart, so read the difference as a size, not as an exact count. If the total with audience data is the larger one, the tool says the totals disagree and gives no share.
+- **`total` is the search's "number of results".** The reference does not say more about it than that. The two totals come from two calls a moment apart, so read the difference as a size, not as an exact count. If the total with audience data is the larger one, the tool gives no share and exits with code 1. A new count pays for both searches again.
 - **Each search is paid for by the results on its page**, up to 15, though only the total is read. A count costs 0.3 credits at most.
 
 The follower filter rounds what you send: to the nearest 1,000 up to 5,000, and to the nearest 5,000

@@ -460,7 +460,8 @@ async function runCoverage(session: Session, { platform, budget }: CoverageInput
     return stopped(session, error, rerun());
   }
   const { value: coverage, pressed } = counted;
-  const { code } = exitOf({ interrupted: pressed }, undefined);
+  const inconsistent = coverage !== undefined && coverage.withAudienceData > coverage.all;
+  const { code } = exitOf({ interrupted: pressed, itemsLeft: inconsistent }, undefined);
   if (coverage === undefined) {
     print(`Stopped by Ctrl-C. ${spentLine(session)} ${rerun()}`);
   } else {

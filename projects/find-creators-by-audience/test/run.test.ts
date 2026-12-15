@@ -458,9 +458,11 @@ describe('command line', () => {
     await withApi(
       () => ({ status: 200, body: { error: false, total: totals.shift(), lookalikes: [], directs: [] } }),
       async () => {
-        assert.equal(await live('coverage', 'tiktok', '--followers', '10000+'), 0);
+        assert.equal(await live('coverage', 'tiktok', '--followers', '10000+'), 1);
       },
     );
+    assert.doesNotMatch(out(), /Without audience data:/);
+    assert.match(out(), /A new count pays for both searches again/);
     assert.match(out(), /The two totals disagree, so the tool gives no share\./);
     lines = [];
     await withApi(
@@ -488,9 +490,11 @@ describe('command line', () => {
     await withApi(
       () => ({ status: 200, body: { error: false, total: totals.shift(), lookalikes: [], directs: [] } }),
       async () => {
-        assert.equal(await live('coverage', 'tiktok', '--followers', '10000+'), 0);
+        assert.equal(await live('coverage', 'tiktok', '--followers', '10000+'), 1);
       },
     );
+    assert.doesNotMatch(out(), /Without audience data:/);
+    assert.match(out(), /A new count pays for both searches again/);
     assert.match(out(), /The two totals disagree/);
     assert.doesNotMatch(out(), /returned no creators/);
     lines = [];

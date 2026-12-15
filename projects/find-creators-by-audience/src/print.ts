@@ -24,7 +24,7 @@ export function coverageLines({ withAudienceData, all }: Coverage, platform: Pla
   const without = all - withAudienceData;
   const lines = [`Creators with audience data:  ${number(withAudienceData).padStart(12)}`, `All creators:                 ${number(all).padStart(12)}`];
   if (without < 0) {
-    lines.push('The two totals disagree, so the tool gives no share. Run the count again.');
+    lines.push('The two totals disagree, so the tool gives no share. A new count pays for both searches again.');
   } else if (all === 0) {
     lines.push('The search returned no creators for this market.');
   } else {
