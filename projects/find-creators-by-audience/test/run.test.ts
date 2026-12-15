@@ -13,6 +13,7 @@ import { followersFrom } from '../src/coverage.js';
 import { untilInterrupted } from '../src/interrupt.js';
 import { main } from '../src/main.js';
 import { run } from '../src/run.js';
+import { saveJson } from '../src/staged.js';
 
 
 interface Sent {
@@ -234,6 +235,25 @@ describe('command line', () => {
       assert.deepEqual(lines, []);
     });
   }
+
+  it('validates results under the purchase lock before publishing staged progress', async () => {
+    await go('find', 'instagram', '--gender', 'female=60');
+    const path = join(dir, resultsPath());
+    const search = path.replace('.jsonl', '.search.json');
+    const initial = readFileSync(search, 'utf8');
+    const { saveDigest, ...previous } = JSON.parse(initial);
+    saveJson(search, { ...previous, saves: previous.saves + 1 });
+    renameSync(search, `${search}.tmp`);
+    writeFileSync(search, initial);
+    const lock = join(dirname(path), 'run.lock');
+    await justBeforeLock(lock, () => rmSync(path), async () => {
+      await assert.rejects(go('reports', path, '1'), problems(/is not there/));
+    });
+    assert.equal(readFileSync(search, 'utf8'), initial);
+    assert.ok(existsSync(`${search}.tmp`));
+    assert.ok(!existsSync(lock));
+  });
+
 
   it('ranks both result lists together before buying the top report and keeps ties stable', async () => {
     const lower = result(1);

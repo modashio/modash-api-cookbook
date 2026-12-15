@@ -327,13 +327,14 @@ async function runCommand(input: Input, problems: string[], cwd: string, print: 
       }
       case 'reports': {
         // Checked before the lock too, so a wrong file name is refused without making a folder for the lock.
-        const { path, search } = checkedResultsFile(input, cwd, problems);
+        checkedResultsFile(input, cwd, problems);
         const lock = join(dirname(resolve(cwd, input.resultsFile)), 'run.lock');
         // Read again under the lock: a find that ended since the first check may have read more pages, and this run
         // must not write the older progress over them.
         return await whileLocked(session, lock, async () => {
-          earlierSearch(path, relative(cwd, path), search.brief, search.mock);
-          return runReports(session, input, checkedResultsFile(input, cwd, []));
+          const target = checkedResultsFile(input, cwd, []);
+          earlierSearch(target.path, target.shown, target.search.brief, target.search.mock);
+          return runReports(session, input, target);
         });
       }
     }
