@@ -8,7 +8,7 @@ import * as z from 'zod';
 import { recoverJson, saveJson, stagedJson } from './staged.js';
 
 import { AGE_GROUPS, describeBrief, PLATFORMS, type ResolvedBrief, SORTS } from './audience.js';
-import { type Creator, creatorSchema } from './shortlist.js';
+import { belongsToSearch, type Creator, creatorSchema } from './shortlist.js';
 
 /**
  * `find` writes its results to one file per search, and the search itself to a file beside it. `reports` reads both:
@@ -30,6 +30,7 @@ export const NO_PROGRESS: SearchProgress = { nextPage: 0, ended: false };
 const storedSearchSchema = z.object({
   /** True when the results came from the invented creators. A run with a token never buys reports for them. */
   mock: z.boolean(),
+  locationIdsRequired: z.literal(true).optional(),
   brief: z.object({
     platform: z.enum(PLATFORMS),
     locations: z.array(z.object({ title: z.string(), share: z.number(), id: z.number(), name: z.string() })),
@@ -50,6 +51,7 @@ const storedSearchSchema = z.object({
 
 export interface StoredSearch {
   mock: boolean;
+  locationIdsRequired?: true;
   brief: ResolvedBrief;
   progress: SearchProgress;
   pending?: Creator[] | undefined;
@@ -109,7 +111,7 @@ export function recoverSearch(resultsFile: string, brief: ResolvedBrief, mock: b
   const current = hasSearch(resultsFile) ? readSearch(resultsFile) : undefined;
   const staged = stagedSearch(resultsFile, current, brief, mock);
   const selected = staged?.search ?? current;
-  if (selected?.pending?.some((row) => row.platform !== brief.platform || row.search !== describeBrief(brief))) {
+  if (selected?.pending?.some((row) => !belongsToSearch(row, brief, selected.locationIdsRequired === true))) {
     throw new Error('The saved page contains a creator from a different search. Restore the matching search file');
   }
   if (staged) {

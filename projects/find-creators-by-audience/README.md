@@ -210,6 +210,7 @@ One record per creator. Shares are numbers from 0 to 1.
   "url": "https://www.instagram.com/example_baker/",
   "followers": 100000,
   "search": "instagram, audience at least 25% in United States, 60% female, 30% aged 18-34, 75% credibility; sorted by the share in United States",
+  "locationIds": [1001],
   "rank": 2,
   "matched": { "locations": [{ "title": "United States", "share": 0.45, "code": "US", "kind": "countries" }], "gender": 0.6, "age": 0.5, "credibility": 0.85 },
   "report": { "locations": [{ "title": "United States", "share": 0.45 }], "gender": 0.55, "age": 0.5, "credibility": 0.85 },
@@ -574,7 +575,7 @@ The rest:
 - **A results line the tool cannot read.** A last line a crash cut short is moved to `<results file>.rejected`, so every line of the results file is a record. Any other malformed line stops `reports` before it buys anything. Fix the lines it names and try again.
 - **A search file that is not there, or cannot be read.** With no `.search.json` beside the results, `find` reads from the first page and keeps the creators and reports already in the results file. One it cannot read stops the run before any paid request: delete it and the results file to search again. When there is a `.recovery.json` file, the run carries on from the newer of the two. If it cannot read one of them, the message says which file to move and what that costs.
 - **A locations answer with no `locations` list.** The run stops with `unexpected_response`. It does not say the location was not found, because the location you typed may be correct.
-- **Rows from another search.** Keep each results file with its own search and recovery files. Both commands check the search description on each creator, including a pending page. Mixing rows between searches stops the run before a purchase.
+- **Rows from another search.** Keep each results file with its own search and recovery files. Both commands check the search description on each creator, including a pending page. New location searches also record the resolved `locationIds` in filter order. Older files without IDs can only be checked against the description. Mixing rows between searches stops the run before a purchase.
 - **A results file `reports` cannot use.** A file that is not there, one with no `.search.json` beside it, a mock file on a live run or a live file on a mock run, or an n larger than the creators in the file: the run does not start, and it lists the problems it found together.
 - **`find --reports`.** `find` does not buy reports, and refuses the option with the `reports` command to run instead.
 - **Old results.** The results file and the kept reports do not expire, and a rerun of `find` does not read the pages it stored again. Delete the results file, its `.search.json` and any `.recovery.json` to search again from the first page, or `output/` to start again.

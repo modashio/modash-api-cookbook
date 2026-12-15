@@ -1050,6 +1050,37 @@ describe('command line', () => {
     assert.equal(JSON.parse(readFileSync(side, 'utf8')).pending, undefined);
   });
 
+  it('checks resolved location IDs on saved, pending and cached rows even when titles match', async () => {
+    const find = ['find', 'instagram', '--location', 'United States=25'];
+    await go(...find);
+    const path = join(dir, resultsPath());
+    const metadata = path.replace('.jsonl', '.search.json');
+    const before = readFileSync(metadata, 'utf8');
+    const initial = readFileSync(path, 'utf8');
+    await go('reports', path, '1');
+    const cached = readFileSync(path, 'utf8');
+    for (const data of [initial, cached]) {
+      const wrong = data.replace('"locationIds":[1001]', '"locationIds":[2001]');
+      assert.notEqual(wrong, data);
+      writeFileSync(path, wrong);
+      await assert.rejects(go('reports', path, '1'), problems(/different search/));
+      await assert.rejects(go(...find), problems(/different search/));
+      assert.equal(readFileSync(path, 'utf8'), wrong);
+      assert.equal(readFileSync(metadata, 'utf8'), before);
+    }
+    const pending = [JSON.parse(resultLines()[0] ?? '')];
+    writeFileSync(path, '');
+    writeFileSync(metadata, JSON.stringify({ ...JSON.parse(before), pending }));
+    await assert.rejects(go('reports', path, '1'), problems(/different search/));
+    await assert.rejects(go(...find), problems(/different search/));
+    assert.equal(readFileSync(path, 'utf8'), '');
+    const legacy = JSON.parse(before);
+    delete legacy.locationIdsRequired;
+    writeFileSync(metadata, JSON.stringify(legacy));
+    writeFileSync(path, cached.replaceAll('"locationIds":[1001],', ''));
+    assert.equal(await go('reports', path, '1', '--max-credits', '0'), 0);
+  });
+
   it('refuses rows and pending pages copied from a different search on the same platform', async () => {
     const find = ['find', 'instagram', '--gender', 'female=70'];
     await go(...find);

@@ -26,6 +26,7 @@ export const creatorSchema = z.object({
   followers: z.number().nullable(),
   /** The search that returned the creator, in words. */
   search: z.string(),
+  locationIds: z.array(z.number()).optional(),
   /** The creator's place in that search's results. 1 is the largest share of the audience the search sorted by. */
   rank: z.number().int().positive(),
   /** The shares the search result carried, or null when it carried none. */
@@ -39,6 +40,14 @@ export const creatorSchema = z.object({
 });
 /** One line of the results file. */
 export type Creator = z.infer<typeof creatorSchema>;
+
+/** Older results carried only the printed search description. New location searches require the ordered IDs too. */
+export function belongsToSearch(creator: Creator, brief: ResolvedBrief, requireIds: boolean): boolean {
+  if (creator.platform !== brief.platform || creator.search !== describeBrief(brief)) {
+    return false;
+  }
+  return creator.locationIds === undefined ? !requireIds : isEqual(creator.locationIds, brief.locations.map(({ id }) => id));
+}
 
 /** True when a report was bought for the creator and its row says so, also a report that had no audience. */
 export const hasReport = ({ report, reportError }: Creator): boolean => report !== null || reportError === NO_AUDIENCE;
@@ -221,6 +230,7 @@ function creatorFrom(row: SearchRow & { userId: string }, rank: number, brief: R
     url: row.profile?.url ?? null,
     followers: row.profile?.followers ?? null,
     search: describeBrief(brief),
+    ...(brief.locations.length ? { locationIds: brief.locations.map(({ id }) => id) } : {}),
     rank,
     matched,
     report: null,

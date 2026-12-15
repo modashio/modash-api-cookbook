@@ -70,7 +70,7 @@ import {
   writeRecovery,
   writeSearch,
 } from './search-file.js';
-import { buyReports, type Creator, creatorIn, creatorKey, hasReport, searchCreators, updatedRow, withReport } from './shortlist.js';
+import { belongsToSearch, buyReports, type Creator, creatorIn, creatorKey, hasReport, searchCreators, updatedRow, withReport } from './shortlist.js';
 import { openStore, readRows, type Store, StoreWriteError } from './store.js';
 
 interface RunOptions {
@@ -605,19 +605,19 @@ async function runFind(session: Session, { source, pages, budget }: FindInput, r
   print(`Search: ${describeBrief(brief)}.`);
   const resultsFile = resultsFileFor(root, brief);
   const shown = relative(cwd, resultsFile);
-  const expected = describeBrief(brief);
   if (existsSync(resultsFile)) {
     try {
+      const requireIds = brief.locations.length > 0 && (!hasSearch(resultsFile) || previewSearch(resultsFile).locationIdsRequired === true);
       let mismatch = false;
       readRows(resultsFile, { keyOf: creatorKey, rowIn: (value) => {
         const row = creatorIn(value);
-        if (row && (row.search !== expected || row.platform !== brief.platform)) {
+        if (row && !belongsToSearch(row, brief, requireIds)) {
           mismatch = true;
         }
         return row;
       } });
       if (mismatch) {
-        throw new UsageError(`${shown} contains results from a different search. Restore the matching results and search files together.`);
+        throw new UsageError(`${shown} contains results from a different search with different filters or location IDs. Restore the matching results and search files together.`);
       }
     } catch (error) {
       throw error instanceof UsageError ? error : notWritable(shown, error);
@@ -646,9 +646,10 @@ async function runFind(session: Session, { source, pages, budget }: FindInput, r
   print(findPlanLine(pages - progress.nextPage, budget));
 
   let saves = earlier?.saves ?? 0;
+  const requireIds = brief.locations.length > 0 && (earlier === undefined || earlier.locationIdsRequired === true);
   const search = (next: SearchProgress, pending?: Creator[]): StoredSearch => {
     saves += 1;
-    return { mock: source.kind === 'mock', brief, progress: next, pending, saves };
+    return { mock: source.kind === 'mock', brief, progress: next, pending, saves, ...(requireIds ? { locationIdsRequired: true } : {}) };
   };
   const store = writableStore(resultsFile, shown, () => writeSearch(resultsFile, search(progress)));
   const saveProgress = (next: SearchProgress, pending: Creator[]) => {
@@ -829,9 +830,8 @@ function readResultsFile({ resultsFile, count: asked, source }: Pick<ReportsInpu
   }
   const fixtures = search.mock ? (source?.kind === 'mock' ? source.fixtures : loadFixtures()) : undefined;
   const ids = fixtures && new Set(fixtures.creators.map(creatorKey));
-  const expected = describeBrief(search.brief);
   const check = (creator: Creator | undefined): Creator | undefined => {
-    if (creator && creator.search !== expected) {
+    if (creator && !belongsToSearch(creator, search.brief, search.locationIdsRequired === true)) {
       problems.push(`${shown} contains a creator from a different search. Restore the matching results and search files together.`);
       return undefined;
     }
