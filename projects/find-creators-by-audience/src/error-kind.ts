@@ -1,4 +1,4 @@
-import { CreditBudgetExceededError, ModashApiError, NoAnswerError } from './modash/errors.js';
+import { CreditBudgetExceededError, ModashApiError, NoAnswerError, RequestCancelledError } from './modash/errors.js';
 import { StoreWriteError } from './store.js';
 
 /**
@@ -18,7 +18,7 @@ export interface Verdict {
   readonly outage: boolean;
 }
 
-export type KnownError = CreditBudgetExceededError | ModashApiError | NoAnswerError | StoreWriteError;
+export type KnownError = CreditBudgetExceededError | ModashApiError | NoAnswerError | RequestCancelledError | StoreWriteError;
 
 /** The next call could go over --max-credits, or an answer the tool cannot read broke the cost plan. */
 const STOP: Verdict = { action: 'stop', rerunHelps: false, outage: false };
@@ -42,7 +42,7 @@ const FIX_FIRST_CODES = new Set(['api_token_invalid', 'not_enough_credits', 'fea
 export function classify(error: KnownError): Verdict;
 export function classify(error: unknown): Verdict | undefined;
 export function classify(error: unknown): Verdict | undefined {
-  if (error instanceof CreditBudgetExceededError) {
+  if (error instanceof CreditBudgetExceededError || error instanceof RequestCancelledError) {
     return STOP;
   }
   if (error instanceof StoreWriteError) {

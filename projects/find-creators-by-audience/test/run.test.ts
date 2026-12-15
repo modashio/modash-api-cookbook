@@ -530,7 +530,7 @@ describe('command line', () => {
     assert.match(out(), /at most 2 credits\. Its budget is 1\.5 credits\. The run stops before the call that would go over\./);
     assert.match(out(), /Stopped: the next call could take this run over its budget of 1\.5 credits \(spent or held 1\)/);
     assert.match(lines.at(-1) ?? '', /^Credits this run: 1\. Every result answered so far is in output\/results-instagram-[0-9a-f]{8}\.jsonl\.$/);
-    assert.doesNotMatch(out(), /Run the same command again/);
+    assert.match(out(), /Run the same command again with the same budget/);
   });
 
   it('a mock run the budget stops says nothing was spent, and carries on from its results file as a run with a token does', async () => {
@@ -540,7 +540,8 @@ describe('command line', () => {
       lines.at(-1),
       `Mock mode: the answers came from the invented creators, and nothing was spent. A run with a token costs 1 credit for this. Every result answered so far is in ${resultsPath()}.`,
     );
-    assert.doesNotMatch(out(), /Credits this run|Run the same command again/);
+    assert.doesNotMatch(out(), /Credits this run/);
+    assert.match(out(), /Run the same command again with the same budget/);
     lines = [];
     assert.equal(await go('reports', resultsPath(), '2'), 0);
     assert.deepEqual(lines.filter((line) => line.startsWith('report @')).map((line) => line.split('\n')[0]), ['report @example_dancer (bought by an earlier run, so free now)', 'report @example_runner']);
@@ -734,6 +735,24 @@ describe('command line', () => {
     lines = [];
     assert.equal(await go('locations', 'tiktok', 'atlantis'), 0);
     assert.match(lines.at(-1) ?? '', /^The tiktok locations dictionary returned nothing for "atlantis"\. This was mock mode.*A run with a token costs nothing for this: the lookup is free\.$/);
+  });
+
+  it('stops during the initial balance check and releases the lock before a paid call', async () => {
+    const original = globalThis.fetch;
+    const calls: string[] = [];
+    globalThis.fetch = async (url) => {
+      calls.push(String(url));
+      process.emit('SIGINT');
+      return new Response(JSON.stringify(accountInfo(100)));
+    };
+    try {
+      assert.equal(await live('find', 'instagram', '--gender', 'female=60'), 130);
+      assert.deepEqual(calls, ['https://api.modash.io/v1/user/info']);
+      assert.match(out(), /Stopped by Ctrl-C. Credits this run: 0/);
+      assert.equal(existsSync(join(dir, 'output/run.lock')), false);
+    } finally {
+      globalThis.fetch = original;
+    }
   });
 
   it('the first Ctrl-C asks the run to stop after the call in progress, and a second signal from the same press is ignored', async () => {

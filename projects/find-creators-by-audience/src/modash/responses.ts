@@ -85,7 +85,7 @@ export const searchResponseSchema = z.object({
   total: z.number().int().nonnegative(),
   directs: z.array(z.unknown()),
   lookalikes: z.array(z.unknown()),
-});
+}).refine(({ total, directs, lookalikes }) => directs.length + lookalikes.length <= total, 'more results on one page than the search total');
 
 const reportAudienceSchema = z.object({
   genders: slicesSchema,

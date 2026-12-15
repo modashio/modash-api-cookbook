@@ -22,11 +22,17 @@ export class NoAnswerError extends Error {
   }
 }
 
+export class RequestCancelledError extends Error {
+  constructor() {
+    super('Stopped before sending the next request.');
+  }
+}
+
 export class CreditBudgetExceededError extends Error {
   constructor(budget: number, spent: number) {
     super(
       `the next call could take this run over its budget of ${budget} credits (spent or held ${round2(spent)}). ` +
-        'Raise --max-credits or MODASH_CREDIT_BUDGET to go on.',
+        'Run the same command again with the same budget to continue from saved progress.',
     );
     this.name = 'CreditBudgetExceededError';
   }

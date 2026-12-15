@@ -2,7 +2,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 
 import type * as z from 'zod';
 
-import { CreditBudgetExceededError, ModashApiError, NoAnswerError } from './errors.js';
+import { CreditBudgetExceededError, ModashApiError, NoAnswerError, RequestCancelledError } from './errors.js';
 import { accountInfoSchema, errorBodySchema } from './responses.js';
 
 export interface ModashRequest {
@@ -163,7 +163,7 @@ export class ModashClient {
       const info = await this.call({ method: 'GET', path: 'user/info' }, accountInfoSchema);
       return info.billing.credits;
     } catch (error) {
-      if (error instanceof ModashApiError || error instanceof NoAnswerError) {
+      if (error instanceof ModashApiError || error instanceof NoAnswerError || error instanceof RequestCancelledError) {
         return undefined;
       }
       throw error;
@@ -187,7 +187,7 @@ export class ModashClient {
       return data;
     } catch (error) {
       // An error status releases the hold, because failed requests are not billed. No answer, or a 200 the tool cannot use, keeps it.
-      if (error instanceof ModashApiError && error.status >= 400) {
+      if (error instanceof RequestCancelledError || (error instanceof ModashApiError && error.status >= 400)) {
         this.spent -= cost.max;
         this.unconfirmed -= cost.max;
       }
@@ -198,8 +198,8 @@ export class ModashClient {
   async #answer<T>(request: ModashRequest, schema: z.ZodType<T>, paid: boolean): Promise<T> {
     const response = await this.#send(request, paid);
     const { body, status } = response;
-    if (typeof body !== 'object' || body === null) {
-      const got = body === null ? 'null' : `a ${typeof body}`;
+    if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+      const got = body === null ? 'null' : Array.isArray(body) ? 'an array' : `a ${typeof body}`;
       throw new ModashApiError(request.path, status, status >= 400 ? undefined : 'unexpected_response', `the answer is ${got}, not a JSON object`);
     }
     const error = errorBodySchema.parse(body);
@@ -219,7 +219,7 @@ export class ModashClient {
   async #send(request: ModashRequest, paid: boolean): Promise<ModashResponse> {
     for (let attempt = 1; ; attempt += 1) {
       const response = await this.#attempt(request, paid);
-      const retry = response instanceof NoAnswerError ? !paid : RETRY_STATUSES.has(response.status) && !isRetryLater(response);
+      const retry = response instanceof NoAnswerError ? !paid : (RETRY_STATUSES.has(response.status) || fromAGateway(response)) && !isRetryLater(response);
       if (!retry || attempt === ATTEMPTS) {
         return answerOrThrow(response);
       }
@@ -235,6 +235,9 @@ export class ModashClient {
   /** One send. No answer, or a gateway's answer to a paid call, comes back as a NoAnswerError rather than thrown. */
   async #attempt(request: ModashRequest, paid: boolean): Promise<ModashResponse | NoAnswerError> {
     await this.#waitForSpacing();
+    if (this.#stop?.aborted) {
+      throw new RequestCancelledError();
+    }
     this.#lastSentAt = this.#now();
     try {
       const response = await this.transport(request);
@@ -247,14 +250,13 @@ export class ModashClient {
     }
   }
 
-  /** Not cut short by Ctrl-C: the request is going out either way, and the limit counts it. */
   async #waitForSpacing(): Promise<void> {
     if (this.#lastSentAt === undefined) {
       return;
     }
     const wait = this.#lastSentAt + this.#spacingMs - this.#now();
     if (wait > 0) {
-      await this.#sleep(wait);
+      await this.#sleep(wait, this.#stop);
     }
   }
 }

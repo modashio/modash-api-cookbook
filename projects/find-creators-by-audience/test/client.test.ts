@@ -223,6 +223,8 @@ describe('errors and credits', () => {
 
   it('refuses a 200 that is not a page of results, so it is not read as a search that matched nobody', async () => {
     const notPages = [
+      [],
+      { total: 0, directs: rows(1), lookalikes: [] },
       {},
       { code: 'not_enough_credits', message: 'no credits' },
       { error: false, total: null, lookalikes: [], directs: [] },
@@ -461,6 +463,24 @@ describe('the account balance', () => {
 });
 
 describe('Ctrl-C during retries', () => {
+  it('cancels a retry during request spacing and releases the hold', async () => {
+    const stop = new AbortController();
+    const { transport, sent } = queued({ status: 429, body: {}, retryAfterMs: 0 }, page(1));
+    const c = new ModashClient(transport, {
+      budget: 1, stop: stop.signal, now: () => 0,
+      sleep: async (ms) => { if (ms > 0) stop.abort(); },
+    });
+    await assert.rejects(search(c), /before sending/);
+    assert.deepEqual([sent(), c.spent, c.unconfirmed], [1, 0, 0]);
+  });
+
+  it('retries a free lookup after a non-JSON response', async () => {
+    const { transport, sent } = queued({ status: 200, body: { error: true, code: 'not_json' } }, locations);
+    const list = await modashReads(client(transport)).findLocations('instagram', 'united');
+    assert.equal(list.locations.length, 1);
+    assert.equal(sent(), 2);
+  });
+
   it('sends no more retries once Ctrl-C is pressed, and reports the last answer', async () => {
     const stop = new AbortController();
     const requests: ModashRequest[] = [];

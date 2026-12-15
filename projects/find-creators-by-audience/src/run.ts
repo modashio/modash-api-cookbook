@@ -370,7 +370,6 @@ async function runCoverage(session: Session, { platform, budget }: CoverageInput
   if (saved === undefined) {
     countWritableOrRefuse(countFile, cwd);
   }
-  await readBalanceBefore(session);
   let unsaved: number | undefined;
   const save = (withAudienceData: number) => {
     try {
@@ -389,7 +388,10 @@ async function runCoverage(session: Session, { platform, budget }: CoverageInput
   };
   let counted;
   try {
-    counted = await untilInterrupted(stop, (shouldStop) => countCoverage(reads, market, { saved: saved?.withAudienceData, save, shouldStop }), {
+    counted = await untilInterrupted(stop, async (shouldStop) => {
+      await readBalanceBefore(session);
+      return shouldStop() ? undefined : countCoverage(reads, market, { saved: saved?.withAudienceData, save, shouldStop });
+    }, {
       onFirst: () => print('\nStopping after the call in progress. Press Ctrl-C again to stop now.'),
       onSecond: () => print(`\nStopped by Ctrl-C. ${spentLine(session)} ${rerun()}`),
     });
@@ -574,12 +576,13 @@ async function runFind(session: Session, { source, pages, budget }: FindInput, r
     }
   };
   print(`Results go to ${shown}.`);
-  await readBalanceBefore(session);
 
   const { value: outcome, pressed } = await untilInterrupted(
     stop,
-    (shouldStop) =>
-      searchCreators({ brief, pages, reads, store, progress, saveProgress, shouldStop, onPage: (page) => printIfAny(print, pageLines(page, brief)) }),
+    async (shouldStop) => {
+      await readBalanceBefore(session);
+      return searchCreators({ brief, pages, reads, store, progress, saveProgress, shouldStop, onPage: (page) => printIfAny(print, pageLines(page, brief)) });
+    },
     {
       onFirst: () => print('\nStopping after the call in progress. Press Ctrl-C again to stop now.'),
       onSecond: () => print(`\nStopped by Ctrl-C. ${ending(session, resultsFile, undefined, RERUN_FIND)}`),
@@ -731,11 +734,15 @@ async function runReports(session: Session, { count: asked, budget }: ReportsInp
   const kept = top.filter((creator) => hasReport(creator) || cache.get(brief.platform, creator.userId) !== undefined).length;
   print(`Reports for the top ${count(top.length, 'creator')} in ${shown}.`);
   print(reportsPlanLine(top.length - kept, kept, budget));
-  await readBalanceBefore(session);
 
   const { value: outcome, pressed } = await untilInterrupted(
     stop,
-    (shouldStop) => buyReports({ brief, creators: top, reads, store, cache, shouldStop, onReport: (creator, from) => print(reportLines(creator, from, brief)) }),
+    async (shouldStop) => {
+      if (kept < top.length) {
+        await readBalanceBefore(session);
+      }
+      return buyReports({ brief, creators: top, reads, store, cache, shouldStop, onReport: (creator, from) => print(reportLines(creator, from, brief)) });
+    },
     {
       onFirst: () => print('\nStopping after the call in progress. Press Ctrl-C again to stop now.'),
       onSecond: () => print(`\nStopped by Ctrl-C. ${ending(session, path, undefined, RERUN_REPORTS)}`),
