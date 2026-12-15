@@ -156,13 +156,16 @@ export class ModashClient {
 
   /**
    * The account's credit balance, `billing.credits` from `GET /user/info`, or undefined when it cannot be read. The
-   * call is free, and a failure does not stop the run: the balance only explains calls that got no clear answer.
+   * balance is optional. Before paying, an explicit rejection of the token stops the run.
    */
-  async accountCredits(): Promise<number | undefined> {
+  async accountCredits(phase: 'before' | 'after' = 'after'): Promise<number | undefined> {
     try {
       const info = await this.call({ method: 'GET', path: 'user/info' }, accountInfoSchema);
       return info.billing.credits;
     } catch (error) {
+      if (phase === 'before' && error instanceof ModashApiError && error.code === 'api_token_invalid') {
+        throw error;
+      }
       if (error instanceof ModashApiError || error instanceof NoAnswerError || error instanceof RequestCancelledError) {
         return undefined;
       }

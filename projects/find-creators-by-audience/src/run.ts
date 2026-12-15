@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { accessSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { accessSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 
@@ -241,7 +241,7 @@ function exampleLock(cwd: string): Lock {
   const path = join(cwd, EXAMPLE_FOLDER, 'run.lock');
   const lock = lockOrRefuse(path, relative(cwd, path));
   if ('heldBy' in lock) {
-    throw new UsageError(heldMessage(lock, cwd));
+    throw new BusyLockError(heldMessage(lock, cwd));
   }
   return lock;
 }
@@ -330,7 +330,7 @@ async function runCommand(input: Input, problems: string[], cwd: string, print: 
       }
     }
   } catch (error) {
-    if (error instanceof UsageError && lookedUp && input.source.kind === 'live') {
+    if (error instanceof UsageError && !(error instanceof BusyLockError) && lookedUp && input.source.kind === 'live') {
       print(error.message);
       print('Only the free location lookup ran. Credits this run: 0.');
       return 1;
@@ -511,7 +511,7 @@ async function resolveMarket({ platform, market }: CoverageInput, reads: ModashR
 
 /** Reads the balance before the first paid call. The call is free, and the example prints it as a live run sends it. */
 async function readBalanceBefore({ client, balance }: Session): Promise<void> {
-  balance.before = await client.accountCredits();
+  balance.before = await client.accountCredits('before');
 }
 
 /** After a paid call with no clear answer, reads the balance again and prints what the run used. */
@@ -543,7 +543,7 @@ async function whileLocked({ input, cwd, print }: { input: { example: boolean };
   const shown = relative(cwd, path);
   const lock = lockOrRefuse(path, shown);
   if ('heldBy' in lock) {
-    throw new UsageError(heldMessage(lock, cwd));
+    throw new BusyLockError(heldMessage(lock, cwd));
   }
   if (lock.tookOverFrom !== undefined) {
     print(`Took over ${shown} from process ${lock.tookOverFrom.pid}, started ${lock.tookOverFrom.startedAt}, which is no longer running.`);
@@ -554,6 +554,8 @@ async function whileLocked({ input, cwd, print }: { input: { example: boolean };
     lock.release();
   }
 }
+
+class BusyLockError extends UsageError {}
 
 function heldMessage({ heldBy, file, running }: Held, cwd: string): string {
   const shown = relative(cwd, file);
@@ -849,13 +851,34 @@ async function showSavedReports(args: Args, cwd: string, print: Print): Promise<
   }
   const lock = join(dirname(path), 'run.lock');
   const repair = search.pending !== undefined || existsSync(recoveryFileOf(path));
+  const folder = realpathSync(dirname(path));
+  const example = basename(folder) === 'example' && basename(dirname(folder)) === OUTPUT;
+  const checkLock = () => {
+    const held = blockingLock(lock);
+    if (held) {
+      throw new BusyLockError(heldMessage(held, cwd));
+    }
+  };
+  let lockExample = example;
+  if (example && !repair) {
+    checkLock();
+    try {
+      accessSync(folder, constants.W_OK);
+    } catch {
+      // A read-only copy can still show a complete selection without creating a lock.
+      lockExample = false;
+    }
+  }
   const show = async () => {
-    if (repair || dirname(path) === join(cwd, EXAMPLE_FOLDER)) {
+    if (repair || example) {
       // A find can advance the saved page between the first read and taking the lock.
       const current = readResultsFile({ resultsFile, count: asked }, cwd, problems);
       if (problems.length || !isEqual(target, current)) {
         throw new UsageError('The results changed. Run reports again to read the current file.');
       }
+    }
+    if (example && !repair && !lockExample) {
+      checkLock();
     }
     if (repair) {
       finishEarlierSave(path, shown, search, print);
@@ -879,7 +902,7 @@ async function showSavedReports(args: Args, cwd: string, print: Print): Promise<
     print(`Results in ${shown}. ${search.mock ? `This was mock mode: ${MOCK_END} A run with a token costs 0 credits for this.` : 'Credits this run: 0.'}`);
     return 0;
   };
-  if (repair || dirname(path) === join(cwd, EXAMPLE_FOLDER)) {
+  if (repair || lockExample) {
     await whileLocked({ input: { example: false }, cwd, print }, lock, show);
   } else {
     await show();

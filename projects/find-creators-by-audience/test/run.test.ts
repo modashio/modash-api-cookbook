@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { MOCK_REFUSED, USAGE, UsageError } from '../src/args.js';
-import { countFileFor } from '../src/count-file.js';
+import { countFileFor, countLockOf } from '../src/count-file.js';
 import { followersFrom } from '../src/coverage.js';
 import { untilInterrupted } from '../src/interrupt.js';
 import { main } from '../src/main.js';
@@ -432,6 +432,36 @@ describe('command line', () => {
     symlinkSync(target, join(dir, 'output'));
     assert.equal(await go('find', 'instagram', '--location', 'United States=25'), 0);
     assert.ok(readdirSync(join(target, 'mock')).some((name) => name.endsWith('.jsonl')));
+  });
+
+  it('refuses a competing coverage lock after the free lookup as a usage error', async () => {
+    const folder = join(dir, 'output');
+    mkdirSync(folder);
+    const file = countFileFor(folder, { platform: 'instagram', location: { id: 1001, title: 'United States' }, followers: undefined });
+    writeFileSync(countLockOf(file), JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }));
+    const sent = await withApi(exampleApi, async () => {
+      await assert.rejects(live('coverage', 'instagram', '--creator-location', 'United States'), problems(/lock is there/));
+    });
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0]?.method, 'GET');
+    assert.equal(accountReads, 0);
+  });
+
+  it('stops at an explicit invalid token on the initial balance check', async () => {
+    const real = globalThis.fetch;
+    const paths: string[] = [];
+    globalThis.fetch = async (url) => {
+      paths.push(new URL(String(url)).pathname);
+      return Response.json({ error: true, code: 'api_token_invalid' }, { status: 401 });
+    };
+    try {
+      assert.equal(await live('find', 'instagram', '--gender', 'female=60'), 1);
+      assert.match(out(), /api_token_invalid/);
+      assert.deepEqual(paths, ['/v1/user/info']);
+      assert.ok(!existsSync(join(dir, 'output', 'run.lock')));
+    } finally {
+      globalThis.fetch = real;
+    }
   });
 
   it('refuses a blocked output folder or an existing find lock before a free location lookup', async () => {
@@ -1720,6 +1750,28 @@ describe('find-example and other runs in its folder', () => {
     });
     assert.deepEqual(lines, []);
     assert.deepEqual(readdirSync(example(), { recursive: true, encoding: 'utf8' }).sort(), before);
+  });
+
+  it('respects publication through aliases and displays the saved example in a read-only folder', async () => {
+    assert.equal(await go('find-example'), 0);
+    const [file = ''] = readdirSync(example()).filter((name) => name.endsWith('.jsonl'));
+    const other = join(dir, 'other');
+    mkdirSync(other);
+    symlinkSync(example(), join(other, 'alias'));
+    const show = (path: string) => run({ argv: ['reports', path, '1'], env: {}, cwd: other, print });
+    writeFileSync(example('run.lock'), JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }));
+    for (const path of [example(file), join('alias', file)]) {
+      await assert.rejects(show(path), /run\.lock is there/);
+    }
+    rmSync(example('run.lock'));
+    chmodSync(example(), 0o500);
+    try {
+      assert.equal(await go('reports', example(file), '1'), 0);
+      assert.equal(await show(join('alias', file)), 0);
+      assert.ok(!existsSync(example('run.lock')));
+    } finally {
+      chmodSync(example(), 0o700);
+    }
   });
 
   it('does not reset its folder under a reports run on its results, or a second find-example', async () => {
