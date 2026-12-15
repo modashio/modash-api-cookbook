@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -95,7 +95,7 @@ describe('the lock file', () => {
     const ended = endedPid();
     writeFileSync(takeoverFileOf(path), holderText(ended));
     assert.deepEqual(takeLock(path, new Date()), { heldBy: { pid: ended, startedAt: '2026-01-10T09:00:00.000Z' }, file: takeoverFileOf(path), running: false });
-    assert.ok(!existsSync(path));
+    assert.ok(!readdirSync(dir).includes(basename(path)));
     writeFileSync(path, holderText(endedPid()));
     assert.equal((takeLock(path, new Date()) as Held).file, takeoverFileOf(path));
   });

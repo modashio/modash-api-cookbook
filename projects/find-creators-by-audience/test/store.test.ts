@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, fstatSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -28,11 +28,17 @@ describe('the results file', () => {
     const text = [JSON.stringify(creator('1')), 'not json', JSON.stringify(creator('2')), JSON.stringify({ ...creator('1'), rank: 9 }), '{"cut'].join('\n');
     writeFileSync(path, text);
     chmodSync(path, 0o444);
-    const before = statSync(path).mtimeMs;
-    const rows = readRows<Creator>(path, { keyOf: creatorKey, rowIn: creatorIn });
-    assert.deepEqual(rows.map((c) => [c.userId, c.rank]), [['1', 9], ['2', creator('2').rank]]);
-    assert.equal(readFileSync(path, 'utf8'), text);
-    assert.equal(statSync(path).mtimeMs, before);
+    const fd = openSync(path, 'r');
+    try {
+      const before = fstatSync(fd);
+      const rows = readRows<Creator>(path, { keyOf: creatorKey, rowIn: creatorIn });
+      assert.deepEqual(rows.map((c) => [c.userId, c.rank]), [['1', 9], ['2', creator('2').rank]]);
+      assert.equal(readFileSync(fd, 'utf8'), text);
+      assert.equal(fstatSync(fd).mtimeMs, before.mtimeMs);
+      assert.equal(statSync(path).ino, before.ino);
+    } finally {
+      closeSync(fd);
+    }
   });
 
   it('moves a last line a crash cut short to a file of its own before it appends, so every line is a record', () => {
