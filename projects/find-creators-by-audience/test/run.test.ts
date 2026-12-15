@@ -1046,6 +1046,37 @@ describe('command line', () => {
     assert.equal(JSON.parse(readFileSync(side, 'utf8')).pending, undefined);
   });
 
+  it('refuses rows and pending pages copied from a different search on the same platform', async () => {
+    const find = ['find', 'instagram', '--gender', 'female=70'];
+    await go(...find);
+    const path = join(dir, resultsPath());
+    const metadata = path.replace('.jsonl', '.search.json');
+    const before = readFileSync(metadata, 'utf8');
+    const original = readFileSync(path, 'utf8');
+    await go('find', 'instagram', '--gender', 'male=60');
+    const other = readdirSync(dirname(path)).map((file) => join(dirname(path), file)).find((p) => p.endsWith('.jsonl') && p !== path);
+    assert.ok(other);
+    for (const cached of [false, true]) {
+      if (cached) {
+        assert.equal(await go('reports', other, '1'), 0);
+      }
+      const wrong = readFileSync(other, 'utf8');
+      writeFileSync(path, wrong);
+      await assert.rejects(go('reports', path, '1'), problems(/different search/));
+      await assert.rejects(go(...find, '--pages', '2'), problems(/different search/));
+      assert.equal(readFileSync(path, 'utf8'), wrong);
+      assert.equal(readFileSync(metadata, 'utf8'), before);
+    }
+    writeFileSync(path, original);
+    const pending = [JSON.parse(readFileSync(other, 'utf8').split('\n')[0] ?? '')];
+    const mixed = JSON.stringify({ ...JSON.parse(before), pending });
+    writeFileSync(metadata, mixed);
+    await assert.rejects(go('reports', path, '1'), problems(/different search/));
+    await assert.rejects(go(...find), problems(/different search/));
+    assert.equal(readFileSync(path, 'utf8'), original);
+    assert.equal(readFileSync(metadata, 'utf8'), mixed);
+  });
+
   it('rejects directories, malformed rows and unknown fixture IDs before buying a report', async () => {
     assert.equal(await go('find', 'instagram', '--gender', 'female=60'), 0);
     const file = resultsPath();

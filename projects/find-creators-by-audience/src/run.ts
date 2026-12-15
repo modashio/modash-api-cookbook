@@ -604,6 +604,24 @@ async function runFind(session: Session, { source, pages, budget }: FindInput, r
   print(`Search: ${describeBrief(brief)}.`);
   const resultsFile = resultsFileFor(root, brief);
   const shown = relative(cwd, resultsFile);
+  const expected = describeBrief(brief);
+  if (existsSync(resultsFile)) {
+    try {
+      let mismatch = false;
+      readRows(resultsFile, { keyOf: creatorKey, rowIn: (value) => {
+        const row = creatorIn(value);
+        if (row && (row.search !== expected || row.platform !== brief.platform)) {
+          mismatch = true;
+        }
+        return row;
+      } });
+      if (mismatch) {
+        throw new UsageError(`${shown} contains results from a different search. Restore the matching results and search files together.`);
+      }
+    } catch (error) {
+      throw error instanceof UsageError ? error : notWritable(shown, error);
+    }
+  }
   const left = earlierSearch(resultsFile, shown, brief, source.kind === 'mock');
   if (left && (!isEqual(left.brief, brief) || left.mock !== (source.kind === 'mock'))) {
     throw new UsageError(`The saved search for ${shown} has different filters or location IDs. Move the results and search files together before starting a new search.`);
@@ -810,7 +828,12 @@ function readResultsFile({ resultsFile, count: asked, source }: Pick<ReportsInpu
   }
   const fixtures = search.mock ? (source?.kind === 'mock' ? source.fixtures : loadFixtures()) : undefined;
   const ids = fixtures && new Set(fixtures.creators.map(creatorKey));
+  const expected = describeBrief(search.brief);
   const check = (creator: Creator | undefined): Creator | undefined => {
+    if (creator && creator.search !== expected) {
+      problems.push(`${shown} contains a creator from a different search. Restore the matching results and search files together.`);
+      return undefined;
+    }
     if (creator?.platform !== search.brief.platform || (ids && !ids.has(creatorKey(creator)))) {
       return undefined;
     }

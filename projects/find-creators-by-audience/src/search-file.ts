@@ -108,6 +108,10 @@ function stagedSearch(resultsFile: string, current: StoredSearch | undefined, br
 export function recoverSearch(resultsFile: string, brief: ResolvedBrief, mock: boolean): void {
   const current = hasSearch(resultsFile) ? readSearch(resultsFile) : undefined;
   const staged = stagedSearch(resultsFile, current, brief, mock);
+  const selected = staged?.search ?? current;
+  if (selected?.pending?.some((row) => row.platform !== brief.platform || row.search !== describeBrief(brief))) {
+    throw new Error('The saved page contains a creator from a different search. Restore the matching search file');
+  }
   if (staged) {
     recoverJson(staged.path, (value) => isEqual(storedSearchSchema.safeParse(value).data, staged.data), staged.tmp);
   }
