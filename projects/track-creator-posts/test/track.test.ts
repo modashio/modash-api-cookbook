@@ -552,6 +552,22 @@ describe('failures during a run', () => {
     assert.ok(ids(resumed).includes('missing'));
   });
 
+  it('keeps reading when pages overlap during a retry after the clock moved back', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'track-test-'));
+    const refused = new ModashApiError('feed', 400, 'example_code', 'bad cursor');
+    const { feeds } = fakeFeeds(({ cursor }, n) => {
+      if (n === 1) return { posts: [feedPost('first', null)], nextCursor: 'next' };
+      if (n === 2) return refused;
+      if (!cursor) return { posts: [feedPost('a', null)], nextCursor: 'overlap' };
+      if (cursor === 'overlap') return { posts: [feedPost('b', null), feedPost('a', null)], nextCursor: 'last' };
+      return { posts: [feedPost('missing', null)], nextCursor: null };
+    });
+    await checkCreators(trackerFor(feeds, dir), [TECH], CHECK);
+    const resumed = trackerFor(feeds, dir, new Date(daysAgo(1)));
+    await checkCreators(resumed, [TECH], CHECK);
+    assert.ok(ids(resumed).includes('missing'));
+  });
+
   it('recognizes a refused history cursor after another page appears before it', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'track-test-'));
     const refused = new ModashApiError('feed', 400, 'example_code', 'bad cursor');

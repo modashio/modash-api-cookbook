@@ -246,6 +246,9 @@ async function checkCreator(tracker: Tracker, creator: Creator, state: CreatorSt
   const account = accountOf(creator, state);
   const seen = new Set<string>();
   let cursor: string | undefined;
+  if (state.pendingCheck && tracker.now.getTime() < Date.parse(state.pendingCheck.startedAt)) {
+    state.pendingCheck.startedAt = tracker.now.toISOString();
+  }
 
   for (;;) {
     const page = await tracker.feeds.readPage(creator.platform, account, cursor);
@@ -257,7 +260,7 @@ async function checkCreator(tracker: Tracker, creator: Creator, state: CreatorSt
     }
     if (report.pages === maxPages) {
       if (state.pendingCheck) {
-        state.pendingCheck = { ...state.pendingCheck, startedAt: pendingStart(state, tracker.now), cappedAt: maxPages };
+        state.pendingCheck.cappedAt = maxPages;
       }
       report.notes.push(`read ${pagesText(maxPages)} and the last one still held new or recent posts, so older ones may be missing. Raise --max-pages, check more often, or run pull-history.`);
       break;
@@ -364,13 +367,10 @@ function accountOf(creator: Creator, state: CreatorState): string {
 
 const stateOf = (tracker: Pick<Tracker, 'states'>, creator: Creator): CreatorState => tracker.states.get(creatorKey(creator)) ?? newState(creator);
 
-const pendingStart = ({ pendingCheck }: CreatorState, now: Date): string =>
-  pendingCheck && Date.parse(pendingCheck.startedAt) < now.getTime() ? pendingCheck.startedAt : now.toISOString();
-
 function recordFailure(tracker: Tracker, command: 'check' | 'pull-history', state: CreatorState, pages: number, refusal: boolean): CreatorError['recovery'] {
   if (command === 'check' && pages > 0) {
     const refusedBefore = state.pendingCheck?.cursorRefused ?? false;
-    state.pendingCheck = { startedAt: pendingStart(state, tracker.now), cursorRefused: refusedBefore || refusal };
+    state.pendingCheck = { startedAt: state.pendingCheck?.startedAt ?? tracker.now.toISOString(), cursorRefused: refusedBefore || refusal };
     tracker.states.put([state]);
     if (refusal) {
       return refusedBefore ? 'pause' : 'restart';
