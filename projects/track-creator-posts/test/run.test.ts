@@ -276,11 +276,49 @@ describe('a run with a token, answered by a stand-in for fetch', () => {
     });
   });
 
+  for (const command of ['check', 'pull-history']) {
+    it(`${command} warns about repeat costs and advises pausing after a second cursor refusal`, async () => {
+      const cwd = folder('platform,handle\ninstagram,example_baker\n');
+      const answer = (url: URL) => url.searchParams.has('after')
+        ? { status: 400, body: { error: true, code: 'example_code', message: 'bad cursor' } }
+        : { status: 200, body: { items: [{ pk: '1' }], more_available: true, end_cursor: 'next' } };
+      await withFetch(answer, async () => {
+        const first = await runIn(cwd, [command, 'creators.csv'], TOKEN);
+        assert.equal(first.code, 1);
+        assert.match(first.out, /Try once more .*Each page read again from the top costs another request/);
+        assert.match(first.out, /--max-requests 100, each run can send at most 100 requests/);
+        const second = await runIn(cwd, [command, 'creators.csv'], TOKEN);
+        assert.equal(second.code, 1);
+        assert.match(second.out, /Remove the affected rows from scheduled runs/);
+        assert.match(second.out, /error: instagram @example_baker:/);
+        assert.doesNotMatch(second.out, /Run the same command again|Try once more|Fix the handle/);
+      });
+    });
+  }
+
+  it('keeps a repeatedly refused creator out of the advice after a budget stop', async () => {
+    const cwd = folder();
+    const answer = (url: URL) => url.searchParams.has('after')
+      ? { status: 400, body: { error: true, code: 'example_code', message: 'bad cursor' } }
+      : { status: 200, body: { items: [{ pk: '1' }], more_available: true, end_cursor: 'next' } };
+    await withFetch(answer, async () => {
+      const args = ['check', 'creators.csv', '--max-requests', '12'];
+      await runIn(cwd, args, TOKEN);
+      const { code, out } = await runIn(cwd, args, TOKEN);
+      assert.equal(code, 1);
+      assert.match(out, /Remove the affected rows from scheduled runs/);
+      assert.match(out, /1 creator not finished/);
+      assert.match(out, /--max-requests 12, each run can send at most 12 requests/);
+      assert.match(out, /only the unfinished rows/);
+      assert.doesNotMatch(out, /same command|Try once more/);
+    });
+  });
+
   it('says to fix the problem first when the API refuses the token', async () => {
     await withFetch(() => ({ status: 401, body: { error: true, code: 'api_token_invalid', message: 'invalid' } }), async () => {
       const { code, out } = await runIn(folder(), ['check', 'creators.csv'], TOKEN);
       assert.equal(code, 1);
-      assert.match(out, /Once the problem above is fixed, the same command carries on from there\.$/);
+      assert.match(out, /Fix the problem above first\./);
       assert.doesNotMatch(out, /Run the same command again/);
     });
   });

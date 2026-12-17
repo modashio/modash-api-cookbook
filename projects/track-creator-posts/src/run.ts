@@ -3,7 +3,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
-import { compact, countBy, partition, sumBy } from 'lodash-es';
+import { compact, countBy, groupBy, sumBy } from 'lodash-es';
 import * as z from 'zod';
 
 import { type CampaignPost, campaignPosts, type Term, termOf } from './campaign.js';
@@ -208,15 +208,13 @@ async function runTracking(input: Input, source: Exclude<Source, { kind: 'none' 
     ? new ModashClient(mockTransport(source.fixtures, () => now), { spacingMs: 0, budget: settings.budget })
     : new ModashClient(liveTransport(source.apiToken), { budget: settings.budget });
   const shown = relative(cwd, files.posts);
-  const rerun =
-    command === 'pull-history'
-      ? 'Run the same command again to carry on from the page where each creator stopped.'
-      : 'Run the same command again to check the creators this run did not finish.';
+  const rerun = 'Handle failed rows separately. Continue with only the unfinished rows that did not fail.';
+  const limit = `With --max-requests ${settings.budget}, each run can send at most ${count(settings.budget, 'request')}.`;
   // A bad token, no credits or a plan without the endpoint fails every request until the user fixes it.
   const ending = (next = rerun) =>
     mock
       ? `Mock mode: nothing was sent. A run with a token sends ${count(client.sent, 'request')} up to this point. A mock run starts over each time, so a rerun does not carry on from ${shown}.`
-      : `${requestsLine(client)} Every page answered so far is in ${shown}. ${next}`;
+      : `${requestsLine(client)} Every page answered so far is in ${shown}. ${limit} ${next}`;
 
   // Read before the first request, so a request with no answer can be checked against the account's count at the end.
   const countBefore = mock ? undefined : await client.requestCount();
@@ -243,13 +241,17 @@ async function runTracking(input: Input, source: Exclude<Source, { kind: 'none' 
   }
   if (outcome.stoppedBy) {
     print(stopReason(outcome));
-    print(ending(stopsUntilFixed(outcome) ? 'Once the problem above is fixed, the same command carries on from there.' : rerun));
+    const fix = stopsUntilFixed(outcome) ? 'Fix the problem above first. ' : '';
+    print(ending(fix + rerun));
     await printCount();
     return 1;
   }
   const stored = `${count(stores.posts.all().length, 'post')} in ${shown}.`;
   if (!mock) {
     print(`${stored} ${requestsLine(client)}`);
+    if (outcome.errors.some(({ recovery }) => recovery === 'retry' || recovery === 'restart')) {
+      print(limit);
+    }
     await printCount();
   } else {
     const why = source.byDefault ? ', because no token is set' : '';
@@ -634,9 +636,17 @@ function outcomeSummary({ reports, skipped, errors, notReached }: TrackOutcome, 
   } else if (errors.length === 0 && notReached === 0) {
     lines.push('Nothing to do.');
   }
-  const [retry, refused] = partition(errors, 'rerunHelps');
+  const { retry = [], 'fix-account': refused = [], restart = [], pause = [] } = groupBy(errors, 'recovery');
+  if (restart.length > 0) {
+    lines.push(`${count(restart.length, 'creator')} failed. The API refused a request with a cursor. Try once more with just the affected rows in a separate CSV. Each page read again from the top costs another request.`);
+    lines.push(...restart.map(({ message }) => `  error: ${message}`));
+  }
+  if (pause.length > 0) {
+    lines.push(`${count(pause.length, 'creator')} failed. The API refused a request with a cursor again. Remove the affected rows from scheduled runs and investigate before spending more requests.`);
+    lines.push(...pause.map(({ message }) => `  error: ${message}`));
+  }
   if (retry.length > 0) {
-    lines.push(`${count(retry.length, 'creator')} failed. Run the same command again to ask for ${retry.length === 1 ? 'it' : 'them'}.`);
+    lines.push(`${count(retry.length, 'creator')} failed. Run the command again with just ${retry.length === 1 ? 'this row' : 'these rows'}.`);
     lines.push(...retry.map(({ message }) => `  error: ${message}`));
   }
   if (refused.length > 0) {
