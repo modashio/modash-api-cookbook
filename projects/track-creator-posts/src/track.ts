@@ -412,9 +412,10 @@ async function eachCreator(
         throw error;
       }
       unfinished('failed');
-      // A refused saved cursor is dropped, so the next run asks by handle or id again and may well succeed.
+      // A later page uses a cursor even if the run started without one. Its refusal does not rule out the account.
       const cursorDropped = before.history.cursor !== null && stateOf(tracker, creator).history.cursor === null;
-      outcome.errors.push({ message: `${creatorLabel(creator)}: ${error.message}`, rerunHelps: !(error instanceof ModashApiError && error.isRefusal) || cursorDropped });
+      const accountRefused = error instanceof ModashApiError && error.isRefusal && report.pages === 0 && !cursorDropped;
+      outcome.errors.push({ message: `${creatorLabel(creator)}: ${error.message}`, rerunHelps: !accountRefused });
       failedInARow = isOutage(error) ? failedInARow + 1 : 0;
       if (failedInARow === MAX_FAILED_IN_A_ROW) {
         return { ...outcome, notReached: left - 1, stoppedBy: error, failedInARow };

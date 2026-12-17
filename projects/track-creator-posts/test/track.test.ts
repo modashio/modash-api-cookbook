@@ -467,6 +467,24 @@ describe('a creator who changes handle', () => {
 describe('failures during a run', () => {
   const many = (n: number): Creator[] => Array.from({ length: n }, (_, i) => ({ platform: 'instagram', handle: `example_${i}`, everyHours: undefined }));
 
+  for (const command of ['pull-history', 'check']) {
+    it(`${command} can retry when the API refuses a cursor from the same run`, async () => {
+      const posts = [feedPost('p2', daysAgo(1)), feedPost('p1', daysAgo(2))];
+      const refused = new ModashApiError('raw/ig/user-feed', 400, 'example_code', 'bad cursor');
+      const { feeds, calls } = fakeFeeds((call, n) => (n === 2 ? refused : paged(posts, 1)(call)));
+      const dir = mkdtempSync(join(tmpdir(), 'track-test-'));
+      const run = (tracker: Tracker) => command === 'check' ? checkCreators(tracker, [BAKER], CHECK) : pullHistory(tracker, [BAKER], { maxPages: 3 });
+
+      const failed = await run(trackerFor(feeds, dir));
+      assert.deepEqual(failed.errors.map((e) => e.rerunHelps), [true]);
+
+      const resumed = trackerFor(feeds, dir);
+      await run(resumed);
+      assert.deepEqual(calls.map((c) => c.cursor), [undefined, '1', undefined, '1']);
+      assert.deepEqual(ids(resumed), ['p2', 'p1']);
+    });
+  }
+
   it('does not mark a creator checked when a request got no answer', async () => {
     const { feeds } = fakeFeeds(() => new NoAnswerError('raw/ig/user-feed', new Error('timeout')));
     const tracker = trackerFor(feeds);
