@@ -3,7 +3,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
-import { compact, countBy, partition, sumBy } from 'lodash-es';
+import { compact, countBy, groupBy, sumBy } from 'lodash-es';
 import * as z from 'zod';
 
 import { type CampaignPost, campaignPosts, type Term, termOf } from './campaign.js';
@@ -634,9 +634,17 @@ function outcomeSummary({ reports, skipped, errors, notReached }: TrackOutcome, 
   } else if (errors.length === 0 && notReached === 0) {
     lines.push('Nothing to do.');
   }
-  const [retry, refused] = partition(errors, 'rerunHelps');
+  const { retry = [], 'fix-account': refused = [], restart = [], pause = [] } = groupBy(errors, 'recovery');
+  if (restart.length > 0) {
+    lines.push(`${count(restart.length, 'creator')} failed. The API refused a request with a cursor. Try once more with just the affected rows in a separate CSV. Each page read again from the top costs another request.`);
+    lines.push(...restart.map(({ message }) => `  error: ${message}`));
+  }
+  if (pause.length > 0) {
+    lines.push(`${count(pause.length, 'creator')} failed. The API refused a request with a cursor again. Remove the affected rows from scheduled runs and investigate before spending more requests.`);
+    lines.push(...pause.map(({ message }) => `  error: ${message}`));
+  }
   if (retry.length > 0) {
-    lines.push(`${count(retry.length, 'creator')} failed. Run the same command again to ask for ${retry.length === 1 ? 'it' : 'them'}.`);
+    lines.push(`${count(retry.length, 'creator')} failed. Run the command again with just ${retry.length === 1 ? 'this row' : 'these rows'}.`);
     lines.push(...retry.map(({ message }) => `  error: ${message}`));
   }
   if (refused.length > 0) {

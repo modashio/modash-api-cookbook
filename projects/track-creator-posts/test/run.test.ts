@@ -276,6 +276,25 @@ describe('a run with a token, answered by a stand-in for fetch', () => {
     });
   });
 
+  for (const command of ['check', 'pull-history']) {
+    it(`${command} warns about repeat costs and advises pausing after a second cursor refusal`, async () => {
+      const cwd = folder('platform,handle\ninstagram,example_baker\n');
+      const answer = (url: URL) => url.searchParams.has('after')
+        ? { status: 400, body: { error: true, code: 'example_code', message: 'bad cursor' } }
+        : { status: 200, body: { items: [{ pk: '1' }], more_available: true, end_cursor: 'next' } };
+      await withFetch(answer, async () => {
+        const first = await runIn(cwd, [command, 'creators.csv'], TOKEN);
+        assert.equal(first.code, 1);
+        assert.match(first.out, /Try once more .*Each page read again from the top costs another request/);
+        const second = await runIn(cwd, [command, 'creators.csv'], TOKEN);
+        assert.equal(second.code, 1);
+        assert.match(second.out, /Remove the affected rows from scheduled runs/);
+        assert.match(second.out, /error: instagram @example_baker:/);
+        assert.doesNotMatch(second.out, /Run the same command again|Try once more|Fix the handle/);
+      });
+    });
+  }
+
   it('says to fix the problem first when the API refuses the token', async () => {
     await withFetch(() => ({ status: 401, body: { error: true, code: 'api_token_invalid', message: 'invalid' } }), async () => {
       const { code, out } = await runIn(folder(), ['check', 'creators.csv'], TOKEN);

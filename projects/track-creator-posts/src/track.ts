@@ -42,6 +42,7 @@ const creatorStateSchema = z.object({
   /** The username the feed last showed for `userId`. */
   username: z.string().nullable(),
   history: z.object({
+    refusedPage: z.number().int().positive().optional(),
     pages: z.number().int().min(0),
     /** Where the next page starts, and the account value that cursor was issued for. Null before the first page and after the last. */
     cursor: z.string().nullable(),
@@ -51,6 +52,8 @@ const creatorStateSchema = z.object({
     /** The newest post on the last page read: everything newer is stored. */
     through: time.nullable(),
   }),
+  /** Posts first seen during an unfinished check cannot tell us where to stop on a rerun. */
+  pendingCheck: z.object({ startedAt: time, cursorRefused: z.boolean() }).optional(),
   /** When the last finished check started. */
   checkedAt: time.nullable(),
 });
@@ -94,8 +97,7 @@ export interface CreatorReport {
 export interface CreatorError {
   /** The creator and what went wrong. */
   message: string;
-  /** False when the API refused the account itself, so the same request fails again: the row needs fixing. */
-  rerunHelps: boolean;
+  recovery: 'retry' | 'fix-account' | 'restart' | 'pause';
 }
 
 export interface TrackOutcome {
@@ -140,7 +142,7 @@ export interface HistoryOptions {
 export function pullHistory(tracker: Tracker, creators: Creator[], options: HistoryOptions): Promise<TrackOutcome> {
   const todo = withHistoryLeft(tracker, creators, options);
   // A history pull saves its place after every page, so it can start a creator with one request left.
-  return eachCreator(tracker, todo, creators.length - todo.length, 1, (creator, state, report) => pullCreatorHistory(tracker, creator, state, report, options));
+  return eachCreator(tracker, todo, creators.length - todo.length, 'pull-history', 1, (creator, state, report) => pullCreatorHistory(tracker, creator, state, report, options));
 }
 
 /** The creators the history pull still has pages to read for. */
@@ -163,7 +165,7 @@ async function pullCreatorHistory(tracker: Tracker, creator: Creator, state: Cre
       return 'stopped';
     }
     const sent = history.cursor ?? undefined;
-    const page = await readHistoryPage(tracker, creator, state, account, sent);
+    const page = await tracker.feeds.readPage(creator.platform, account, sent);
     if (account.startsWith('@') && handleChangedOwner(creator, state, page)) {
       // The saved cursor was issued for the handle. The page is not stored, and the next run starts again by id.
       state.history = { ...history, pages: 0, cursor: null, account: null };
@@ -182,6 +184,9 @@ async function pullCreatorHistory(tracker: Tracker, creator: Creator, state: Cre
     history.through = stored.newest ?? history.through;
     history.account = account;
     history.ended = page.nextCursor === null || page.nextCursor === sent || repeats(page, seen);
+    if (history.ended || history.pages === history.refusedPage) {
+      delete history.refusedPage;
+    }
     history.cursor = history.ended ? null : page.nextCursor;
     tracker.states.put([state]);
   }
@@ -198,20 +203,6 @@ async function pullCreatorHistory(tracker: Tracker, creator: Creator, state: Cre
 /** True when the page shows a post under the creator's handle from an account other than the one already known for it. */
 const handleChangedOwner = (creator: Creator, state: CreatorState, page: FeedPage): boolean =>
   state.userId !== null && page.posts.some((post) => post.owner?.username?.toLowerCase() === creator.handle && !!post.owner.userId && post.owner.userId !== state.userId);
-
-/** Reads one history page. When a saved cursor is refused, it is dropped, so the next run starts this creator from the newest post. */
-async function readHistoryPage(tracker: Tracker, creator: Creator, state: CreatorState, account: string, cursor: string | undefined): Promise<FeedPage> {
-  try {
-    return await tracker.feeds.readPage(creator.platform, account, cursor);
-  } catch (error) {
-    // A token or plan problem says nothing about the cursor, so the cursor is kept for the next run.
-    if (cursor !== undefined && error instanceof ModashApiError && error.isRefusal && !error.isFatal) {
-      state.history = { ...state.history, pages: 0, cursor: null, account: null };
-      tracker.states.put([state]);
-    }
-    throw error;
-  }
-}
 
 export interface CheckOptions {
   /** The most pages to read per creator in one check. */
@@ -230,7 +221,7 @@ export interface CheckOptions {
  */
 export function checkCreators(tracker: Tracker, creators: Creator[], options: CheckOptions): Promise<TrackOutcome> {
   const todo = dueCreators(tracker, creators, options);
-  return eachCreator(tracker, todo, creators.length - todo.length, mostRequestsPerCheck(options.maxPages), (creator, state, report) => checkCreator(tracker, creator, state, report, options));
+  return eachCreator(tracker, todo, creators.length - todo.length, 'check', mostRequestsPerCheck(options.maxPages), (creator, state, report) => checkCreator(tracker, creator, state, report, options));
 }
 
 /** A check has no place to carry on from, so it starts a creator only when the budget covers every page it may read, each sent as often as the client may send it. */
@@ -241,9 +232,9 @@ export const dueCreators = (tracker: Pick<Tracker, 'states' | 'now'>, creators: 
   creators.filter((creator) => all || isDue(tracker, creator, everyHours));
 
 function isDue(tracker: Pick<Tracker, 'states' | 'now'>, creator: Creator, everyHours: number): boolean {
-  const { checkedAt } = stateOf(tracker, creator);
+  const { checkedAt, pendingCheck } = stateOf(tracker, creator);
   const interval = (creator.everyHours ?? everyHours) * HOUR_MS;
-  if (checkedAt === null) {
+  if (pendingCheck || checkedAt === null) {
     return true;
   }
   const since = tracker.now.getTime() - Date.parse(checkedAt);
@@ -272,6 +263,7 @@ async function checkCreator(tracker: Tracker, creator: Creator, state: CreatorSt
   if (report.newPosts + report.refreshed === 0) {
     report.notes.push(NO_POSTS_NOTE);
   }
+  delete state.pendingCheck;
   state.checkedAt = tracker.now.toISOString();
   tracker.states.put([state]);
   return 'done';
@@ -316,7 +308,8 @@ function storePage(tracker: Tracker, creator: Creator, state: CreatorState, page
   }
 
   const last = rows.at(-1);
-  const lastWasStored = before.at(-1) !== undefined;
+  const previous = before.at(-1);
+  const lastWasStored = previous !== undefined && (!state.pendingCheck || Date.parse(previous.firstSeenAt) < Date.parse(state.pendingCheck.startedAt));
   return {
     newest: max(rows.map((row) => row.postedAt)) ?? null,
     endsOnOldPost: (updateDays) =>
@@ -368,6 +361,24 @@ function accountOf(creator: Creator, state: CreatorState): string {
 
 const stateOf = (tracker: Pick<Tracker, 'states'>, creator: Creator): CreatorState => tracker.states.get(creatorKey(creator)) ?? newState(creator);
 
+function recordFailure(tracker: Tracker, command: 'check' | 'pull-history', state: CreatorState, pages: number, refusal: boolean): CreatorError['recovery'] {
+  if (command === 'check' && pages > 0) {
+    const pending = state.pendingCheck ?? { startedAt: tracker.now.toISOString(), cursorRefused: false };
+    state.pendingCheck = { ...pending, cursorRefused: pending.cursorRefused || refusal };
+    tracker.states.put([state]);
+    if (refusal) {
+      return pending.cursorRefused ? 'pause' : 'restart';
+    }
+  }
+  if (command === 'pull-history' && refusal && state.history.cursor !== null) {
+    const { history } = state;
+    state.history = { ...history, pages: 0, cursor: null, account: null, refusedPage: history.pages + 1 };
+    tracker.states.put([state]);
+    return history.refusedPage ? 'pause' : 'restart';
+  }
+  return refusal ? 'fix-account' : 'retry';
+}
+
 /**
  * Runs `work` for one creator after another, starting a creator only when `needs` requests are left. A failed creator
  * is listed and the run goes on, unless the failure would repeat for everyone. A creator the run read pages for is
@@ -377,6 +388,7 @@ async function eachCreator(
   tracker: Tracker,
   todo: Creator[],
   skipped: number,
+  command: 'check' | 'pull-history',
   needs: number,
   work: (creator: Creator, state: CreatorState, report: CreatorReport) => Promise<'done' | 'stopped'>,
 ): Promise<TrackOutcome> {
@@ -399,23 +411,22 @@ async function eachCreator(
         tracker.onCreator?.(report);
       }
     };
-    const before = stateOf(tracker, creator);
+    const state = structuredClone(stateOf(tracker, creator));
     let result: 'done' | 'stopped';
     try {
-      result = await work(creator, structuredClone(before), report);
+      result = await work(creator, state, report);
     } catch (error) {
       if (stopsTheRun(error)) {
+        recordFailure(tracker, command, state, report.pages, false);
         unfinished('stopped');
         return { ...outcome, notReached: left, stoppedBy: error };
       }
       if (!(error instanceof ModashApiError) && !(error instanceof NoAnswerError)) {
         throw error;
       }
+      const recovery = recordFailure(tracker, command, state, report.pages, error instanceof ModashApiError && error.isRefusal);
       unfinished('failed');
-      // A later page uses a cursor even if the run started without one. Its refusal does not rule out the account.
-      const cursorDropped = before.history.cursor !== null && stateOf(tracker, creator).history.cursor === null;
-      const accountRefused = error instanceof ModashApiError && error.isRefusal && report.pages === 0 && !cursorDropped;
-      outcome.errors.push({ message: `${creatorLabel(creator)}: ${error.message}`, rerunHelps: !accountRefused });
+      outcome.errors.push({ message: `${creatorLabel(creator)}: ${error.message}`, recovery });
       failedInARow = isOutage(error) ? failedInARow + 1 : 0;
       if (failedInARow === MAX_FAILED_IN_A_ROW) {
         return { ...outcome, notReached: left - 1, stoppedBy: error, failedInARow };

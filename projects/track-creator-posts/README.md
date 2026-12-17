@@ -118,7 +118,7 @@ schedule and numbers read again show only in `track-example`, or with a token.
 - **Budget.** Every request the tool sends counts against `--max-requests`, a retry included. Before it starts, the run prints the most requests it can send. It stops before the request that would go over. `check` starts a creator only when the budget left covers `--max-pages` pages sent four times each, so the budget never cuts a check off partway, which would mean paying for its pages again. For the default 3 pages, `--max-requests` must be 12 or more.
 - **Results** go to `output/posts.jsonl`, one record per post, and `output/creators.jsonl`, one record per creator with what the tool remembers about it. During a run the tool adds a line each time it reads a post or a creator; the next `pull-history` or `check` starts by rewriting both files to the latest line each. `find` only reads them.
 - **Mock files.** Every mock run writes `output/mock-posts.jsonl` and `output/mock-creators.jsonl` and starts them over each time. Its last line says how many requests a run with a token sends for the same work, also when it stops early.
-- **Resume.** Run the same command again. `pull-history` carries on from the page where it stopped, and `check` skips the creators it already checked in this interval.
+- **Resume.** After a budget stop or Ctrl-C, run the same command again. `pull-history` continues from its saved cursor. `check` skips creators it finished in this interval.
 - **Ctrl-C.** `pull-history` lets the request in progress finish, retries included, and stores its page. `check` finishes the creator in progress, so no page is read twice. Then the run stops and prints what it sent. Press Ctrl-C again, a second or more later, to stop at once.
 - **One run at a time.** `pull-history`, `check` and `track-example` hold `output/run.lock` for the whole run, or `output/mock-run.lock` in mock mode, so two runs never write the same files. The file holds the run's process id and start time, and is removed when the run ends, also after an error or Ctrl-C. A second run while the first is going stops with exit 2 and names the file. If the run named in the file is no longer alive, the next run takes the lock over and says so.
 - **Keep the output private.** `output/` holds creators' posts, captions and numbers next to your list, and a run prints handles in the terminal. `output/` is gitignored. Do not commit, share or screen-record either.
@@ -270,7 +270,7 @@ A check reads a feed from the top. `storePage()` gives a post it has not seen a 
 writes the numbers of a post it has seen over the stored ones. A number, a caption or tags the feed
 no longer returns keep their stored value; an empty caption or tag list counts as not returned.
 
-The check stops at the first page that ends on a post already stored and older than `--update-days`. An empty page that gives a next page does not stop it: the check reads on, up to `--max-pages`, as `pull-history` does.
+The check stops at the first page that ends on a previously stored post older than `--update-days` or with no date. If a later request failed, the next check starts at the top to catch new posts. Posts first seen during the unfinished check do not stop it. The same `--max-pages` limit applies. An empty page that gives a next page does not stop it: the check reads on, up to `--max-pages`, as `pull-history` does.
 
 So a post's likes, comments and views are read again on every check for its first 7 days, and after
 that only while it is still on a page the check reads. Set `--update-days 0` to read numbers only
@@ -345,10 +345,10 @@ costs in money depends on your plan: see the
 - **A deleted post.** Its record stays in the file with its last numbers. The tool does not look for posts that have gone.
 - **A post from another account in a creator's feed.** Every post a feed returns is stored under the creator whose feed returned it. A post in two listed creators' feeds is stored twice, once under each.
 - **A campaign post `find` misses.** `find` reads captions, Instagram tags and YouTube titles. A post with no hashtag, mention or keyword in them is not found.
-- **A stored cursor the API refuses.** `pull-history` drops it, lists the creator as failed, and starts that creator from the newest post on the next run.
+- **A request with a cursor the API refuses.** Both `pull-history` and `check` start that creator from the newest page on the next run. Each page read again costs another request. Try once with just that row in a separate CSV. If it fails again, leave the row out of scheduled runs while you investigate. The tool does not pause it for you.
 - **A line the tool cannot read.** A line cut off by a crash, or edited by hand, stays in the file and is ignored. A post on it is stored again when a feed next returns it. A creator on it goes back to its last whole line, so the page read since then is read again. With no whole line, the creator starts over: history from the newest page, and checked as new.
 - **`Another run ... is using the output files`.** A run already holds the lock: wait for it to end. If no run is going, for example after the machine restarted, delete the lock file the message names and run the command again. A scheduler that starts `check` while the last one is still going gets this message and exit 2, and the next scheduled run goes on as usual.
-- **A run stopped partway.** Every answered page is already stored. Run the same command again. Each run starts with the full budget.
+- **A run stopped partway.** Every answered page is already stored. Follow the advice for each failure before you restart. Each run starts with the full budget.
 - **A handle mock mode does not know.** Mock mode answers only for the invented creators in `fixtures/demo-feeds.json`. A row with any other handle stops a mock `pull-history` or `check` before it starts, and is listed with the creators mock mode knows.
 
 ## Files

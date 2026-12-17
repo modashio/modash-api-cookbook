@@ -231,7 +231,7 @@ describe('pulling history', () => {
     const dir = mkdtempSync(join(tmpdir(), 'track-test-'));
     await pullHistory(trackerFor(feeds, dir), [BAKER], { maxPages: 1 });
     const failed = await pullHistory(trackerFor(feeds, dir), [BAKER], { maxPages: 5 });
-    assert.deepEqual(failed.errors.map((e) => e.rerunHelps), [true]);
+    assert.deepEqual(failed.errors.map((e) => e.recovery), ['restart']);
     await pullHistory(trackerFor(feeds, dir), [BAKER], { maxPages: 5 });
     assert.deepEqual(calls.map((c) => c.cursor), [undefined, '3', undefined, '3', '6']);
   });
@@ -285,6 +285,18 @@ describe('checking for new posts', () => {
     const outcome = await checkCreators(tracker, [BAKER], CHECK);
     assert.equal(calls.length, 2);
     assert.equal(outcome.reports[0]!.newPosts, 5);
+  });
+
+  it('stops recovery at an old post saved before the interrupted check', async () => {
+    const feed = paged([feedPost('fresh', daysAgo(10)), ...old], 1);
+    const { tracker, dir, feeds, calls } = await withHistory((call, n) =>
+      n === 2 ? new ModashApiError('feed', 400, 'example_code', 'bad cursor') : feed(call),
+    );
+    await checkCreators(tracker, [BAKER], CHECK);
+    const resumed = trackerFor(feeds, dir, new Date(NOW.getTime() + DAY));
+    await checkCreators(resumed, [BAKER], CHECK);
+    assert.deepEqual(calls.map((c) => c.cursor), [undefined, '1', undefined, '1']);
+    assert.deepEqual(state(resumed, BAKER).history, state(tracker, BAKER).history);
   });
 
   it('keeps reading while a page ends on a stored post inside the update window', async () => {
@@ -458,7 +470,7 @@ describe('a creator who changes handle', () => {
     const tracker = trackerFor(feeds);
     const outcome = await checkCreators(tracker, [BAKER, RUNNER], CHECK);
     assert.match(outcome.errors[0]!.message, /^instagram @example_baker: .*HTTP 404/);
-    assert.equal(outcome.errors[0]!.rerunHelps, false);
+    assert.equal(outcome.errors[0]!.recovery, 'fix-account');
     assert.equal(outcome.reports.length, 1);
     assert.equal(tracker.states.get(creatorKey(BAKER)), undefined);
   });
@@ -466,6 +478,31 @@ describe('a creator who changes handle', () => {
 
 describe('failures during a run', () => {
   const many = (n: number): Creator[] => Array.from({ length: n }, (_, i) => ({ platform: 'instagram', handle: `example_${i}`, everyHours: undefined }));
+
+  for (const [creator, postedAt] of [[BAKER, daysAgo(10)], [TECH, null]] as const) {
+    it(`reaches the missing ${creator.platform} page after two interrupted checks and a new post`, async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'track-test-'));
+      const posts = [feedPost('first', postedAt), feedPost('missing', postedAt)];
+      const refused = new ModashApiError('feed', 400, 'example_code', 'bad cursor');
+      const { feeds, calls } = fakeFeeds((call, n) => n === 2 || n === 4 ? refused : paged(posts, 1)(call));
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const failed = await checkCreators(trackerFor(feeds, dir), [creator], CHECK);
+        assert.equal(failed.errors.length, 1);
+        assert.equal(state(trackerFor(feeds, dir), creator).checkedAt, null);
+      }
+
+      posts.unshift(feedPost('new', postedAt));
+      const resumed = trackerFor(feeds, dir);
+      const outcome = await checkCreators(resumed, [creator], CHECK);
+      assert.deepEqual(calls.map((c) => c.cursor), [undefined, '1', undefined, '1', undefined, '1', '2']);
+      assert.deepEqual(outcome.reports.map((r) => [r.newPosts, r.refreshed]), [[2, 1]]);
+      assert.ok(ids(resumed).includes('missing'));
+      assert.equal(state(resumed, creator).checkedAt, NOW.toISOString());
+
+      const next = await checkCreators(trackerFor(feeds, dir), [creator], { ...CHECK, all: true });
+      assert.equal(next.reports[0]!.pages, 1);
+    });
+  }
 
   for (const command of ['pull-history', 'check']) {
     it(`${command} can retry when the API refuses a cursor from the same run`, async () => {
@@ -476,7 +513,7 @@ describe('failures during a run', () => {
       const run = (tracker: Tracker) => command === 'check' ? checkCreators(tracker, [BAKER], CHECK) : pullHistory(tracker, [BAKER], { maxPages: 3 });
 
       const failed = await run(trackerFor(feeds, dir));
-      assert.deepEqual(failed.errors.map((e) => e.rerunHelps), [true]);
+      assert.deepEqual(failed.errors.map((e) => e.recovery), ['restart']);
 
       const resumed = trackerFor(feeds, dir);
       await run(resumed);
@@ -489,7 +526,7 @@ describe('failures during a run', () => {
     const { feeds } = fakeFeeds(() => new NoAnswerError('raw/ig/user-feed', new Error('timeout')));
     const tracker = trackerFor(feeds);
     const outcome = await checkCreators(tracker, [BAKER], CHECK);
-    assert.deepEqual(outcome.errors.map((e) => e.rerunHelps), [true]);
+    assert.deepEqual(outcome.errors.map((e) => e.recovery), ['retry']);
     assert.equal(tracker.states.get(creatorKey(BAKER)), undefined);
   });
 
