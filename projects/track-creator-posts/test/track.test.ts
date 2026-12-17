@@ -522,6 +522,49 @@ describe('failures during a run', () => {
     });
   }
 
+  it('keeps the unfinished check across a page cap and resumes immediately with a higher cap', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'track-test-'));
+    const posts = [feedPost('first', null), feedPost('missing', null)];
+    const refused = new ModashApiError('feed', 400, 'example_code', 'bad cursor');
+    const { feeds, calls } = fakeFeeds((call, n) => n === 2 ? refused : paged(posts, 1)(call));
+    const check = (maxPages: number) => checkCreators(trackerFor(feeds, dir), [TECH], { ...CHECK, maxPages });
+    await check(2);
+    posts.unshift(feedPost('new', null));
+    const capped = await check(2);
+    assert.match(capped.reports[0]!.notes.join(' '), /Raise --max-pages/);
+    assert.equal((await check(2)).skipped, 1);
+    await check(3);
+    assert.ok(ids(trackerFor(feeds, dir)).includes('missing'));
+    assert.equal((await check(4)).skipped, 1);
+    assert.deepEqual(calls.map((c) => c.cursor), [undefined, '1', undefined, '1', undefined, '1', '2']);
+  });
+
+  it('keeps the earliest unfinished check when the clock moves back', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'track-test-'));
+    const posts = [feedPost('first', null), feedPost('missing', null)];
+    const refused = new ModashApiError('feed', 400, 'example_code', 'bad cursor');
+    const { feeds } = fakeFeeds((call, n) => n === 2 || n === 4 ? refused : paged(posts, 1)(call));
+    await checkCreators(trackerFor(feeds, dir), [TECH], CHECK);
+    posts.unshift(feedPost('new', null));
+    await checkCreators(trackerFor(feeds, dir, new Date(daysAgo(1))), [TECH], CHECK);
+    const resumed = trackerFor(feeds, dir, new Date(daysAgo(-1)));
+    await checkCreators(resumed, [TECH], CHECK);
+    assert.ok(ids(resumed).includes('missing'));
+  });
+
+  it('recognizes a refused history cursor after another page appears before it', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'track-test-'));
+    const refused = new ModashApiError('feed', 400, 'example_code', 'bad cursor');
+    const { feeds } = fakeFeeds(({ cursor }, n) => {
+      if (cursor === 'missing') return refused;
+      if (n === 3) return { posts: [feedPost('new', null)], nextCursor: 'first' };
+      return { posts: [feedPost('first', null)], nextCursor: 'missing' };
+    });
+    const run = () => pullHistory(trackerFor(feeds, dir), [TECH], { maxPages: 3 });
+    assert.equal((await run()).errors[0]!.recovery, 'restart');
+    assert.equal((await run()).errors[0]!.recovery, 'pause');
+  });
+
   it('does not mark a creator checked when a request got no answer', async () => {
     const { feeds } = fakeFeeds(() => new NoAnswerError('raw/ig/user-feed', new Error('timeout')));
     const tracker = trackerFor(feeds);

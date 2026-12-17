@@ -42,7 +42,7 @@ const creatorStateSchema = z.object({
   /** The username the feed last showed for `userId`. */
   username: z.string().nullable(),
   history: z.object({
-    refusedPage: z.number().int().positive().optional(),
+    refusedCursor: z.string().optional(),
     pages: z.number().int().min(0),
     /** Where the next page starts, and the account value that cursor was issued for. Null before the first page and after the last. */
     cursor: z.string().nullable(),
@@ -53,7 +53,7 @@ const creatorStateSchema = z.object({
     through: time.nullable(),
   }),
   /** Posts first seen during an unfinished check cannot tell us where to stop on a rerun. */
-  pendingCheck: z.object({ startedAt: time, cursorRefused: z.boolean() }).optional(),
+  pendingCheck: z.object({ startedAt: time, cursorRefused: z.boolean(), cappedAt: z.number().int().positive().optional() }).optional(),
   /** When the last finished check started. */
   checkedAt: time.nullable(),
 });
@@ -184,8 +184,8 @@ async function pullCreatorHistory(tracker: Tracker, creator: Creator, state: Cre
     history.through = stored.newest ?? history.through;
     history.account = account;
     history.ended = page.nextCursor === null || page.nextCursor === sent || repeats(page, seen);
-    if (history.ended || history.pages === history.refusedPage) {
-      delete history.refusedPage;
+    if (history.ended || sent === history.refusedCursor) {
+      delete history.refusedCursor;
     }
     history.cursor = history.ended ? null : page.nextCursor;
     tracker.states.put([state]);
@@ -228,13 +228,13 @@ export function checkCreators(tracker: Tracker, creators: Creator[], options: Ch
 export const mostRequestsPerCheck = (maxPages: number): number => maxPages * ATTEMPTS;
 
 /** The creators a check run reads now: everyone with --all, else those whose interval is up. */
-export const dueCreators = (tracker: Pick<Tracker, 'states' | 'now'>, creators: Creator[], { all, everyHours }: Pick<CheckOptions, 'all' | 'everyHours'>): Creator[] =>
-  creators.filter((creator) => all || isDue(tracker, creator, everyHours));
+export const dueCreators = (tracker: Pick<Tracker, 'states' | 'now'>, creators: Creator[], options: Pick<CheckOptions, 'all' | 'everyHours' | 'maxPages'>): Creator[] =>
+  creators.filter((creator) => options.all || isDue(tracker, creator, options));
 
-function isDue(tracker: Pick<Tracker, 'states' | 'now'>, creator: Creator, everyHours: number): boolean {
+function isDue(tracker: Pick<Tracker, 'states' | 'now'>, creator: Creator, { everyHours, maxPages }: Pick<CheckOptions, 'everyHours' | 'maxPages'>): boolean {
   const { checkedAt, pendingCheck } = stateOf(tracker, creator);
   const interval = (creator.everyHours ?? everyHours) * HOUR_MS;
-  if (pendingCheck || checkedAt === null) {
+  if (checkedAt === null || (pendingCheck && maxPages > (pendingCheck.cappedAt ?? 0))) {
     return true;
   }
   const since = tracker.now.getTime() - Date.parse(checkedAt);
@@ -252,9 +252,13 @@ async function checkCreator(tracker: Tracker, creator: Creator, state: CreatorSt
     const stored = storePage(tracker, creator, state, page, report);
     const next = page.nextCursor;
     if (next === null || next === cursor || repeats(page, seen) || stored.endsOnOldPost(updateDays)) {
+      delete state.pendingCheck;
       break;
     }
     if (report.pages === maxPages) {
+      if (state.pendingCheck) {
+        state.pendingCheck = { ...state.pendingCheck, startedAt: pendingStart(state, tracker.now), cappedAt: maxPages };
+      }
       report.notes.push(`read ${pagesText(maxPages)} and the last one still held new or recent posts, so older ones may be missing. Raise --max-pages, check more often, or run pull-history.`);
       break;
     }
@@ -263,7 +267,6 @@ async function checkCreator(tracker: Tracker, creator: Creator, state: CreatorSt
   if (report.newPosts + report.refreshed === 0) {
     report.notes.push(NO_POSTS_NOTE);
   }
-  delete state.pendingCheck;
   state.checkedAt = tracker.now.toISOString();
   tracker.states.put([state]);
   return 'done';
@@ -361,20 +364,23 @@ function accountOf(creator: Creator, state: CreatorState): string {
 
 const stateOf = (tracker: Pick<Tracker, 'states'>, creator: Creator): CreatorState => tracker.states.get(creatorKey(creator)) ?? newState(creator);
 
+const pendingStart = ({ pendingCheck }: CreatorState, now: Date): string =>
+  pendingCheck && Date.parse(pendingCheck.startedAt) < now.getTime() ? pendingCheck.startedAt : now.toISOString();
+
 function recordFailure(tracker: Tracker, command: 'check' | 'pull-history', state: CreatorState, pages: number, refusal: boolean): CreatorError['recovery'] {
   if (command === 'check' && pages > 0) {
-    const pending = state.pendingCheck ?? { startedAt: tracker.now.toISOString(), cursorRefused: false };
-    state.pendingCheck = { ...pending, cursorRefused: pending.cursorRefused || refusal };
+    const refusedBefore = state.pendingCheck?.cursorRefused ?? false;
+    state.pendingCheck = { startedAt: pendingStart(state, tracker.now), cursorRefused: refusedBefore || refusal };
     tracker.states.put([state]);
     if (refusal) {
-      return pending.cursorRefused ? 'pause' : 'restart';
+      return refusedBefore ? 'pause' : 'restart';
     }
   }
   if (command === 'pull-history' && refusal && state.history.cursor !== null) {
     const { history } = state;
-    state.history = { ...history, pages: 0, cursor: null, account: null, refusedPage: history.pages + 1 };
+    state.history = { ...history, pages: 0, cursor: null, account: null, refusedCursor: state.history.cursor };
     tracker.states.put([state]);
-    return history.refusedPage ? 'pause' : 'restart';
+    return history.refusedCursor !== undefined ? 'pause' : 'restart';
   }
   return refusal ? 'fix-account' : 'retry';
 }
