@@ -122,7 +122,7 @@ schedule and numbers read again show only in `track-example`, or with a token.
 - **Ctrl-C.** `pull-history` lets the request in progress finish, retries included, and stores its page. `check` finishes the creator in progress, so no page is read twice. Then the run stops and prints what it sent. Press Ctrl-C again, a second or more later, to stop at once.
 - **One run at a time.** `pull-history`, `check` and `track-example` hold `output/run.lock` for the whole run, or `output/mock-run.lock` in mock mode, so two runs never write the same files. The file holds the run's process id and start time, and is removed when the run ends, also after an error or Ctrl-C. A second run while the first is going stops with exit 2 and names the file. If the run named in the file is no longer alive, the next run takes the lock over and says so.
 - **Keep the output private.** `output/` holds creators' posts, captions and numbers next to your list, and a run prints handles in the terminal. `output/` is gitignored. Do not commit, share or screen-record either.
-- **Errors.** An invalid token (`api_token_invalid`), a refused one (HTTP 401 or 403), a balance that cannot cover the call (`not_enough_credits`) or a plan without the endpoint (`feature_not_available`) stops the run with the API's message: fix that first, then the same command carries on. Any other failed request is listed at the end with its creator. When the API refused the account itself, such as a handle it does not find, the run says to fix or remove that row, since a rerun fails the same way. Otherwise a rerun asks for that creator again.
+- **Errors.** An invalid token (`api_token_invalid`), a refused token (HTTP 401 or 403), a low balance (`not_enough_credits`) or a plan without the endpoint (`feature_not_available`) stops the run. Fix that problem first. Follow the advice for each failed row separately before you resume with the remaining unfinished rows. If the API refuses the account itself, fix the handle or remove the row.
 - **Outages.** Three creators in a row with no answer, a 429 or a server error stop the run.
 - **Exit codes.** 0 when every creator finished, 1 when one failed or the run stopped early, 2 when the run did not start, 130 after Ctrl-C. `find` exits 0 when no posts are stored yet, and says so.
 
@@ -260,8 +260,9 @@ creator counts as due 5 minutes before the interval is up, because a scheduler d
 runs exactly an interval apart. A check costs at least 1 request per creator, also when nothing new
 was posted.
 
-A run stops at `--max-requests`, 100 by default, and the next run carries on with the creators left.
-Set it to at least the number of creators due in one run, times the pages a check reads, plus 12.
+A run stops at `--max-requests`, 100 by default. Scheduled runs retry failed rows unless you remove
+them from the CSV. Fix any problem that stopped the whole run first. Handle failed rows separately
+before you continue with the remaining unfinished rows.
 The log goes in `output/` because it lists handles, and `output/` is gitignored.
 
 ## Step 4: store each post once and update its numbers for a week
@@ -270,7 +271,14 @@ A check reads a feed from the top. `storePage()` gives a post it has not seen a 
 writes the numbers of a post it has seen over the stored ones. A number, a caption or tags the feed
 no longer returns keep their stored value; an empty caption or tag list counts as not returned.
 
-The check stops at the first page that ends on a previously stored post older than `--update-days` or with no date. If a later request failed, the next check starts at the top to catch new posts. Posts first seen during the unfinished check do not stop it. If recovery reaches `--max-pages`, the next check waits for the usual interval. A higher limit lets you continue immediately. Each check starts from the top and counts each page against the request budget. An empty page that gives a next page does not stop it: the check reads on, up to `--max-pages`, as `pull-history` does.
+The check stops when the last post on a page was already stored and is older than `--update-days`
+or has no date. It follows an empty page's next cursor up to `--max-pages`.
+
+If a later request fails, the next check starts at the top to catch new posts. Posts first seen
+during the unfinished check do not stop it. If recovery reaches `--max-pages`, the next check waits
+for the usual interval. A higher `--max-pages` lets you continue immediately if it fits your budget.
+`--max-requests` must cover four attempts per page, so the default of 100 allows up to 25 pages.
+Each page you read again costs another request.
 
 So a post's likes, comments and views are read again on every check for its first 7 days, and after
 that only while it is still on a page the check reads. Set `--update-days 0` to read numbers only
