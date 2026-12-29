@@ -5,7 +5,7 @@
   "description": "Match one creator across Instagram, TikTok and YouTube: start from one handle and find the same person's accounts on the other platforms with the Modash Discovery API, with the evidence for each link.",
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=24"
   },
   "scripts": {
     "dev": "npm run match-example",

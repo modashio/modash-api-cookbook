@@ -5,7 +5,7 @@
   "description": "Find creator accounts from an email list: check a CSV of emails against the Modash Discovery API and get the Instagram, TikTok and YouTube accounts that list each one, with a cost estimate, a sample run and a check on shared addresses.",
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=24"
   },
   "scripts": {
     "dev": "npm run lookup-example",

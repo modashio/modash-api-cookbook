@@ -79,8 +79,8 @@ body:
     id: environment
     attributes:
       label: Environment
-      description: Node version (`node -v`), OS, and browser if the UI is involved. This repo requires Node.js 22+.
-      placeholder: Node 22.11.0, macOS 15, Chrome 131
+      description: Node version (`node -v`), OS, and browser if the UI is involved. This repo requires Node.js 24+.
+      placeholder: Node 24.0.0, macOS 15, Chrome 131
     validations:
       required: true
 

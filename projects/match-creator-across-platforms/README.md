@@ -50,7 +50,7 @@ No API access yet? [Request an intro to the Modash API](https://www.modash.io/in
 
 ## Run it live
 
-Node.js 22 or later.
+Node.js 24 or later.
 
 ```bash
 cp .env.example .env        # then uncomment MODASH_API_TOKEN in .env and set it

@@ -42,7 +42,7 @@ Collect with `gh`, report only.
 Check every project against each item.
 
 - The `projects/*` directory list matches the root `README.md` projects table, the **Which project** dropdown in `.github/ISSUE_TEMPLATE/bug_report.yml`, and `.claude-plugin/marketplace.json` for plugin projects. Find any other hardcoded list with `rg --hidden` for each project name.
-- `package.json` has `"type": "module"`, `"engines": { "node": ">=22" }`, and `dev`, `typecheck`, `test`, `build` scripts. `typecheck` is `tsgo --noEmit`, with `@typescript/native-preview` in `devDependencies`.
+- `package.json` has `"type": "module"`, `"engines": { "node": ">=24" }`, and `dev`, `typecheck`, `test`, `build` scripts. `typecheck` is `tsgo --noEmit`, with `@typescript/native-preview` in `devDependencies`.
 - `tsconfig.json` sets `strict: true`.
 - Every env var the source reads is in `.env.example`, with a placeholder or an empty value for secrets. Find them with `rg -o 'process\.env\.\w+'`, and read the keys of any schema that parses `process.env` whole.
 - Every stated Node version agrees: `engines`, `node-version:` in `.github/workflows/`, bundler targets, plugin manifest runtimes, and any doc that names one. A doc that names none is fine.

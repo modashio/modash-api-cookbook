@@ -5,7 +5,7 @@
   "description": "Track every post from a creator list: pull each creator's older posts once, check for new posts on a schedule, keep one record per post with its numbers updated, and pick out campaign posts, with the Modash RAW API.",
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=24"
   },
   "scripts": {
     "dev": "npm run track-example",

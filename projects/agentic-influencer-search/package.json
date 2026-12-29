@@ -5,7 +5,7 @@
   "type": "module",
   "description": "An agentic influencer search tool built on the Modash AI Search API",
   "engines": {
-    "node": ">=22"
+    "node": ">=24"
   },
   "scripts": {
     "dev": "concurrently --kill-others-on-fail --names api,web --prefix-colors magenta,cyan \"npm:dev:api\" \"npm:dev:web\"",

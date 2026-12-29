@@ -19,7 +19,7 @@ an appropriate lawful basis for processing personal data, and respect opt-out re
 
 ## Try it with no token
 
-You need Node.js 22 or later (check with `node --version`) and npm. Clone
+You need Node.js 24 or later (check with `node --version`) and npm. Clone
 [modashio/modash-api-cookbook](https://github.com/modashio/modash-api-cookbook), then from its root:
 
 ```bash
