@@ -152,7 +152,7 @@ over indirection — each one has to be readable on its own.
   edge case the code cannot show on its own — an API quirk, a cost trade-off, a workaround that
   looks wrong without the reason. Never narrate what the code already says. If you are unsure,
   leave it out.
-- Node.js 22+ (the AI SDK requires it).
+- Node.js 24+.
 
 ## Demos and screen recordings
 
@@ -197,7 +197,7 @@ root README, and the bug-report project dropdown — not the project directory i
 
 - [ ] Create `projects/<kebab-case-name>/` as a self-contained app. No workspace linking, no
       shared lockfile, no imports from sibling projects.
-- [ ] Own `package.json` with `"type": "module"`, `"engines": { "node": ">=22" }`, and scripts
+- [ ] Own `package.json` with `"type": "module"`, `"engines": { "node": ">=24" }`, and scripts
       for `dev`, `typecheck`, `test`, and `build`.
 - [ ] Own `tsconfig.json` with `strict: true`.
 - [ ] Typecheck with **`tsgo`** (`@typescript/native-preview`): `npm run typecheck` →
@@ -387,5 +387,4 @@ dependencies and lockfile, so the startup install step installs each one separat
   MCP client to `http://localhost:<port>/mcp`; tool calls return synthetic data with credit
   metering in mock mode. The HTTP transport binds loopback, so reach it over `localhost` or set
   `MODASH_HTTP_HOST`.
-- Node 22 is required. Node 22.14 emits harmless `EBADENGINE` warnings for the optional
-  `@modelcontextprotocol/inspector` dev tool (wants `>=22.19`); installs and all scripts still work.
+- Node 24 is required (bundles npm 11.10+ for `.npmrc` `min-release-age=3` enforcement).

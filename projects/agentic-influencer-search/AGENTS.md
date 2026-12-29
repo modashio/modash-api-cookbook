@@ -144,4 +144,4 @@ older tutorials:
 - `result.toUIMessageStream(...)` → the stateless `toUIMessageStream({ stream: result.stream })`
 - `convertToModelMessages` is async
 
-AI SDK 7 is ESM-only and requires Node.js 22+.
+AI SDK 7 is ESM-only and requires Node.js 24+.

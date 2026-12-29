@@ -5,7 +5,7 @@
   "description": "Find creators with a public email in bulk: search Instagram, TikTok or YouTube creators who list an email, by location, follower range and last post, read each address from the profile report, and write one contact list with an address listed on several platforms as one row, with the Modash Discovery API.",
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=24"
   },
   "scripts": {
     "help": "tsx src/cli.ts --help",

@@ -10,7 +10,7 @@ that carry your campaign's hashtag, mention or keyword. Every page of a feed is 
 
 ## Try it with no token
 
-Node.js 22 or later.
+Node.js 24 or later.
 
 ```bash
 cd projects/track-creator-posts

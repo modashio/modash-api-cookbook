@@ -5,7 +5,7 @@
   "description": "Find creators by audience age, gender and country: search Instagram, TikTok or YouTube creators by a minimum audience share for each, rank them by one of those shares, and pull full reports for the top of the list, with the Modash Discovery API.",
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=24"
   },
   "scripts": {
     "dev": "tsx src/cli.ts find-example",

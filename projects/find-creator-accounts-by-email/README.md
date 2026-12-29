@@ -9,7 +9,7 @@ list in calls of up to 1,000 emails, and marks the matches a person should look 
 
 ## Try it with no token
 
-Node.js 22 or later.
+Node.js 24 or later.
 
 ```bash
 cd projects/find-creator-accounts-by-email

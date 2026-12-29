@@ -15,7 +15,7 @@ credit costs depends on your plan, on the [pricing page](https://www.modash.io/i
 
 ## Run it on your own audience
 
-You need Node.js 22 or later (check with `node --version`) and npm. Clone
+You need Node.js 24 or later (check with `node --version`) and npm. Clone
 [modashio/modash-api-cookbook](https://github.com/modashio/modash-api-cookbook), then from its root:
 
 ```bash

@@ -63,7 +63,7 @@ await esbuild.build({
   bundle: true,
   platform: 'node',
   format: 'esm',
-  target: 'node22',
+  target: 'node24',
   // Node resolves `import` in a .js file by the nearest package.json `type`, and there is no
   // package.json inside the bundle, so the banner keeps ESM-only globals working.
   banner: {
