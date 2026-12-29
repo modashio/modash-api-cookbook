@@ -16,3 +16,17 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+
+  - package-ecosystem: npm
+    directories:
+      - /projects/agentic-influencer-search
+      - /projects/find-creator-accounts-by-email
+      - /projects/find-creators-by-audience
+      - /projects/find-creators-with-public-email
+      - /projects/match-creator-across-platforms
+      - /projects/mcp-server
+      - /projects/track-creator-posts
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
