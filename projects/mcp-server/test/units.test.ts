@@ -62,6 +62,16 @@ describe('credit ledger', () => {
     assert.equal(ledger.remaining, 0);
   });
 
+  it('lets fractional calls spend the budget exactly, and refuses the next one', () => {
+    const ledger = new CreditLedger(5);
+    for (let i = 0; i < 25; i += 1) {
+      ledger.reserve(0.2).commit('modash_list_collaborations', 'page');
+    }
+    assert.equal(ledger.spent, 5);
+    assert.equal(ledger.remaining, 0);
+    assert.throws(() => ledger.reserve(0.01), CreditBudgetExceededError);
+  });
+
   it('does not count free calls against the budget', () => {
     const ledger = new CreditLedger(1);
     for (let i = 0; i < 100; i += 1) ledger.record('modash_find_creator', 'lookup', 0);

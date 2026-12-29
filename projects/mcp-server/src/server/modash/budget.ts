@@ -89,7 +89,8 @@ export class CreditLedger {
   /** Throws `CreditBudgetExceededError` if this call would breach the budget. Call before sending. */
   assertAffordable(credits: number): void {
     if (credits <= 0) return;
-    if (this.#spent + this.#reserved + credits > this.budget) {
+    // Credits are fractional floats: 25 calls at 0.2 add up to just over 5.
+    if (this.#spent + this.#reserved + credits > this.budget + 1e-9) {
       throw new CreditBudgetExceededError(
         roundCredits(credits),
         this.spent,
