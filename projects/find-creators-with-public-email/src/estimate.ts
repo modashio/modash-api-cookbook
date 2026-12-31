@@ -3,7 +3,7 @@ import { relative } from 'node:path';
 import { sumBy } from 'lodash-es';
 
 import { type EstimateInput, UsageError } from './args.js';
-import { type Creator, creatorIn, creatorKey } from './creators.js';
+import { type Creator, creatorKey, currentCreator } from './creators.js';
 import { filesFor, type Mode, pagesFile, reportsDir } from './files.js';
 import { resolveLocation } from './locations.js';
 import { ModashClient } from './modash/client.js';
@@ -13,7 +13,8 @@ import { round2 } from './numbers.js';
 import type { Platform } from './platforms.js';
 import { leastBudget, openPageLog, progressCost, progressOf, savedPages, type SearchProgress } from './progress.js';
 import { reportCache } from './report-cache.js';
-import { command, count, credits, withBudget } from './run-lines.js';
+import type { Retention } from './retention.js';
+import { command, count, credits, missingLines, withBudget } from './run-lines.js';
 import { type Brief, describeBrief, type Search } from './search.js';
 import { readStore } from './store.js';
 
@@ -29,11 +30,11 @@ export interface SavedProgress {
 /**
  * Reads what earlier runs saved for this search, read only. With `searches`, the location ids come from the lookup and
  * the saved pages must be for the same query. Without, as in `estimate` and the check before anything is sent, every
- * part of the saved query is checked but the location id. find-example starts over each time, so it has nothing saved.
+ * part of the saved query is checked but the location id. An answer past the retention period counts as not saved.
  */
-export function readProgress(brief: Brief, creators: number, mode: Mode, cwd: string, searches?: Search[]): SavedProgress {
-  const store = mode === 'example' ? undefined : readStore<Creator>(filesFor(brief, mode, cwd).results, { keyOf: creatorKey, rowIn: creatorIn });
-  const cache = mode === 'live' ? reportCache(reportsDir(cwd), () => {}) : undefined;
+export function readProgress({ brief, creators, picks }: Pick<EstimateInput, 'brief' | 'creators' | 'picks'>, mode: Mode, cwd: string, retention: Retention, searches?: Search[]): SavedProgress {
+  const store = readStore<Creator>(filesFor(brief, mode, cwd).results, { keyOf: creatorKey, rowIn: currentCreator(retention) });
+  const cache = mode === 'live' ? reportCache(reportsDir(cwd), retention, () => {}) : undefined;
   const unusable: string[] = [];
   const locationIds: SavedProgress['locationIds'] = [];
   const progress = brief.platforms.map((platform, i) => {
@@ -41,10 +42,10 @@ export function readProgress(brief: Brief, creators: number, mode: Mode, cwd: st
     const path = pagesFile(cwd, mode, filters);
     let pages: readonly SearchPage[] = [];
     const search = searches?.[i];
-    if (path !== undefined && search !== undefined) {
-      pages = [...openPageLog(path, search, () => unusable.push(relative(cwd, path))).pages];
-    } else if (path !== undefined) {
-      const saved = savedPages(path, filters);
+    if (search !== undefined) {
+      pages = [...openPageLog(path, search, { retention, now: retention.now, warn: () => unusable.push(relative(cwd, path)) }).pages];
+    } else {
+      const saved = savedPages(path, filters, retention);
       pages = saved.pages;
       if (saved.unreadable) {
         unusable.push(relative(cwd, path));
@@ -53,7 +54,7 @@ export function readProgress(brief: Brief, creators: number, mode: Mode, cwd: st
         locationIds.push({ platform, id: saved.locationId });
       }
     }
-    return progressOf(platform, creators, pages, (key) => store?.get(key), (userId) => cache?.has(platform, userId) ?? false);
+    return progressOf(platform, creators, picks, pages, (key) => store.get(key), (userId) => cache?.has(platform, userId) ?? false);
   });
   return { progress, unusable, locationIds };
 }
@@ -78,13 +79,13 @@ export const needFixLine = (progress: SearchProgress[]): string => {
  * no file, so it is free with any budget. Its counts come from the same walk over the saved pages as the plan of `find`.
  * With --mock, it checks the location against the invented places, as find --mock would, with no network.
  */
-export async function runEstimate({ mock, brief, creators, budget, budgetFrom, notes, again }: EstimateInput, cwd: string, print: (line: string) => void): Promise<number> {
+export async function runEstimate({ mock, brief, creators, picks, budget, retentionDays, budgetFrom, notes, again }: EstimateInput, cwd: string, now: () => Date, print: (line: string) => void): Promise<number> {
   // In mock mode the invented places give the location ids, so saved pages are matched to the exact query, as find does.
   const searches = mock && brief.location !== undefined ? await mockSearches(brief) : undefined;
   const mode: Mode = mock ? 'mock' : 'live';
   print(`Estimate: nothing is sent, no token is read and no file is written. It reads what ${mock ? 'mock runs' : 'runs with a token'} saved in output/.${mock ? '' : ' Add --mock for what mock runs saved.'}`);
   print(`Search: ${describeBrief(brief)}.`);
-  const { progress, unusable, locationIds } = readProgress(brief, creators, mode, cwd, searches);
+  const { progress, unusable, locationIds } = readProgress({ brief, creators, picks }, mode, cwd, { days: retentionDays, now }, searches);
   for (const p of progress) {
     print(platformLine(p));
   }
@@ -93,7 +94,7 @@ export async function runEstimate({ mock, brief, creators, budget, budgetFrom, n
     locationIds.length > 0 && !mock
       ? [`The saved pages are for ${locationIds.map(({ platform, id }) => `location id ${id} on ${platform}`).join(', ')}. find looks "${brief.location}" up again, for free. If the dictionary now gives another id, find buys that search again.`]
       : [];
-  for (const line of [...unusableNotes, ...locationNote, ...notes]) {
+  for (const line of [...unusableNotes, ...locationNote, ...missingLines(progress), ...notes]) {
     print(`Note: ${line}`);
   }
   const rest = round2(sumBy(progress, progressCost));
@@ -108,7 +109,7 @@ export async function runEstimate({ mock, brief, creators, budget, budgetFrom, n
     print(`${needFixLine(progress)} Fix the cause first: no find command is given until then.`);
   } else if (rest === 0 && locationNote.length > 0) {
     // The pages are only as good as the location id: if it changed, find buys the search again, so the command carries a cap.
-    const fresh = round2(sumBy(brief.platforms, (platform) => progressCost(progressOf(platform, creators, [], () => undefined, () => false))));
+    const fresh = round2(sumBy(brief.platforms, (platform) => progressCost(progressOf(platform, creators, picks, [], () => undefined, () => false))));
     const cap = capTyped ? budget : Math.min(budget, fresh);
     print(`Everything this search asks for is saved. find sends no paid call while the location id is the same. To write the contact list again, for at most ${credits(cap)} if the id changed:`);
     print(findCommand(cap));

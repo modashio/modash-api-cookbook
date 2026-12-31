@@ -117,11 +117,11 @@ describe('the CSV file', () => {
   });
 
   it('writes a header and one row per address', () => {
-    const csv = contactsCsv(buildContactList([creator('1', ['a@example.com'], { url: 'https://www.instagram.com/example_1/', followers: 1000 })]));
+    const csv = contactsCsv(buildContactList([creator('1', ['a@example.com'], { url: 'https://www.instagram.com/example_1/', followers: 1000 })]), 30);
     assert.equal(
       csv,
-      'email,domain,platforms,accounts,profile_urls,largest_following,check\n' +
-        'a@example.com,example.com,instagram,instagram @example_1,https://www.instagram.com/example_1/,1000,\n',
+      'email,domain,platforms,accounts,profile_urls,largest_following,check,source,captured_on,delete_by\n' +
+        'a@example.com,example.com,instagram,instagram @example_1,https://www.instagram.com/example_1/,1000,,Modash API profile report,2026-01-10,2026-02-09\n',
     );
   });
 });
@@ -133,6 +133,7 @@ describe('profile links in the contact list', () => {
         creator('1', ['shared@example.com'], { platform: 'instagram', url: null }),
         creator('2', ['shared@example.com'], { platform: 'tiktok', url: 'https://www.tiktok.com/@example_2' }),
       ]),
+      30,
     );
     assert.match(csv.split('\n')[1] ?? '', /,instagram @example_1; tiktok @example_2,none https:\/\/www\.tiktok\.com\/@example_2,/);
   });

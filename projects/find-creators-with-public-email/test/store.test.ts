@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -11,7 +11,7 @@ import { creator } from './fakes.js';
 describe('the results file', () => {
   let dir: string;
   let path: string;
-  const open = (mode: 'fresh' | 'resume' = 'resume') => openStore<Creator>(path, { keyOf: creatorKey, rowIn: creatorIn, mode });
+  const open = () => openStore<Creator>(path, { keyOf: creatorKey, rowIn: creatorIn });
   const fileRows = () =>
     readFileSync(path, 'utf8')
       .trimEnd()
@@ -65,12 +65,10 @@ describe('the results file', () => {
     assert.deepEqual(store.rows().map((c) => [c.userId, c.emails]), [['1', ['a@example.com']], ['2', null]]);
   });
 
-  it('keeps creators an earlier search found, and starts over only in fresh mode', () => {
+  it('keeps creators an earlier run found', () => {
     open().put([creator('1')]);
     open().put([creator('2')]);
     open();
     assert.deepEqual(fileRows().map((c) => c.userId), ['1', '2']);
-    open('fresh');
-    assert.equal(existsSync(path), false);
   });
 });

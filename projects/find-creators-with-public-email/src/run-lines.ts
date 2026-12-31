@@ -7,6 +7,8 @@ import { type ModashClient, type ModashRequest, requestUrl } from './modash/clie
 import { MAX_SEARCH_PAGES, REPORT_COST, SEARCH_PAGE_HOLD, SEARCH_PAGE_SIZE } from './modash/reads.js';
 import { number, round2 } from './numbers.js';
 import type { Platform } from './platforms.js';
+import { type Picks, pickKey } from './picks.js';
+import type { Deleted } from './retention.js';
 import { pagesFor, progressCost, type SearchProgress } from './progress.js';
 
 /** What the run cost. The tool cannot tell what a call with no clear answer cost, so its hold is shown apart. */
@@ -40,30 +42,31 @@ export const count = (n: number, noun: string, nouns = `${noun}s`) => `${number(
 export const credits = (n: number) => `${number(round2(n))} ${n === 1 ? 'credit' : 'credits'}`;
 
 /** What a run costs on real creators when no page comes back short. */
-export const plannedCredits = (platforms: number, creators: number): number => platforms * (pagesFor(creators) * SEARCH_PAGE_HOLD + creators * REPORT_COST);
+export const plannedCredits = (platforms: number, creators: number, picked: number): number => platforms * pagesFor(creators) * SEARCH_PAGE_HOLD + picked * REPORT_COST;
 
 /**
  * The plan, said before the first paid call, from what earlier runs saved: saved pages and reports are free, and only
  * the rest is planned. The budget is the ceiling: a short page means one more, only while the budget also covers the reports.
  */
-export function planLine(platforms: Platform[], creators: number, budget: number, progress: SearchProgress[], canAfford: (credits: number) => boolean): string {
+export function planLine(platforms: Platform[], creators: number, picked: number, budget: number, progress: SearchProgress[], canAfford: (credits: number) => boolean): string {
   const saved = sumBy(progress, (p) => p.savedPages + p.kept + p.refused);
   if (saved > 0) {
     return savedPlanLine(progress, budget, canAfford);
   }
   const pages = pagesFor(creators);
-  const most = plannedCredits(platforms.length, creators);
+  const most = plannedCredits(platforms.length, creators, picked);
   const [only, ...others] = platforms;
   const where = only !== undefined && others.length === 0 ? `On ${only}` : `On each of ${count(platforms.length, 'platform')}`;
   const over = canAfford(most) ? '' : ' The run stops before the call that would go over.';
+  const reports = picked === 0 ? 'and buys no report' : `and ${platforms.length > 1 ? 'in all ' : ''}buys up to ${count(picked, 'report')} (${credits(REPORT_COST)} each)`;
   return (
     `${where}, this run reads ${count(pages, 'page')} of ${SEARCH_PAGE_SIZE} results (${SEARCH_PAGE_HOLD} credits a full page), more if a page comes back short, ` +
-    `and buys up to ${count(creators, 'report')} (${credits(REPORT_COST)} each): ${credits(most)} if no page comes back short. Its budget is ${credits(budget)}, the most it can spend.${over}`
+    `${reports}: ${credits(most)} if no page comes back short. Its budget is ${credits(budget)}, the most it can spend.${over}`
   );
 }
 
 function savedPlanLine(progress: SearchProgress[], budget: number, canAfford: (credits: number) => boolean): string {
-  const total = (key: keyof Omit<SearchProgress, 'platform'>) => sumBy(progress, key);
+  const total = (key: keyof Omit<SearchProgress, 'platform' | 'missing'>) => sumBy(progress, key);
   const most = round2(sumBy(progress, progressCost));
   const refused = total('refused') > 0 ? `, and ${count(total('refused'), 'report')} the API refused because of the account, which this search skips` : '';
   const saved = `Saved by earlier runs and free now: ${count(total('savedPages'), 'page')} and ${count(total('kept'), 'report')}${refused}.`;
@@ -71,9 +74,10 @@ function savedPlanLine(progress: SearchProgress[], budget: number, canAfford: (c
     return `${saved} That is everything this search asks for, so this run sends no paid call.`;
   }
   const over = canAfford(most) ? '' : ' The run stops before the call that would go over.';
+  const pages = total('newPages') > 0 && `${count(total('newPages'), 'page')} of ${SEARCH_PAGE_SIZE} results (${SEARCH_PAGE_HOLD} credits a full page), more if a page comes back short`;
+  const reports = total('toBuy') > 0 && `up to ${count(total('toBuy'), 'report')} (${credits(REPORT_COST)} each)`;
   return (
-    `${saved} Still to buy: ${total('newPages') === 0 ? '' : `${count(total('newPages'), 'page')} of ${SEARCH_PAGE_SIZE} results (${SEARCH_PAGE_HOLD} credits a full page), more if a page comes back short, and `}` +
-    `up to ${count(total('toBuy'), 'report')} (${credits(REPORT_COST)} each): ${credits(most)}${total('newPages') === 0 ? '' : ' if no page comes back short'}. Its budget is ${credits(budget)}, the most it can spend.${over}`
+    `${saved} Still to buy: ${compact([pages, reports]).join(', and ')}: ${credits(most)}${total('newPages') === 0 ? '' : ' if no page comes back short'}. Its budget is ${credits(budget)}, the most it can spend.${over}`
   );
 }
 
@@ -84,17 +88,17 @@ export function pageLines({ page, total, creators }: PageOutcome): string {
 }
 
 export function reportLine(creator: Creator, from: 'bought' | 'kept'): string {
-  const source = from === 'kept' ? ' (bought by an earlier run, so free now)' : '';
-  const emails = creator.emails === null || creator.emails.length === 0 ? 'no email in the report' : creator.emails.join(', ');
+  const source = from === 'kept' ? ' (saved by an earlier run)' : '';
+  const emails = creator.emails === null || creator.emails.length === 0 ? 'no address available' : creator.emails.join(', ');
   const skipped = creator.notAnEmail > 0 ? `; ${count(creator.notAnEmail, 'email contact')} that ${creator.notAnEmail === 1 ? 'is' : 'are'} not a clear address, left out` : '';
   const unread = creator.unreadableContacts > 0 ? `; ${count(creator.unreadableContacts, 'contact')} the tool cannot read, left out` : '';
   return `report ${handleOf(creator)}${source}: ${emails}${skipped}${unread}`;
 }
 
 /** One platform's totals. In mock mode nothing is bought, so its reports are "read". */
-export function outcomeSummary(outcome: CollectOutcome, wanted: number, mock: boolean): string {
+export function outcomeSummary(outcome: CollectOutcome, wanted: number, picks: Picks, mock: boolean): string {
   const { creators, pagesRead, pagesSaved, withoutUserId, unreadable, repeated, reportsBought, reportsKept, reportErrors, pagingStop } = outcome;
-  const reported = compact(creators.slice(0, wanted).map((creator) => creator.emails));
+  const reported = compact(creators.filter((creator) => picks.has(pickKey(creator))).map((creator) => creator.emails));
   const withEmail = reported.filter((emails) => emails.length > 0).length;
   const lines = compact([
     pagesSaved > 0 && pagesRead === 0 && `Read ${count(pagesSaved, 'page')} saved by an earlier run, free now: ${count(creators.length, 'creator')}.`,
@@ -156,6 +160,16 @@ export const command = (words: string[]): string => words.map(shellWord).join(' 
  */
 export const withBudget = (again: string[], budget: number): string[] => (again.includes('--max-credits') ? again : [...again, '--max-credits', String(budget)]);
 
+/** What a retention pass took out. */
+export const deletedLine = ({ records, files }: Deleted, days: number): string =>
+  records + files === 0 ? `nothing saved is older than ${count(days, 'day')}.` : `Deleted ${count(records, 'record')} and ${count(files, 'saved file')} older than ${count(days, 'day')}.`;
+
+/** Picked creators no report can be bought for, because the search did not return them. */
+export function missingLines(progress: SearchProgress[]): string[] {
+  const missing = progress.flatMap((p) => p.missing);
+  return missing.length === 0 ? [] : [`Not among the candidates this search lists, so no report is bought: ${missing.join(', ')}. Check the handle, or raise --creators.`];
+}
+
 export function contactLines(contacts: Contact[]): string {
   if (contacts.length === 0) {
     return '';
@@ -178,7 +192,7 @@ export function totalsLine(creators: Creator[], contacts: Contact[], shown: stri
   return compact([
     `${count(contacts.length, 'address', 'addresses')} from ${count(reported.length, 'report')}.`,
     shared > 0 && `${count(shared, 'address', 'addresses')} ${shared === 1 ? 'is listed by more than one account, and is still one row.' : 'are listed by more than one account, and are still one row each.'}`,
-    noEmail > 0 && `${count(noEmail, 'report')} listed no email and ${noEmail === 1 ? 'is' : 'are'} not in the contact list.`,
+    noEmail > 0 && `${count(noEmail, 'report')} had no address available and ${noEmail === 1 ? 'is' : 'are'} not in the contact list.`,
     toCheck > 0 && `${count(toCheck, 'address', 'addresses')} to check by hand.`,
     shown && `Contact list in ${shown}.`,
   ]).join(' ');

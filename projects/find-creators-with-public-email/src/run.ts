@@ -1,3 +1,4 @@
+import { existsSync, rmSync } from 'node:fs';
 import { basename, dirname, relative } from 'node:path';
 
 import { sumBy, uniq } from 'lodash-es';
@@ -5,10 +6,10 @@ import { sumBy, uniq } from 'lodash-es';
 import { type Args, asksForHelp, type FindInput, type Input, type LocationsInput, parseInput, readArgs, type Source, UsageError, USAGE } from './args.js';
 import { type CollectOutcome, collectEmails } from './collect.js';
 import { buildContactList, type Contact } from './contact-list.js';
-import { type Creator, creatorIn, creatorKey } from './creators.js';
+import { type Creator, creatorKey, currentCreator } from './creators.js';
 import { writeContactsCsv } from './csv.js';
 import { needFixLine, onlyNeedFix, readProgress, runEstimate, tooSmallLine } from './estimate.js';
-import { filesFor, lockFile, type Mode, pagesFile, reportsDir } from './files.js';
+import { filesFor, lockFile, type Mode, outputDir, pagesFile, PREFIX, reportsDir } from './files.js';
 import { untilInterrupted } from './interrupt.js';
 import { resolveLocation } from './locations.js';
 import { LockRecoveryError, takeLock } from './lock.js';
@@ -20,6 +21,7 @@ import { number, round2 } from './numbers.js';
 import { filtersOf, freshRows, leastBudget, openPageLog, type PageLog, progressCost, progressOf, type SearchProgress } from './progress.js';
 import { reason } from './reason.js';
 import { type ReportCache, reportCache } from './report-cache.js';
+import { deleteExpired, type Retention } from './retention.js';
 import {
   balanceLine,
   callLine,
@@ -28,6 +30,8 @@ import {
   count,
   credits,
   creditsLine,
+  deletedLine,
+  missingLines,
   outcomeSummary,
   pageLines,
   planLine,
@@ -46,12 +50,21 @@ interface RunOptions {
   env?: NodeJS.ProcessEnv;
   cwd?: string;
   print?: (line: string) => void;
+  /** Dates each answer and decides what is past the retention period. Tests set it. */
+  now?: () => Date;
   /** The waits of a run with a token: between requests, and before a retry. Tests set them to 0. */
   waits?: Waits;
 }
 
-/** What find-example gives `find`, written as a user types it. */
-const EXAMPLE_ARGUMENTS = ['instagram', 'tiktok', 'youtube', '--location', 'United States', '--followers', '10000-500000', '--last-posted', '30', '--creators', '4', '--max-credits', '15', '--mock'];
+/** What find-example gives `find`, written as a user types it: the search, then the same search with creators picked from it. */
+const EXAMPLE_SEARCH = ['instagram', 'tiktok', 'youtube', '--location', 'United States', '--followers', '10000-500000', '--last-posted', '30'];
+const EXAMPLE_PICKS = ['instagram:example_baker', 'instagram:example_runner', 'instagram:example_chef', 'instagram:example_painter', 'tiktok:example_baker', 'youtube:example_techreviews'];
+const EXAMPLE_RUNS: [search: string[], reports: string[]] = [
+  [...EXAMPLE_SEARCH, '--max-credits', '10', '--mock'],
+  [...EXAMPLE_SEARCH, '--pick', EXAMPLE_PICKS.join(','), '--max-credits', '10', '--mock'],
+];
+/** The example runs on a fixed date, so its files are the same on every run. */
+const EXAMPLE_DATE = new Date('2026-01-10T09:00:00.000Z');
 
 const MOCK_NOTE = 'the answers come from the invented creators in fixtures/, and nothing is sent.';
 const MOCK_END = 'the answers came from the invented creators, and nothing was spent.';
@@ -67,22 +80,31 @@ type Print = (line: string) => void;
 
 const mockNotice = (source: Extract<Source, { kind: 'mock' }>): string => (source.byDefault ? NO_TOKEN_NOTE : `Mock mode: ${MOCK_NOTE}`);
 
-export async function run({ argv, env = process.env, cwd = process.cwd(), print = console.log, waits = {} }: RunOptions): Promise<number> {
+export async function run({ argv, env = process.env, cwd = process.cwd(), print = console.log, now = () => new Date(), waits = {} }: RunOptions): Promise<number> {
   if (asksForHelp(argv)) {
     print(USAGE);
     return 0;
   }
   const args = readArgs(argv);
   if (args.command !== 'find-example') {
-    return startCommand(args, env, false, cwd, print, waits);
+    return startCommand(args, env, false, cwd, print, now, waits);
   }
   print('find-example: mock mode. The creators are invented, no token is read and nothing is sent.');
-  print(`$ npm run find -- ${EXAMPLE_ARGUMENTS.map((arg) => (arg.includes(' ') ? `"${arg}"` : arg)).join(' ')}`);
+  const [search, reports] = EXAMPLE_RUNS;
   // The example runs on fixed settings: nothing in the environment or in .env changes what it prints.
-  return startCommand(readArgs(['find', ...EXAMPLE_ARGUMENTS]), {}, true, cwd, print, waits);
+  const step = (example: string[]) => {
+    print(`$ npm run find -- ${example.map((arg) => (arg.includes(' ') ? `"${arg}"` : arg)).join(' ')}`);
+    return startCommand(readArgs(['find', ...example]), {}, true, cwd, print, () => EXAMPLE_DATE, waits);
+  };
+  const searched = await step(search);
+  if (searched !== 0) {
+    return searched;
+  }
+  print('');
+  return step(reports);
 }
 
-function startCommand(args: Args, env: NodeJS.ProcessEnv, example: boolean, cwd: string, print: Print, waits: Waits): Promise<number> {
+function startCommand(args: Args, env: NodeJS.ProcessEnv, example: boolean, cwd: string, print: Print, now: () => Date, waits: Waits): Promise<number> {
   const { input, source, problems, showUsage } = parseInput(args, env, example);
   if (input === undefined) {
     const mock = source?.kind === 'mock' || (args.command === 'estimate' && args.options.mock === true);
@@ -90,12 +112,31 @@ function startCommand(args: Args, env: NodeJS.ProcessEnv, example: boolean, cwd:
     throw new UsageError(showUsage ? `${message}\n\n${USAGE}` : message);
   }
   if (input.command === 'estimate') {
-    return runEstimate(input, cwd, print);
+    return runEstimate(input, cwd, now, print);
   }
-  return runCommand(input, cwd, print, waits);
+  if (input.command === 'delete-expired') {
+    return runDeleteExpired({ days: input.retentionDays, now }, cwd, print);
+  }
+  return runCommand(input, cwd, print, now, waits);
 }
 
-async function runCommand(input: LocationsInput | FindInput, cwd: string, print: Print, waits: Waits): Promise<number> {
+/** Deletes what is past the retention period from the files of every mode, each under its own lock. */
+async function runDeleteExpired(retention: Retention, cwd: string, print: Print): Promise<number> {
+  if (!existsSync(outputDir(cwd))) {
+    print('Nothing is saved in output/.');
+    return 0;
+  }
+  for (const mode of ['live', 'mock'] as const) {
+    await whileLocked(lockFile(cwd, mode), cwd, print, async () => {
+      const deleted = deleteExpired(outputDir(cwd), PREFIX[mode], mode === 'live' ? reportsDir(cwd) : undefined, retention);
+      print(`${mode === 'live' ? 'Runs with a token' : 'Mock runs'}: ${deletedLine(deleted, retention.days)}`);
+      return 0;
+    });
+  }
+  return 0;
+}
+
+async function runCommand(input: LocationsInput | FindInput, cwd: string, print: Print, now: () => Date, waits: Waits): Promise<number> {
   const { source } = input;
   const mock = source.kind === 'mock';
   const example = input.command === 'find' && input.example;
@@ -120,7 +161,8 @@ async function runCommand(input: LocationsInput | FindInput, cwd: string, print:
     }
     // Read only, before anything is sent or written: a budget too small for the next piece of work stops the run here.
     // The saved pages are checked again once the lookup gives the location ids, and again under the lock.
-    refuseSmallBudget(input.budget, readProgress(input.brief, input.creators, modeOf(input), cwd).progress);
+    const retention: Retention = { days: input.retentionDays, now };
+    refuseSmallBudget(input.budget, readProgress(input, modeOf(input), cwd, retention).progress);
     const searches = await searchesFor(input.brief, reads, problems, mock);
     if (mock && problems.length > 0) {
       problems.push(`Mock mode knows only the invented places: ${uniq(source.fixtures.locations.map(({ title }) => title)).join(', ')}.`);
@@ -128,13 +170,13 @@ async function runCommand(input: LocationsInput | FindInput, cwd: string, print:
     if (problems.length > 0) {
       throw new UsageError(problemsMessage(problems, mock));
     }
-    refuseSmallBudget(input.budget, readProgress(input.brief, input.creators, modeOf(input), cwd, searches).progress);
+    refuseSmallBudget(input.budget, readProgress(input, modeOf(input), cwd, retention, searches).progress);
     // One free call before the run plans, prints or writes anything: it refuses a bad token, and its number lets a
     // paid call with no clear answer be checked against the account at the end. Mock mode makes it too, so the example
     // shows every call a run with a token sends.
     const balance = await reads.creditBalance();
     const balanceBefore = mock ? undefined : balance;
-    return await whileLocked(lockFile(cwd, modeOf(input)), cwd, print, () => runFind(input, balanceBefore, searches, client, reads, stop, cwd, print));
+    return await whileLocked(lockFile(cwd, modeOf(input)), cwd, print, () => runFind(input, balanceBefore, searches, client, reads, stop, retention, cwd, print));
   } catch (error) {
     if (isTokenRefused(error)) {
       throw new UsageError(problemsMessage([...problems, TOKEN_REFUSED], mock));
@@ -235,6 +277,7 @@ interface FindRun {
   /** The results file, as the run prints it. */
   results: string;
   balanceBefore: number | undefined;
+  retention: Retention;
   stop: AbortController;
   print: Print;
 }
@@ -244,7 +287,7 @@ const modeOf = (input: FindInput): Mode => (input.example ? 'example' : input.so
 /** What is left of each search now, from the saved pages and results. The plan and the last lines both come from here. */
 const progressNow = ({ input, searches, pages, store, cache }: Pick<FindRun, 'input' | 'searches' | 'pages' | 'store' | 'cache'>): SearchProgress[] =>
   searches.map((search, i) =>
-    progressOf(search.platform, input.creators, pages[i]?.pages ?? [], (key) => store.get(key), (userId) => cache?.has(search.platform, userId) ?? false),
+    progressOf(search.platform, input.creators, input.picks, pages[i]?.pages ?? [], (key) => store.get(key), (userId) => cache?.has(search.platform, userId) ?? false),
   );
 
 /** Stops the run, before it sends or writes anything more, when the budget cannot pay for the next piece of work. */
@@ -252,33 +295,43 @@ function refuseSmallBudget(budget: number, progress: SearchProgress[]): void {
   const least = leastBudget(progress);
   if (budget < least) {
     throw new UsageError(
-      `${tooSmallLine(budget, least)}, so the run would spend credits and get no report. Give --max-credits or MODASH_CREDIT_BUDGET ${least} or more. Nothing was spent.`,
+      `${tooSmallLine(budget, least)}. Give --max-credits or MODASH_CREDIT_BUDGET ${least} or more. Nothing was spent.`,
     );
   }
 }
 
-async function runFind(input: FindInput, balanceBefore: number | undefined, searches: Search[], client: ModashClient, reads: ModashReads, stop: AbortController, cwd: string, print: Print): Promise<number> {
-  const { brief, creators, budget } = input;
+async function runFind(input: FindInput, balanceBefore: number | undefined, searches: Search[], client: ModashClient, reads: ModashReads, stop: AbortController, retention: Retention, cwd: string, print: Print): Promise<number> {
+  const { brief, creators, picks, budget } = input;
   const mode = modeOf(input);
   // Another run may have saved more, or less, since the check before the lock. Checked before this run writes anything.
-  refuseSmallBudget(budget, readProgress(brief, creators, mode, cwd, searches).progress);
+  refuseSmallBudget(budget, readProgress(input, mode, cwd, retention, searches).progress);
   const files = filesFor(brief, mode, cwd);
+  if (mode === 'example' && picks.size === 0) {
+    // The first step of find-example starts over, so it prints the same lines on every run.
+    for (const path of [files.results, files.contacts, ...brief.platforms.map((platform) => pagesFile(cwd, mode, { ...brief, platform }))]) {
+      rmSync(path, { force: true });
+    }
+  }
+  const deleted = mode === 'example' ? undefined : deleteExpired(outputDir(cwd), PREFIX[mode], mode === 'live' ? reportsDir(cwd) : undefined, retention);
   const shown = { results: relative(cwd, files.results), contacts: relative(cwd, files.contacts) };
-  const cache = mode === 'live' ? reportCache(reportsDir(cwd), print) : undefined;
-  const store = writableStore(files.results, shown.results, mode, cache);
+  const cache = mode === 'live' ? reportCache(reportsDir(cwd), retention, print) : undefined;
+  const store = writableStore(files.results, shown.results, retention, cache);
   const warnings: string[] = [];
   const pages = searches.map((search) => {
     // By the location as typed, as `estimate` has no dictionary to look it up in.
     const path = pagesFile(cwd, mode, { ...filtersOf(search), location: brief.location });
-    return openPageLog(path, search, (line) => warnings.push(`Warning: ${line}`), path === undefined ? undefined : relative(cwd, path));
+    return openPageLog(path, search, { retention, now: retention.now, warn: (line) => warnings.push(`Warning: ${line}`), shown: relative(cwd, path) });
   });
-  const run: FindRun = { input, mode, client, reads, store, cache, pages, searches, results: shown.results, balanceBefore, stop, print };
+  const run: FindRun = { input, mode, client, reads, store, cache, pages, searches, results: shown.results, balanceBefore, retention, stop, print };
   const before = progressNow(run);
   print(`Search: ${describeBrief(brief)}.`);
   printIfAny(print, warnings.join('\n'));
-  print(planLine(brief.platforms, creators, budget, before, (credits) => client.canAfford(credits)));
+  print(planLine(brief.platforms, creators, picks.size, budget, before, (credits) => client.canAfford(credits)));
   if (mode === 'live') {
-    print('Output files hold personal data: do not commit, share or screen-record them.');
+    print(`Output files hold personal data: do not commit, share or screen-record them. Each record is deleted ${count(retention.days, 'day')} after it was captured, by the first run after that or by npm run delete-expired.`);
+  }
+  if (deleted !== undefined && deleted.records + deleted.files > 0) {
+    print(deletedLine(deleted, retention.days));
   }
 
   // A second Ctrl-C can come after the searches end, such as during the last balance read. Its lines then say how they ended.
@@ -290,7 +343,7 @@ async function runFind(input: FindInput, balanceBefore: number | undefined, sear
       if (store.rows().length > 0) {
         print(`Creators in ${shown.results}.`);
       }
-      const written = writeOutputs(store, currentRows(run), files.contacts, shown.contacts, print);
+      const written = writeOutputs(run, currentRows(run), files.contacts, shown.contacts);
       return finishFind(run, outcomes, written);
     },
     {
@@ -334,7 +387,7 @@ const hasStopped = (outcome: CollectOutcome): outcome is Stopped => outcome.stop
  * work is left that a rerun or a fix can do, else 0. A refused report counts as done: no rerun can get it.
  */
 async function finishFind(run: FindRun, outcomes: CollectOutcome[], written: boolean): Promise<number> {
-  const { mode, client, stop, print } = run;
+  const { input, mode, client, store, stop, print } = run;
   const after = progressNow(run);
   const stoppedBy = outcomes.find(hasStopped)?.stoppedBy;
   const failedInARow = outcomes.find(hasStopped)?.failedInARow;
@@ -356,10 +409,24 @@ async function finishFind(run: FindRun, outcomes: CollectOutcome[], written: boo
     return client.spent === 0 ? 2 : 1;
   }
   const left = sumBy(after, progressCost) > 0;
+  const missing = missingLines(after);
+  printIfAny(print, missing.join('\n'));
+  if (!left && input.picks.size === 0 && store.rows().length > 0) {
+    print(pickLines(input, mode));
+  }
   print(endingLine(run, outcomes, after));
   printIfAny(print, nextLines(run, after, stoppedBy).join('\n'));
   await printBalance(run);
-  return left || !written ? 1 : 0;
+  return left || !written || missing.length > 0 ? 1 : 0;
+}
+
+/** What to do with the candidate list: a person picks from it, and only then is a report bought. */
+function pickLines({ again, budget }: FindInput, mode: Mode): string {
+  const words = ['npm', 'run', 'find', '--', ...withBudget(again, budget), '--pick', '<platform>:<handle>,<platform>:<handle>', ...(mode === 'live' ? [] : ['--mock'])];
+  return [
+    `No report was bought. Pick the creators a defined purpose needs from the list above. Their reports cost ${credits(REPORT_COST)} each:`,
+    `  ${command(words)}`,
+  ].join('\n');
 }
 
 /** The first of the last lines: what the run spent, what is stored, and why it ended where it did. */
@@ -382,7 +449,7 @@ function endingLine({ input, mode, client, store, results }: FindRun, outcomes: 
 /** Why the run left work, when the lines before do not already say. */
 function whyLeft(stoppedBy: CollectOutcome['stoppedBy'], outcomes: CollectOutcome[]): string {
   if (stoppedBy === undefined) {
-    return outcomes.some((outcome) => outcome.pagingStop === 'budget') ? ' The budget ended the search before the creators asked for.' : '';
+    return outcomes.some((outcome) => outcome.pagingStop === 'budget') ? ' The budget ended the search before the candidates asked for.' : '';
   }
   if (stoppedBy instanceof CreditBudgetExceededError) {
     return ' The budget ended the run before every report was bought.';
@@ -453,11 +520,11 @@ function finishedLine(outcomes: CollectOutcome[], client: ModashClient): string 
   return `${creditsLine(client)}${advice}`;
 }
 
-function mockFinishedLine({ source, brief, creators, budget }: FindInput, client: ModashClient): string {
+function mockFinishedLine({ source, brief, creators, picks, budget }: FindInput, client: ModashClient): string {
   const why = source.kind === 'mock' && source.byDefault ? ', because no token is set' : '';
   return (
     `This was mock mode${why}: ${MOCK_END} With a token, these calls would cost ${round2(client.spent)} credits on the invented creators. ` +
-    `On real creators, this run plans ${number(round2(plannedCredits(brief.platforms.length, creators)))} credits, and never more than its budget of ${number(budget)}.`
+    `On real creators, this run plans ${number(round2(plannedCredits(brief.platforms.length, creators, picks.size)))} credits, and never more than its budget of ${number(budget)}.`
   );
 }
 
@@ -470,10 +537,13 @@ async function printBalance({ mode, client, reads, balanceBefore, print }: FindR
 }
 
 /** Tidies the results file, rebuilds the contact list from it and prints the totals. Says whether the list was written. */
-function writeOutputs(store: Store<Creator>, rows: Creator[], contactsFile: string, shown: string, print: Print): boolean {
+function writeOutputs({ input, store, retention, print }: FindRun, rows: Creator[], contactsFile: string, shown: string): boolean {
   tidyResults(store, print);
+  if (input.picks.size === 0 && rows.every(({ emails }) => emails === null)) {
+    return true;
+  }
   const contacts = buildContactList(rows);
-  const written = writeContacts(contactsFile, shown, contacts, print);
+  const written = writeContacts(contactsFile, shown, contacts, retention.days, print);
   printIfAny(print, contactLines(contacts));
   printIfAny(print, totalsLine(rows, contacts, written ? shown : undefined));
   return written;
@@ -481,7 +551,7 @@ function writeOutputs(store: Store<Creator>, rows: Creator[], contactsFile: stri
 
 /** Runs the search on each platform in turn. A platform that stops early ends the run, and the platforms after it are not searched. */
 async function collectAll(run: FindRun, shouldStop: () => boolean): Promise<CollectOutcome[]> {
-  const { input, searches, pages, reads, store, cache, client, mode, print } = run;
+  const { input, searches, pages, reads, store, cache, client, mode, retention, print } = run;
   const outcomes: CollectOutcome[] = [];
   for (const [i, search] of searches.entries()) {
     if (shouldStop()) {
@@ -491,6 +561,8 @@ async function collectAll(run: FindRun, shouldStop: () => boolean): Promise<Coll
     const outcome = await collectEmails({
       search,
       creators: input.creators,
+      picks: input.picks,
+      now: retention.now,
       reads,
       store,
       pages: pages[i],
@@ -501,7 +573,7 @@ async function collectAll(run: FindRun, shouldStop: () => boolean): Promise<Coll
       onReport: (creator, from) => print(reportLine(creator, from)),
     });
     outcomes.push(outcome);
-    printIfAny(print, outcomeSummary(outcome, input.creators, mode !== 'live'));
+    printIfAny(print, outcomeSummary(outcome, input.creators, input.picks, mode !== 'live'));
     if (outcome.stoppedBy || outcome.interrupted) {
       break;
     }
@@ -528,9 +600,9 @@ function tidyResults(store: Store<Creator>, print: Print): void {
 }
 
 /** The contact list is rebuilt from the results file at the end of every run, so it also holds what earlier runs bought. */
-function writeContacts(path: string, shown: string, contacts: Contact[], print: Print): boolean {
+function writeContacts(path: string, shown: string, contacts: Contact[], retentionDays: number, print: Print): boolean {
   try {
-    writeContactsCsv(path, contacts);
+    writeContactsCsv(path, contacts, retentionDays);
     return true;
   } catch (error) {
     print(`Warning: could not write the contact list to ${shown}: ${reason(error)}. The addresses are still in the results file.`);
@@ -539,10 +611,10 @@ function writeContacts(path: string, shown: string, contacts: Contact[], print: 
 }
 
 /** Opens the results file, and the reports folder on a live run. A folder the tool cannot write to stops the run before it pays for anything. */
-function writableStore(resultsFile: string, shown: string, mode: Mode, cache: ReportCache | undefined): Store<Creator> {
+function writableStore(resultsFile: string, shown: string, retention: Retention, cache: ReportCache | undefined): Store<Creator> {
   try {
     cache?.ready();
-    return openStore<Creator>(resultsFile, { keyOf: creatorKey, rowIn: creatorIn, mode: mode === 'example' ? 'fresh' : 'resume' });
+    return openStore<Creator>(resultsFile, { keyOf: creatorKey, rowIn: currentCreator(retention) });
   } catch (error) {
     throw new UsageError(`The run did not start: the tool cannot write its results to ${dirname(shown)}/. Nothing was spent. ${reason(error)}`);
   }

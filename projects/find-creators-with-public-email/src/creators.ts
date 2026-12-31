@@ -1,6 +1,7 @@
 import * as z from 'zod';
 
 import { PLATFORMS } from './platforms.js';
+import { isExpired, type Retention } from './retention.js';
 
 const creatorSchema = z.object({
   platform: z.enum(PLATFORMS),
@@ -12,7 +13,11 @@ const creatorSchema = z.object({
   search: z.string(),
   /** The creator's place in that search's results, by followers. 1 is the largest. */
   rank: z.number(),
-  /** The addresses the creator's report lists. Null when no report was bought; empty when the report lists none. */
+  /** The API answer the record holds: a search result, or the profile report bought after a person picked the creator. */
+  source: z.enum(['search', 'report']),
+  /** When that answer was captured. The record is deleted once it is older than the retention period. */
+  capturedAt: z.iso.datetime(),
+  /** The addresses the creator's report lists. Null when no report was bought; empty when no address is available. */
   emails: z.array(z.string()).nullable(),
   /** Email contacts in the report whose value holds no address. */
   notAnEmail: z.number(),
@@ -32,5 +37,13 @@ export const creatorKey = ({ platform, userId }: Pick<Creator, 'platform' | 'use
 
 /** The creator on a parsed results line, or undefined when the line does not hold one. */
 export const creatorIn = (value: unknown): Creator | undefined => creatorSchema.safeParse(value).data;
+
+/** Reads a results line, and takes one past the retention period as not there. */
+export const currentCreator =
+  (retention: Retention) =>
+  (value: unknown): Creator | undefined => {
+    const creator = creatorIn(value);
+    return creator === undefined || isExpired(creator.capturedAt, retention) ? undefined : creator;
+  };
 
 export const handleOf = ({ username, userId }: Pick<Creator, 'username' | 'userId'>): string => `@${username ?? userId}`;

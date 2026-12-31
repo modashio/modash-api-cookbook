@@ -6,8 +6,12 @@ import { isDecimal } from './numbers.js';
 /** One rule for the budget, from MODASH_CREDIT_BUDGET or from --max-credits: it must cover the most one page of results can cost. */
 export const creditBudgetSchema = z.string().refine(isDecimal, 'must be a number in plain digits, such as 10 or 0.5').transform(Number).pipe(z.number().min(SEARCH_PAGE_HOLD));
 
-/** Covers a default run on all three platforms: 15 reports and one page of results on each. */
-export const DEFAULT_CREDIT_BUDGET = 50;
+/** Covers one page of candidates on all three platforms and the reports of 9 picked creators. */
+export const DEFAULT_CREDIT_BUDGET = 10;
+
+export const DEFAULT_RETENTION_DAYS = 30;
+const MAX_RETENTION_DAYS = 365;
+const retentionSchema = z.string().trim().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(1).max(MAX_RETENTION_DAYS));
 
 /** The token line of .env.example, uncommented but not filled in. */
 const PLACEHOLDER_TOKEN = 'your-token-here';
@@ -23,6 +27,10 @@ export interface Config {
   creditBudget: number;
   /** True when the budget comes from a usable MODASH_CREDIT_BUDGET, not the default. */
   budgetSet: boolean;
+  /** Days a saved answer is kept after it was captured. */
+  retentionDays: number;
+  /** Set when OUTPUT_RETENTION_DAYS is not usable. No command that reads or deletes saved files starts then. */
+  retentionProblem: string | undefined;
   /** One line for each variable that is not usable. The value is never in it: it can be a secret. */
   problems: string[];
 }
@@ -49,5 +57,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   if (budget !== undefined && !budget.success) {
     problems.push(`MODASH_CREDIT_BUDGET must be a number of ${SEARCH_PAGE_HOLD} or more, in plain digits such as 10 or 0.5, got "${rawBudget}".`);
   }
-  return { apiToken, tokenUsable: rawToken === undefined || apiToken !== undefined, creditBudget: budget?.data ?? DEFAULT_CREDIT_BUDGET, budgetSet: budget?.success === true, problems };
+  const rawRetention = meaningful(env.OUTPUT_RETENTION_DAYS);
+  const retention = rawRetention === undefined ? undefined : retentionSchema.safeParse(rawRetention);
+  const retentionProblem = retention?.success === false ? `OUTPUT_RETENTION_DAYS must be a whole number of days from 1 to ${MAX_RETENTION_DAYS}, got "${rawRetention}".` : undefined;
+  return { retentionDays: retention?.data ?? DEFAULT_RETENTION_DAYS, retentionProblem, apiToken, tokenUsable: rawToken === undefined || apiToken !== undefined, creditBudget: budget?.data ?? DEFAULT_CREDIT_BUDGET, budgetSet: budget?.success === true, problems };
 }
