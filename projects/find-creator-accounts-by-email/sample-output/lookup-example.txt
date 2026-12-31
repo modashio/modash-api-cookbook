@@ -3,10 +3,11 @@ call  POST /v1/email-search {"emails":["baker@example.com","dana@example.org","t
 baker@example.com
   instagram  @example_baker                    100000
   tiktok     @example_baker                    200000
-talent@agency.example  (check by hand: 2 instagram accounts list this email)
+talent@agency.example  (2 instagram accounts list this email)
   instagram  @example_runner                   300000
   instagram  @example_chef                      40000
 techreviews@example.com
   youtube    @example_techreviews            20000000
-Checked 5 emails: 3 matched, 2 with no creator account. 1 match to check by hand.
+Checked 5 emails: 3 with candidate accounts, 2 with no match.
+A match shows that the account lists the email, not who owns it. Verify each one before you store or act on it. 1 cannot be told apart by the email alone.
 Results in output/mock-results.jsonl. This was mock mode, so nothing was spent; a live run with these matches costs 0.06 credits.

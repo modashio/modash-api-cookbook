@@ -2,7 +2,7 @@
   "name": "modash-find-creator-accounts-by-email",
   "version": "1.0.0",
   "private": true,
-  "description": "Find creator accounts from an email list: check a CSV of emails against the Modash Discovery API and get the Instagram, TikTok and YouTube accounts that list each one, with a cost estimate, a sample run and a check on shared addresses.",
+  "description": "Find creator accounts from a permitted contact list: check a CSV of emails against the Modash Discovery API and get the candidate Instagram, TikTok and YouTube accounts that list each one, with a cost estimate, a sample run, results a person verifies and a retention period.",
   "type": "module",
   "engines": {
     "node": ">=24"
@@ -13,6 +13,7 @@
     "estimate": "tsx src/cli.ts estimate",
     "sample": "tsx src/cli.ts sample",
     "lookup": "tsx src/cli.ts lookup",
+    "delete-expired": "tsx src/cli.ts delete-expired",
     "typecheck": "tsgo --noEmit",
     "test": "node --import tsx --test test/*.test.ts",
     "build": "npm run typecheck"
