@@ -46,15 +46,15 @@ export interface EmailVerdict {
 }
 
 /**
- * What the claimed emails prove. An address belongs to more than one person when two accounts on one platform list
+ * What the claimed emails support. An address belongs to more than one person when two accounts on one platform list
  * it, or when an account other than the creator's lists it on a platform where the creator is matched. Such an address
- * proves nothing. Every answer reads the creator's matches at the time it is asked.
+ * supports nothing. Every answer reads the creator's matches at the time it is asked.
  */
 export interface EmailEvidence {
   /** One account per platform across the emails is a match; a shared address or a conflict gives candidates. */
   readonly verdicts: EmailVerdict[];
   /**
-   * The claimed emails that confirm `candidate`: it lists them, and they stay unshared if it were the creator's
+   * The claimed emails that support `candidate`: it lists them, and they stay unshared if it were the creator's
    * account. None when email search did not answer, since then nothing is known about who else lists them.
    */
   confirming(candidate: Platform, userId: string, listed: Iterable<string>): string[];
@@ -111,7 +111,7 @@ const listingsOfMatched = (creator: CreatorView): EmailListing[] =>
   });
 
 /**
- * Searches the claimed emails: the ones on the starting report and on accounts confirmed both ways, which the creator
+ * Searches the claimed emails: the ones on the starting report and on accounts linked both ways, which the creator
  * puts their name to. Searches only when a platform is still missing; `search` returns undefined when the call failed.
  */
 export const searchEmailEvidence = async (

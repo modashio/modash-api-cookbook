@@ -5,6 +5,7 @@ import { sortBy, uniqBy } from 'lodash-es';
 
 import type { Platform } from './contacts.js';
 import type { MatchResult } from './creator-match.js';
+import { isExpired, type Retention } from './retention.js';
 
 export const creatorKey = (platform: Platform, handle: string) => `${platform}:${handle}`;
 
@@ -25,7 +26,9 @@ export interface ResultsFile {
 /** A result with an error in it is not finished: a rerun asks again. */
 const isFinished = (result: MatchResult) => result.errors.length === 0;
 
-export function openResults(path: string, mode: ResultsMode): ResultsFile {
+/** Deletes the results past the retention period first, so a run neither skips nor keeps an old one. */
+export function openResults(path: string, mode: ResultsMode, retention: Retention): ResultsFile {
+  deleteExpiredResults(path, retention);
   if (mode.kind === 'fresh' && existsSync(path)) unlinkSync(path);
   const finished = mode.kind === 'resume' && existsSync(path) ? compact(path, mode.toRun) : new Set<string>();
   return {
@@ -42,6 +45,19 @@ export function openResults(path: string, mode: ResultsMode): ResultsFile {
       writeLines(path, [...others, line]);
     },
   };
+}
+
+/** Deletes the results past the retention period, and the file when nothing is left in it. Returns how many went. */
+export function deleteExpiredResults(path: string, retention: Retention): number {
+  if (!existsSync(path)) return 0;
+  const lines = fileLines(path);
+  const kept = lines.filter((line) => {
+    const row = readLine(line);
+    return row === undefined || !isExpired(row.capturedAt, retention);
+  });
+  if (kept.length === 0) unlinkSync(path);
+  else if (kept.length < lines.length) writeLines(path, kept);
+  return lines.length - kept.length;
 }
 
 /**
@@ -64,13 +80,14 @@ interface ResultLine {
   key: string;
   line: string;
   finished: boolean;
+  capturedAt: string;
 }
 
 /** One results line, or undefined when it is not a result: a line cut off by a crash, or one a person edited. */
 function readLine(line: string): ResultLine | undefined {
   try {
     const result = JSON.parse(line) as MatchResult;
-    return { key: creatorKey(result.input.platform, result.input.handle), line, finished: isFinished(result) };
+    return { key: creatorKey(result.input.platform, result.input.handle), line, finished: isFinished(result), capturedAt: result.capturedAt };
   } catch {
     return undefined;
   }

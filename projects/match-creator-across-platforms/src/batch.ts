@@ -3,6 +3,7 @@ import type { MatchResult } from './creator-match.js';
 import type { Matcher } from './match.js';
 import { type CreditBudgetExceededError, type ModashApiError, stopsTheRun } from './modash/errors.js';
 import { creatorKey, openResults, type ResultsMode } from './results.js';
+import type { Retention } from './retention.js';
 
 /** One creator to match. The handle is in lower case. */
 export interface Creator {
@@ -15,6 +16,7 @@ export interface BatchOptions {
   matcher: Matcher;
   resultsPath: string;
   mode: ResultsMode;
+  retention: Retention;
   onResult?: (result: MatchResult) => void;
 }
 
@@ -24,8 +26,8 @@ export interface BatchOutcome {
 }
 
 /** Matches the creators in list order. */
-export async function runBatch({ creators, matcher, resultsPath, mode, onResult }: BatchOptions): Promise<BatchOutcome> {
-  const results = openResults(resultsPath, mode);
+export async function runBatch({ creators, matcher, resultsPath, mode, retention, onResult }: BatchOptions): Promise<BatchOutcome> {
+  const results = openResults(resultsPath, mode, retention);
   const done = new Set(results.finished);
 
   let ranCount = 0;

@@ -4,6 +4,11 @@ import { type FoundAccount, namesOf, type Platform } from '../src/contacts.js';
 import type { EmailSearchHit } from '../src/email-evidence.js';
 import type { ModashReads } from '../src/modash/reads.js';
 import type { ReportProfile } from '../src/modash/responses.js';
+import type { Retention } from '../src/retention.js';
+
+/** When the invented answers were captured, and a retention period that keeps them. */
+export const CAPTURED = '2026-01-10T09:00:00.000Z';
+export const retention: Retention = { days: 30, now: () => new Date(CAPTURED) };
 
 type Listed = Pick<EmailSearchHit, 'email' | 'platform' | 'userId'> & Partial<EmailSearchHit>;
 
@@ -23,7 +28,7 @@ export function memoryReads({ accounts = [], reports = [], listings }: MemoryDat
     async report(platform, userId) {
       const report = reports.find((r) => r.platform === platform && r.userId === userId);
       if (!report) throw new Error(`no report for ${platform} ${userId}`);
-      return report;
+      return { ...report, capturedAt: CAPTURED };
     },
     async searchEmails(emails) {
       if (!listings) throw new Error('email search failed');

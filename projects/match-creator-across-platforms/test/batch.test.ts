@@ -8,10 +8,10 @@ import { parseCreator, runBatch } from '../src/batch.js';
 import type { MatchResult } from '../src/creator-match.js';
 import { Matcher } from '../src/match.js';
 import { CreditBudgetExceededError } from '../src/modash/errors.js';
-import { memoryReads } from './memory-reads.js';
+import { CAPTURED, memoryReads, retention } from './memory-reads.js';
 
 const line = (handle: string, errors: string[]) =>
-  JSON.stringify({ input: { platform: 'instagram', handle }, accounts: {}, candidates: [], missing: [], credits: 0, errors });
+  JSON.stringify({ input: { platform: 'instagram', handle }, capturedAt: CAPTURED, accounts: {}, candidates: [], missing: [], credits: 0, errors });
 
 const recorded = (path: string) =>
   readFileSync(path, 'utf8')
@@ -42,6 +42,7 @@ describe('batch run', () => {
       matcher: new Matcher(memoryReads({})),
       resultsPath,
       mode: resume('amy', 'bea'),
+      retention,
       onResult: (result) => matched.push(result.input.handle),
     });
     assert.deepEqual(outcome, { ranCount: 1 });
@@ -59,7 +60,7 @@ describe('batch run', () => {
         return reads.lookupAccounts(platform, query);
       },
     });
-    const outcome = await runBatch({ creators: creators('amy', 'bea', 'cat'), matcher, resultsPath, mode: resume('amy', 'bea', 'cat') });
+    const outcome = await runBatch({ creators: creators('amy', 'bea', 'cat'), matcher, resultsPath, mode: resume('amy', 'bea', 'cat'), retention });
     assert.deepEqual(outcome, { ranCount: 1, stoppedAt: { handle: 'bea', error: stop } });
     assert.deepEqual(recorded(resultsPath), ['amy finished']);
   });

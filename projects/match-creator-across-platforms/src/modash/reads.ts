@@ -1,10 +1,12 @@
-import { existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { pick } from 'lodash-es';
 import type * as z from 'zod';
 
 import type { Platform } from '../contacts.js';
 import { writeAtomic } from '../results.js';
+import { isExpired, type Retention } from '../retention.js';
 import type { ModashClient } from './client.js';
 import {
   emailSearchResponseSchema,
@@ -15,18 +17,21 @@ import {
   usersResponseSchema,
 } from './responses.js';
 
+/** A report, and when the API answered with it. */
+export type CapturedReport = ReportProfile & { capturedAt: string };
+
 export type MatchedEmail = z.infer<typeof emailSearchResponseSchema>['matchedEmails'][number];
 
 export interface ModashReads {
   readonly spent: number;
   lookupAccounts(platform: Platform, query: string): Promise<UserRow[]>;
-  report(platform: Platform, userId: string): Promise<ReportProfile>;
+  report(platform: Platform, userId: string): Promise<CapturedReport>;
   searchEmails(emails: string[]): Promise<MatchedEmail[]>;
 }
 
 interface ReportCache {
-  get(platform: Platform, userId: string): ReportProfile | undefined;
-  set(platform: Platform, userId: string, report: ReportProfile): void;
+  get(platform: Platform, userId: string): CapturedReport | undefined;
+  set(platform: Platform, userId: string, report: CapturedReport): void;
 }
 
 const REPORT_COST = 1;
@@ -51,8 +56,8 @@ const searchEmails = (client: ModashClient, emails: string[]) =>
     actual: (data) => EMAIL_MATCH_COST * Math.min(data.matchedEmails.length, emails.length),
   });
 
-export function modashReads(client: ModashClient, reportsDir?: string): ModashReads {
-  const cache = reportsDir === undefined ? undefined : fileCache(reportsDir);
+export function modashReads(client: ModashClient, retention: Retention, reportsDir?: string): ModashReads {
+  const cache = reportsDir === undefined ? undefined : fileCache(reportsDir, retention);
   return {
     get spent() {
       return client.spent;
@@ -67,8 +72,9 @@ export function modashReads(client: ModashClient, reportsDir?: string): ModashRe
       const cached = cache?.get(platform, userId);
       if (cached) return cached;
       const data = await getReport(client, platform, userId);
-      cache?.set(platform, userId, data.profile);
-      return data.profile;
+      const report = { ...data.profile, capturedAt: retention.now().toISOString() };
+      cache?.set(platform, userId, report);
+      return report;
     },
 
     async searchEmails(emails) {
@@ -87,21 +93,36 @@ const readJson = (path: string): unknown => {
   }
 };
 
-function fileCache(dir: string): ReportCache {
+/** Deletes the saved reports past the retention period. Returns how many went. */
+export function deleteExpiredReports(dir: string, retention: Retention): number {
+  if (!existsSync(dir)) return 0;
+  const expired = readdirSync(dir).filter((name) => isExpired(captureDate(readJson(join(dir, name))), retention));
+  for (const name of expired) unlinkSync(join(dir, name));
+  return expired.length;
+}
+
+const captureDate = (saved: unknown): unknown => (saved as { capturedAt?: unknown } | null | undefined)?.capturedAt;
+
+function fileCache(dir: string, retention: Retention): ReportCache {
+  deleteExpiredReports(dir, retention);
   const file = (platform: Platform, userId: string) => join(dir, `${platform}_${userId.replace(/[^A-Za-z0-9_-]/g, '')}.json`);
   return {
     get(platform, userId) {
       const path = file(platform, userId);
       if (!existsSync(path)) return undefined;
-      const parsed = reportProfileSchema.safeParse(readJson(path));
-      if (parsed.success) return parsed.data;
+      const saved = readJson(path);
+      const parsed = reportProfileSchema.safeParse(saved);
+      if (parsed.success) return { ...parsed.data, capturedAt: String(captureDate(saved)) };
       console.warn(`${path} is broken, so the report is bought again for ${REPORT_COST} credit.`);
       unlinkSync(path);
       return undefined;
     },
-    set(platform, userId, report: ReportProfile) {
+    set(platform, userId, report) {
       mkdirSync(dir, { recursive: true });
-      writeAtomic(file(platform, userId), JSON.stringify(report));
+      // Only what a match reads: the names, the follower count and the contacts. The rest of the report is not kept.
+      const { profile, contacts, capturedAt } = report;
+      const kept = { userId: report.userId, capturedAt, profile: profile && pick(profile, ['userId', 'username', 'handle', 'followers']), contacts };
+      writeAtomic(file(platform, userId), JSON.stringify(kept));
     },
   };
 }

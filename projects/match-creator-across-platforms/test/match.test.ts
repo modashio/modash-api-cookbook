@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -10,11 +10,11 @@ import { Matcher } from '../src/match.js';
 import { liveTransport, ModashClient, type Transport } from '../src/modash/client.js';
 import { CreditBudgetExceededError, MockDataMissingError, ModashApiError, stopsTheRun } from '../src/modash/errors.js';
 import { fixtureKey, loadFixtures, mockTransport } from '../src/modash/mock.js';
-import { modashReads } from '../src/modash/reads.js';
+import { deleteExpiredReports, modashReads } from '../src/modash/reads.js';
 import { emailSearchResponseSchema, reportProfileSchema } from '../src/modash/responses.js';
 import { openResults } from '../src/results.js';
 import { parseCsv, run, UsageError } from '../src/run.js';
-import { memoryReads } from './memory-reads.js';
+import { CAPTURED, memoryReads, retention } from './memory-reads.js';
 
 const report = (userId: string, profile: object, contacts: object[]) => ({
   error: false,
@@ -40,11 +40,11 @@ const amyReport = (contacts: { type: string; value: string }[]) =>
 
 describe('mock mode', () => {
   it('stops on a request the mock data has no answer for', async () => {
-    await assert.rejects(new Matcher(modashReads(client(mockTransport({})))).match('instagram', 'amy'), MockDataMissingError);
+    await assert.rejects(new Matcher(modashReads(client(mockTransport({})), retention)).match('instagram', 'amy'), MockDataMissingError);
   });
 
   it('reproduces the sample output', async () => {
-    const matcher = new Matcher(modashReads(client(mockTransport(loadFixtures()))));
+    const matcher = new Matcher(modashReads(client(mockTransport(loadFixtures())), retention));
     for (const handle of ['example_baker', 'example_techreviews']) {
       const want = JSON.parse(
         readFileSync(new URL(`../sample-output/instagram_${handle}.json`, import.meta.url), 'utf8'),
@@ -104,7 +104,7 @@ describe('errors and credits', () => {
     const realFetch = globalThis.fetch;
     globalThis.fetch = async () => new Response('<html>bad gateway</html>', { status: 200 });
     try {
-      const reads = modashReads(new ModashClient(liveTransport('token'), { pauseMs: 0, budget: Infinity }));
+      const reads = modashReads(new ModashClient(liveTransport('token'), { pauseMs: 0, budget: Infinity }), retention);
       await assert.rejects(reads.lookupAccounts('instagram', 'amy'), (e: unknown) => e instanceof ModashApiError && e.code === 'not_json');
     } finally {
       globalThis.fetch = realFetch;
@@ -138,7 +138,7 @@ describe('errors and credits', () => {
       'GET youtube/users?query=amy': { users: [] },
     };
     const c = client(fake(saved));
-    const r = await new Matcher(modashReads(c)).match('instagram', 'amy');
+    const r = await new Matcher(modashReads(c, retention)).match('instagram', 'amy');
     assert.deepEqual(r.missing, ['tiktok', 'youtube']);
     assert.equal(r.errors.length, 1);
     assert.match(r.errors[0]!, /report tiktok 9/);
@@ -147,13 +147,13 @@ describe('errors and credits', () => {
 
   it('stops on a bad token', async () => {
     const t = fake({}, { 'GET instagram/users?query=amy': [401, 'api_token_invalid'] });
-    await assert.rejects(new Matcher(modashReads(client(t))).match('instagram', 'amy'), ModashApiError);
+    await assert.rejects(new Matcher(modashReads(client(t), retention)).match('instagram', 'amy'), ModashApiError);
   });
 
   it('stops before a call that could go over budget', async () => {
     const saved = { ...amy, 'GET instagram/profile/1/report': report('1', { username: 'amy' }, []) };
     const c = client(fake(saved), 0.5);
-    await assert.rejects(new Matcher(modashReads(c)).match('instagram', 'amy'), CreditBudgetExceededError);
+    await assert.rejects(new Matcher(modashReads(c, retention)).match('instagram', 'amy'), CreditBudgetExceededError);
     assert.equal(c.spent, 0);
   });
 
@@ -163,13 +163,13 @@ describe('errors and credits', () => {
       'GET instagram/profile/1/report': report('1', { username: 'amy' }, [{ type: 'email', value: 'a@example.com' }]),
     };
     const c = client(fake(saved), 1.01);
-    await assert.rejects(new Matcher(modashReads(c)).match('instagram', 'amy'), CreditBudgetExceededError);
+    await assert.rejects(new Matcher(modashReads(c, retention)).match('instagram', 'amy'), CreditBudgetExceededError);
     assert.equal(c.spent, 1);
   });
 
   it('does not charge a failed report', async () => {
     const c = client(fake(amy, { 'GET instagram/profile/1/report': [404, 'account_removed'] }));
-    await new Matcher(modashReads(c)).match('instagram', 'amy');
+    await new Matcher(modashReads(c, retention)).match('instagram', 'amy');
     assert.equal(c.spent, 0);
   });
 
@@ -179,7 +179,7 @@ describe('errors and credits', () => {
       calls += 1;
       return calls < 3 ? { status: 503, body: {} } : { status: 200, body: { users: [] } };
     };
-    await modashReads(client(t)).lookupAccounts('instagram', 'amy');
+    await modashReads(client(t), retention).lookupAccounts('instagram', 'amy');
     assert.equal(calls, 3);
   });
 
@@ -189,7 +189,7 @@ describe('errors and credits', () => {
       calls += 1;
       return { status: 503, body: { error: true, code: 'retry_later', message: 'test' } };
     };
-    await assert.rejects(modashReads(client(t)).report('instagram', '1'), ModashApiError);
+    await assert.rejects(modashReads(client(t), retention).report('instagram', '1'), ModashApiError);
     assert.equal(calls, 1);
   });
 
@@ -199,7 +199,7 @@ describe('errors and credits', () => {
       calls += 1;
       throw new TypeError('x is undefined');
     };
-    await assert.rejects(modashReads(client(t)).lookupAccounts('instagram', 'amy'), TypeError);
+    await assert.rejects(modashReads(client(t), retention).lookupAccounts('instagram', 'amy'), TypeError);
     assert.equal(calls, 1);
   });
 
@@ -210,7 +210,7 @@ describe('errors and credits', () => {
       if (calls < 2) throw new DOMException('timed out', 'TimeoutError');
       return { status: 200, body: { users: [] } };
     };
-    await modashReads(client(t)).lookupAccounts('instagram', 'amy');
+    await modashReads(client(t), retention).lookupAccounts('instagram', 'amy');
     assert.equal(calls, 2);
   });
 
@@ -221,7 +221,7 @@ describe('errors and credits', () => {
       throw new DOMException('timed out', 'TimeoutError');
     };
     const c = client(t);
-    await assert.rejects(modashReads(c).report('instagram', '1'), DOMException);
+    await assert.rejects(modashReads(c, retention).report('instagram', '1'), DOMException);
     assert.equal(calls, 1);
     assert.equal(c.spent, 1);
   });
@@ -233,7 +233,7 @@ describe('errors and credits', () => {
       throw new TypeError('fetch failed');
     };
     const c = client(t);
-    await assert.rejects(modashReads(c).report('instagram', '1'), TypeError);
+    await assert.rejects(modashReads(c, retention).report('instagram', '1'), TypeError);
     assert.equal(calls, 1);
     assert.equal(c.spent, 1);
   });
@@ -241,7 +241,7 @@ describe('errors and credits', () => {
   it('keeps the charge for a 200 that carries an error', async () => {
     const t: Transport = async () => ({ status: 200, body: { error: true, code: 'internal_server_error' } });
     const c = client(t);
-    await assert.rejects(modashReads(c).report('instagram', '1'), ModashApiError);
+    await assert.rejects(modashReads(c, retention).report('instagram', '1'), ModashApiError);
     assert.equal(c.spent, 1);
   });
 
@@ -258,14 +258,14 @@ describe('errors and credits', () => {
       if (request.path === 'tiktok/profile/9/report') reports += 1;
       return inner(request);
     };
-    const r = await new Matcher(modashReads(client(t))).match('instagram', 'amy');
+    const r = await new Matcher(modashReads(client(t), retention)).match('instagram', 'amy');
     assert.equal(reports, 1);
     assert.deepEqual(r.candidates.map((c) => c.how), ['same handle, report failed']);
   });
 
   it('keeps the charge for a billed 200 with the wrong shape', async () => {
     const c = client(fake({ ...amy, 'GET instagram/profile/1/report': { error: false, profile: 'oops' } }));
-    await new Matcher(modashReads(c)).match('instagram', 'amy');
+    await new Matcher(modashReads(c, retention)).match('instagram', 'amy');
     assert.equal(c.spent, 1);
   });
 });
@@ -283,8 +283,8 @@ describe('matching', () => {
         { type: 'youtube', value: 'https://www.youtube.com/@newname' },
       ]),
     };
-    const r = await new Matcher(modashReads(client(fake(saved)))).match('youtube', 'oldname');
-    assert.equal(r.accounts.instagram?.how, 'confirmed both ways');
+    const r = await new Matcher(modashReads(client(fake(saved)), retention)).match('youtube', 'oldname');
+    assert.equal(r.accounts.instagram?.how, 'linked both ways');
   });
 
   it('keeps the linked account that links back when a profile links two', async () => {
@@ -297,7 +297,7 @@ describe('matching', () => {
       'GET tiktok/profile/8/report': report('8', { username: 'notamy' }, []),
       'GET tiktok/profile/9/report': report('9', { username: 'amy' }, [{ type: 'instagram', value: 'instagram.com/amy' }]),
     };
-    const r = await new Matcher(modashReads(client(fake(saved)))).match('instagram', 'amy');
+    const r = await new Matcher(modashReads(client(fake(saved)), retention)).match('instagram', 'amy');
     assert.equal(r.accounts.tiktok?.userId, '9');
     assert.deepEqual(r.candidates.filter((c) => c.platform === 'tiktok').map((c) => c.userId), ['8']);
   });
@@ -320,7 +320,7 @@ describe('matching', () => {
       'GET tiktok/users?query=amy': { users: [{ userId: '8', username: 'amy' }] },
       'GET tiktok/profile/8/report': report('8', { username: 'amy' }, []),
     };
-    const r = await new Matcher(modashReads(client(fake(saved)))).match('instagram', 'amy');
+    const r = await new Matcher(modashReads(client(fake(saved)), retention)).match('instagram', 'amy');
     assert.equal(r.accounts.tiktok, undefined);
     assert.deepEqual(r.candidates.filter((c) => c.platform === 'tiktok').map((c) => c.userId).sort(), ['8', '9']);
   });
@@ -373,7 +373,7 @@ describe('matching', () => {
         { type: 'instagram', value: 'https://www.instagram.com/amy' },
       ]),
     };
-    const r = await new Matcher(modashReads(client(fake(saved)))).match('instagram', 'amy');
+    const r = await new Matcher(modashReads(client(fake(saved)), retention)).match('instagram', 'amy');
     assert.equal(r.accounts.instagram?.emailAgrees, true);
     assert.equal(r.accounts.tiktok?.emailAgrees, true);
     assert.equal(r.accounts.youtube?.emailAgrees, undefined);
@@ -402,7 +402,7 @@ describe('matching', () => {
         ],
       },
     };
-    const r = await new Matcher(modashReads(client(fake(saved)))).match('instagram', 'amy');
+    const r = await new Matcher(modashReads(client(fake(saved)), retention)).match('instagram', 'amy');
     assert.equal(r.accounts.youtube?.userId, uc);
     assert.equal(r.accounts.tiktok, undefined);
     assert.deepEqual(r.candidates.map((c) => c.userId), ['77']);
@@ -441,7 +441,7 @@ describe('matching', () => {
         { type: 'instagram', value: 'https://www.instagram.com/amy' },
       ]),
     };
-    const r = await new Matcher(modashReads(client(fake(saved)))).match('instagram', 'amy');
+    const r = await new Matcher(modashReads(client(fake(saved)), retention)).match('instagram', 'amy');
     assert.equal(r.accounts.tiktok?.followers, 250000);
   });
 
@@ -460,10 +460,10 @@ describe('matching', () => {
       'GET tiktok/users?query=amy': { users: [{ userId: '9', username: 'amy' }] },
       'GET tiktok/profile/9/report': report('9', { username: 'amy' }, [{ type: 'instagram', value: 'instagram.com/amy' }]),
     };
-    const r = await new Matcher(modashReads(client(fake(saved)))).match('instagram', 'amy');
+    const r = await new Matcher(modashReads(client(fake(saved)), retention)).match('instagram', 'amy');
     assert.equal(r.accounts.tiktok?.userId, '9');
-    assert.equal(r.accounts.tiktok?.how, 'same handle, confirmed by its profile link back');
-    assert.deepEqual(r.candidates, [{ platform: 'tiktok', userId: '8', username: 'partner', followers: null, how: 'profile link, one way' }]);
+    assert.equal(r.accounts.tiktok?.how, 'same handle, its profile links back');
+    assert.deepEqual(r.candidates, [{ platform: 'tiktok', userId: '8', username: 'partner', followers: null, how: 'profile link, one way', check: 'a person checks before merging' }]);
   });
 
   it('does not search by an email from an account that did not link back', async () => {
@@ -478,13 +478,13 @@ describe('matching', () => {
       },
     };
     const c = client(fake(saved));
-    const r = await new Matcher(modashReads(c)).match('instagram', 'amy');
+    const r = await new Matcher(modashReads(c, retention)).match('instagram', 'amy');
     assert.equal(r.accounts.youtube, undefined);
     assert.deepEqual(r.missing, ['tiktok', 'youtube']);
     assert.equal(c.spent, 2);
   });
 
-  it('searches by an email from an account confirmed both ways', async () => {
+  it('searches by an email from an account linked both ways', async () => {
     const saved = {
       ...amy,
       'GET instagram/profile/1/report': report('1', { username: 'amy' }, [
@@ -498,7 +498,7 @@ describe('matching', () => {
         matchedEmails: [{ email: 'amy@example.com', users: [{ platform: 'youtube', userId: 'UCamy', username: 'amy' }] }],
       },
     };
-    const r = await new Matcher(modashReads(client(fake(saved)))).match('instagram', 'amy');
+    const r = await new Matcher(modashReads(client(fake(saved)), retention)).match('instagram', 'amy');
     assert.equal(r.accounts.youtube?.how, 'email (amy@example.com)');
   });
 
@@ -518,7 +518,7 @@ describe('matching', () => {
         matchedEmails: [{ email: 'pr@brand.example', users: [{ platform: 'youtube', userId: 'UCbrand', username: 'brand' }] }],
       },
     };
-    const r = await new Matcher(modashReads(client(fake(saved)))).match('instagram', 'amy');
+    const r = await new Matcher(modashReads(client(fake(saved)), retention)).match('instagram', 'amy');
     assert.equal(r.accounts.tiktok?.userId, '8');
     assert.equal(r.accounts.youtube, undefined);
   });
@@ -541,7 +541,7 @@ describe('matching', () => {
       'GET tiktok/users?query=amy': { users: [{ userId: '8', username: 'amy' }] },
       'GET tiktok/profile/8/report': report('8', { username: 'amy' }, [{ type: 'email', value: 'team@example.com' }]),
     };
-    const r = await new Matcher(modashReads(client(fake(saved)))).match('instagram', 'amy');
+    const r = await new Matcher(modashReads(client(fake(saved)), retention)).match('instagram', 'amy');
     assert.equal(r.accounts.tiktok, undefined);
   });
 
@@ -561,7 +561,7 @@ describe('matching', () => {
       'GET tiktok/users?query=amy': { users: [{ userId: '9', username: 'amy' }] },
       'GET tiktok/profile/9/report': report('9', { username: 'amy' }, [{ type: 'email', value: 'team@example.com' }]),
     };
-    const r = await new Matcher(modashReads(client(fake(saved)))).match('instagram', 'amy');
+    const r = await new Matcher(modashReads(client(fake(saved)), retention)).match('instagram', 'amy');
     assert.equal(r.accounts.tiktok, undefined);
     assert.deepEqual(r.candidates.map((c) => c.userId).sort(), ['7', '8', '9']);
   });
@@ -577,7 +577,7 @@ describe('matching', () => {
         { type: 'instagram', value: 'https://www.instagram.com/amy' },
       ]),
     };
-    const r = await new Matcher(modashReads(client(fake(saved)))).match('instagram', 'amy');
+    const r = await new Matcher(modashReads(client(fake(saved)), retention)).match('instagram', 'amy');
     assert.equal(r.accounts.tiktok?.emailAgrees, true);
     assert.equal(r.accounts.instagram?.emailAgrees, true);
   });
@@ -605,7 +605,7 @@ describe('matching', () => {
         { type: 'instagram', value: 'https://www.instagram.com/amy' },
       ]),
     };
-    const r = await new Matcher(modashReads(client(fake(saved)))).match('instagram', 'amy');
+    const r = await new Matcher(modashReads(client(fake(saved)), retention)).match('instagram', 'amy');
     assert.equal(r.accounts.youtube?.userId, 'UC1');
     assert.equal(r.accounts.tiktok?.emailAgrees, undefined);
     assert.equal(r.accounts.instagram?.emailAgrees, undefined);
@@ -627,7 +627,7 @@ describe('matching', () => {
         ],
       },
     };
-    const r = await new Matcher(modashReads(client(fake(saved)))).match('instagram', 'amy');
+    const r = await new Matcher(modashReads(client(fake(saved)), retention)).match('instagram', 'amy');
     assert.equal(r.accounts.tiktok?.followers, 250000);
   });
 
@@ -638,9 +638,9 @@ describe('matching', () => {
       'GET tiktok/users?query=amy': { users: [{ userId: '9', username: 'amy' }] },
       'GET tiktok/profile/9/report': report('9', { username: 'amy' }, [{ type: 'email', value: 'team@example.com' }]),
     };
-    const r = await new Matcher(modashReads(client(fake(saved)))).match('instagram', 'amy');
+    const r = await new Matcher(modashReads(client(fake(saved)), retention)).match('instagram', 'amy');
     assert.equal(r.accounts.tiktok, undefined);
-    assert.deepEqual(r.candidates.map((c) => c.how), ['same handle, unconfirmed']);
+    assert.deepEqual(r.candidates.map((c) => c.how), ['same handle only']);
     assert.ok(r.errors.some((e) => e.startsWith('email search')));
   });
 
@@ -657,7 +657,7 @@ describe('matching', () => {
       'GET youtube/users?query=amy': { users: [{ userId: 'UC9', handle: '@amy' }] },
       'GET youtube/profile/UC9/report': report('UC9', { handle: '@amy' }, linksBack),
     };
-    const r = await new Matcher(modashReads(client(fake(saved)))).match('instagram', 'amy');
+    const r = await new Matcher(modashReads(client(fake(saved)), retention)).match('instagram', 'amy');
     assert.equal(r.accounts.tiktok?.emailAgrees, true);
     assert.equal(r.accounts.youtube?.emailAgrees, true);
     assert.equal(r.accounts.instagram?.emailAgrees, undefined);
@@ -683,7 +683,7 @@ describe('matching', () => {
         ],
       },
     };
-    const r = await new Matcher(modashReads(client(fake(saved)))).match('instagram', 'amy');
+    const r = await new Matcher(modashReads(client(fake(saved)), retention)).match('instagram', 'amy');
     assert.deepEqual(r.candidates.map((c) => `${c.userId} ${c.how}`), [
       '8 profile link, one way',
       '9 email (team@example.com), shared by several accounts',
@@ -710,8 +710,8 @@ describe('matching', () => {
         { type: 'youtube', value: 'https://www.youtube.com/@newname' },
       ]),
     };
-    const r = await new Matcher(modashReads(client(fake(saved)))).match('youtube', 'oldname');
-    assert.equal(r.accounts.instagram?.how, 'same handle, confirmed by its profile link back');
+    const r = await new Matcher(modashReads(client(fake(saved)), retention)).match('youtube', 'oldname');
+    assert.equal(r.accounts.instagram?.how, 'same handle, its profile links back');
   });
 });
 
@@ -848,9 +848,9 @@ describe('command line', () => {
   it('keeps the first good result per creator when a run resumes, and every line it cannot read', () => {
     const file = join(dir, 'results.jsonl');
     const line = (handle: string, errors: string[], credits: number) =>
-      JSON.stringify({ input: { platform: 'instagram', handle }, accounts: {}, candidates: [], missing: [], credits, errors });
+      JSON.stringify({ input: { platform: 'instagram', handle }, capturedAt: CAPTURED, accounts: {}, candidates: [], missing: [], credits, errors });
     writeFileSync(file, [line('amy', [], 1), line('bea', ['report failed'], 0), line('amy', [], 2), '{"cut off'].join('\n'));
-    const results = openResults(file, { kind: 'resume', toRun: new Set(['instagram:amy', 'instagram:bea']) });
+    const results = openResults(file, { kind: 'resume', toRun: new Set(['instagram:amy', 'instagram:bea']) }, retention);
     assert.deepEqual([...results.finished], ['instagram:amy']);
     assert.equal(readFileSync(file, 'utf8'), `{"cut off\n${line('amy', [], 1)}\n`);
   });
@@ -859,6 +859,7 @@ describe('command line', () => {
     const file = join(dir, 'results.jsonl');
     const result = (handle: string, credits: number): MatchResult => ({
       input: { platform: 'instagram', handle },
+      capturedAt: CAPTURED,
       accounts: {},
       candidates: [],
       missing: [],
@@ -866,18 +867,65 @@ describe('command line', () => {
       errors: [],
     });
     writeFileSync(file, `${JSON.stringify(result('amy', 1))}\n{"cut off\n${JSON.stringify(result('bea', 1))}\n`);
-    openResults(file, { kind: 'replace' }).record(result('amy', 2));
+    openResults(file, { kind: 'replace' }, retention).record(result('amy', 2));
     assert.equal(readFileSync(file, 'utf8'), `{"cut off\n${JSON.stringify(result('bea', 1))}\n${JSON.stringify(result('amy', 2))}\n`);
   });
 
   it('keeps the failed result of a creator who is not in this run', () => {
     const file = join(dir, 'results.jsonl');
     const line = (handle: string, errors: string[]) =>
-      JSON.stringify({ input: { platform: 'instagram', handle }, accounts: {}, candidates: [], missing: [], credits: 0, errors });
+      JSON.stringify({ input: { platform: 'instagram', handle }, capturedAt: CAPTURED, accounts: {}, candidates: [], missing: [], credits: 0, errors });
     writeFileSync(file, [line('amy', []), line('bea', ['report failed'])].join('\n'));
-    const results = openResults(file, { kind: 'resume', toRun: new Set(['instagram:amy']) });
+    const results = openResults(file, { kind: 'resume', toRun: new Set(['instagram:amy']) }, retention);
     assert.deepEqual([...results.finished], ['instagram:amy']);
     assert.equal(readFileSync(file, 'utf8'), `${line('amy', [])}\n${line('bea', ['report failed'])}\n`);
+  });
+
+  it('buys a saved report again once it is past the retention period, and keeps only what a match reads', async () => {
+    const reports = join(dir, 'reports');
+    let bought = 0;
+    const transport: Transport = async () => {
+      bought += 1;
+      return { status: 200, body: { error: false, profile: { userId: '1', profile: { username: 'amy', followers: 5, bio: 'not kept' }, contacts: [], audience: { ages: [] } } } };
+    };
+    const read = (day: string) => modashReads(client(transport), { days: 7, now: () => new Date(day) }, reports).report('instagram', '1');
+    await read('2026-01-01T00:00:00Z');
+    assert.equal((await read('2026-01-07T00:00:00Z')).capturedAt, '2026-01-01T00:00:00.000Z');
+    assert.equal(bought, 1);
+    assert.deepEqual(JSON.parse(readFileSync(join(reports, 'instagram_1.json'), 'utf8')), {
+      userId: '1',
+      capturedAt: '2026-01-01T00:00:00.000Z',
+      profile: { username: 'amy', followers: 5 },
+      contacts: [],
+    });
+    await read('2026-01-08T00:00:00Z');
+    assert.equal(bought, 2);
+  });
+
+  it('deletes a saved report with no date, because its age is unknown', () => {
+    writeFileSync(join(dir, 'instagram_1.json'), JSON.stringify({ userId: '1', contacts: [] }));
+    assert.equal(deleteExpiredReports(dir, retention), 1);
+    assert.deepEqual(readdirSync(dir), []);
+  });
+
+  it('dates a result by the oldest report behind it', async () => {
+    const reads = modashReads(client(mockTransport(loadFixtures())), retention);
+    let day = 1;
+    const dated = { ...reads, spent: 0, report: async (...args: Parameters<typeof reads.report>) => ({ ...(await reads.report(...args)), capturedAt: `2026-01-0${day++}T00:00:00.000Z` }) };
+    assert.equal((await new Matcher(dated).match('instagram', 'example_baker')).capturedAt, '2026-01-01T00:00:00.000Z');
+  });
+
+  it('delete-expired needs no token, and deletes only what is past OUTPUT_RETENTION_DAYS', async () => {
+    const at = (day: string) => ({ env: { OUTPUT_RETENTION_DAYS: '7' }, cwd: dir, print: (line: string) => said.push(line), now: () => new Date(day) });
+    const said: string[] = [];
+    await run({ argv: ['match-creator', '--mock', 'instagram', 'example_baker'], ...at('2026-01-01T00:00:00Z') });
+    const file = join(dir, 'output', 'mock-results.jsonl');
+    assert.equal(await run({ argv: ['delete-expired'], ...at('2026-01-07T00:00:00Z') }), 0);
+    assert.equal(existsSync(file), true);
+    assert.equal(await run({ argv: ['delete-expired'], ...at('2026-01-08T00:00:00Z') }), 0);
+    assert.equal(existsSync(file), false);
+    assert.equal(said.at(-1), 'Older than 7 days, deleted from output: 1 results and 0 saved reports.');
+    await assert.rejects(run({ argv: ['delete-expired'], env: { OUTPUT_RETENTION_DAYS: '0' }, cwd: dir, print }), /OUTPUT_RETENTION_DAYS/);
   });
 
   it('refuses a CSV with a quote that never closes', () => {

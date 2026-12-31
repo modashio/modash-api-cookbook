@@ -1,7 +1,7 @@
 import { type FoundAccount, pickAccount, type Platform } from './contacts.js';
 import { type EmailSearchHit, emailSearchHits } from './email-evidence.js';
 import { MockDataMissingError, stopsTheRun } from './modash/errors.js';
-import type { ModashReads } from './modash/reads.js';
+import type { CapturedReport, ModashReads } from './modash/reads.js';
 import type { ReportProfile } from './modash/responses.js';
 import { round2 } from './numbers.js';
 
@@ -20,7 +20,7 @@ export class CreatorReads {
   readonly #spentBefore: number;
   readonly #errors: string[] = [];
   /** Reports asked for (null when the call failed), so none is paid for twice. */
-  readonly #reports = new Map<string, ReportProfile | null>();
+  readonly #reports = new Map<string, CapturedReport | null>();
 
   constructor(reads: ModashReads) {
     this.#reads = reads;
@@ -33,6 +33,12 @@ export class CreatorReads {
 
   get credits(): number {
     return round2(this.#reads.spent - this.#spentBefore);
+  }
+
+  /** When the oldest report read was captured, or now when none was. */
+  get capturedAt(): string {
+    const dates = [...this.#reports.values()].flatMap((report) => report?.capturedAt ?? []);
+    return dates.sort()[0] ?? new Date().toISOString();
   }
 
   /** Lets an error that stops the run, or a mock-data bug, through, and records any other one. */
@@ -48,7 +54,7 @@ export class CreatorReads {
   }
 
   /** A report that failed is not asked for again: the failed call may have been billed. */
-  async report(platform: Platform, userId: string): Promise<ReportProfile | undefined> {
+  async report(platform: Platform, userId: string): Promise<CapturedReport | undefined> {
     const key = `${platform}:${userId}`;
     if (!this.#reports.has(key)) {
       const report = await this.#try(`report ${platform} ${userId}`, () => this.#reads.report(platform, userId));

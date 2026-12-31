@@ -1,7 +1,7 @@
 instagram @example_baker  (3 credits on a live run)
   instagram  @example_baker                    100000  input
-  tiktok     @example_baker                    200000  confirmed both ways
-  youtube    @ExampleBakerKitchen               50000  confirmed both ways
+  tiktok     @example_baker                    200000  linked both ways
+  youtube    @ExampleBakerKitchen               50000  linked both ways
   call       GET /v1/instagram/users?query=example_baker&limit=10  (free)
   call       GET /v1/instagram/profile/1000000001/report  (1 credit)
   call       GET /v1/tiktok/profile/7000000000000000001/report  (1 credit)
@@ -11,11 +11,12 @@ instagram @example_techreviews  (2.02 credits on a live run)
   instagram  @example_techreviews             5000000  input
   tiktok     not found
   youtube    @exampletechreviewsold          20000000  email (hello@example.com)
-  candidate  tiktok @example_techreviews 2000000  same handle, unconfirmed
+  candidate  tiktok @example_techreviews 2000000  same handle only
   call       GET /v1/instagram/users?query=example_techreviews&limit=10  (free)
   call       GET /v1/instagram/profile/1000000002/report  (1 credit)
   call       POST /v1/email-search {"emails":["hello@example.com"]}  (0.02 credits)
   call       GET /v1/tiktok/users?query=example_techreviews&limit=10  (free)
   call       GET /v1/tiktok/profile/7000000000000000002/report  (1 credit)
 
+Links and shared emails are evidence of association, not proof of ownership. Nothing is merged for you: see `check` on each account in the results file.
 Results in output/mock-results.jsonl. This was mock mode, so nothing was spent; a live run of the same creators costs 5.02 credits.

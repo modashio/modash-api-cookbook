@@ -3,33 +3,42 @@ import { join, relative } from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { type Creator, parseCreator, runBatch } from './batch.js';
-import { type Config, creditBudgetSchema, loadConfig } from './config.js';
+import { type Config, creditBudgetSchema, DEFAULT_CREDIT_BUDGET, DEFAULT_RETENTION_DAYS, loadConfig } from './config.js';
 import { PLATFORMS } from './contacts.js';
 import type { MatchResult } from './creator-match.js';
 import { Matcher } from './match.js';
 import { liveTransport, ModashClient, type ModashRequest, requestUrl } from './modash/client.js';
 import { type Fixtures, loadFixtures, MOCK_HANDLES, mockTransport } from './modash/mock.js';
-import { modashReads } from './modash/reads.js';
+import { deleteExpiredReports, modashReads } from './modash/reads.js';
 import { round2 } from './numbers.js';
-import { creatorKey, type ResultsMode } from './results.js';
+import { creatorKey, deleteExpiredResults, type ResultsMode } from './results.js';
+import type { Retention } from './retention.js';
 
 export interface RunOptions {
   argv: string[];
   env?: NodeJS.ProcessEnv;
   cwd?: string;
   print?: (line: string) => void;
+  /** Dates each report and decides what is past the retention period. Tests set it. */
+  now?: () => Date;
 }
 
 const USAGE = `Usage:
   npm run match-example [-- <handle>]            no token, no credits: the invented creators, with each API call and what it costs
   npm run match-creator -- <platform> <handle>   one creator; the handle can be a profile URL
   npm run match-csv -- <file>                    a list with the columns platform and handle; run it again to resume
+  npm run delete-expired                         no token, no credits: deletes saved reports and results past OUTPUT_RETENTION_DAYS. A live run does this too
 Options:
   --mock              answer from the invented fixtures: only instagram ${MOCK_HANDLES.join(' and ')}, no token, no network (default: off)
-  --max-credits <n>   stop before this run could spend more than n credits (default: MODASH_CREDIT_BUDGET, or 50)
-  -h, --help          print this text`;
+  --max-credits <n>   stop before this run could spend more than n credits (default: MODASH_CREDIT_BUDGET, or ${DEFAULT_CREDIT_BUDGET})
+  -h, --help          print this text
+Settings in .env:
+  OUTPUT_RETENTION_DAYS   days a saved report or result is kept after it was captured, 1 to 365 (default: ${DEFAULT_RETENTION_DAYS})`;
 
-const COMMANDS = ['match-example', 'match-creator', 'match-csv'] as const;
+/** match-example runs on a fixed date, so its records are the same on every run. */
+const EXAMPLE_DATE = new Date('2026-01-10T09:00:00.000Z');
+
+const COMMANDS = ['match-example', 'match-creator', 'match-csv', 'delete-expired'] as const;
 type Command = (typeof COMMANDS)[number];
 
 export class UsageError extends Error {}
@@ -42,15 +51,24 @@ interface Input {
   command: Command;
   creators: Creator[];
   budget: number;
+  retentionDays: number;
 }
 
-export async function run({ argv, env = process.env, cwd = process.cwd(), print = console.log }: RunOptions): Promise<number> {
+export async function run({ argv, env = process.env, cwd = process.cwd(), print = console.log, now = () => new Date() }: RunOptions): Promise<number> {
   const input = parseInput(argv, env);
   if (input === 'help') {
     print(USAGE);
     return 0;
   }
+  if ('deleteOlderThan' in input) {
+    const retention = { days: input.deleteOlderThan, now };
+    const results = ['results.jsonl', 'mock-results.jsonl'].map((name) => deleteExpiredResults(join(cwd, 'output', name), retention));
+    const reports = deleteExpiredReports(join(cwd, 'output', 'reports'), retention);
+    print(`Older than ${retention.days} days, deleted from output: ${results[0]! + results[1]!} results and ${reports} saved reports.`);
+    return 0;
+  }
   const { source, command, creators, budget } = input;
+  const retention: Retention = { days: input.retentionDays, now: command === 'match-example' ? () => EXAMPLE_DATE : now };
   const mock = source.kind === 'mock';
   const csv = command === 'match-csv';
 
@@ -71,7 +89,7 @@ export async function run({ argv, env = process.env, cwd = process.cwd(), print 
     source.kind === 'mock'
       ? new ModashClient(mockTransport(source.fixtures), { pauseMs: 0, budget, onCall })
       : new ModashClient(liveTransport(source.apiToken), { budget });
-  const matcher = new Matcher(modashReads(client, mock ? undefined : join(outDir, 'reports')));
+  const matcher = new Matcher(modashReads(client, retention, mock ? undefined : join(outDir, 'reports')));
 
   // Ctrl-C ends the run at once, so say what it spent before leaving.
   const onInterrupt = () => {
@@ -86,6 +104,7 @@ export async function run({ argv, env = process.env, cwd = process.cwd(), print 
       matcher,
       resultsPath: resultsFile,
       mode,
+      retention,
       onResult: (result) => print(`${[summary(result, mock), ...calls.splice(0)].join('\n')}\n`),
     });
   } finally {
@@ -102,6 +121,7 @@ export async function run({ argv, env = process.env, cwd = process.cwd(), print 
   }
 
   const total = round2(client.spent);
+  if (ranCount > 0) print('Links and shared emails are evidence of association, not proof of ownership. Nothing is merged for you: see `check` on each account in the results file.');
   if (ranCount === 0) print('Nothing new to run.');
   else if (mock) print(`Results in ${shown}. This was mock mode, so nothing was spent; a live run of the same creators costs ${total} credits.`);
   else print(`Results in ${shown}. Credits this run: ${total}`);
@@ -110,12 +130,16 @@ export async function run({ argv, env = process.env, cwd = process.cwd(), print 
 
 // The input-checks diagram: read the arguments, then layer 1, then layer 2.
 // Nothing is written and no call is made before all three pass.
-function parseInput(argv: string[], env: NodeJS.ProcessEnv): Input | 'help' {
+function parseInput(argv: string[], env: NodeJS.ProcessEnv): Input | { deleteOlderThan: number } | 'help' {
   const args = readArgs(argv);
   if (args === 'help') return 'help';
+  if (args.command === 'delete-expired') {
+    if (args.values.length > 0) throw new UsageError('delete-expired takes no handle and no file.');
+    return { deleteOlderThan: readConfig(env).retentionDays };
+  }
   const { source, config } = checkSource(args.mock || args.command === 'match-example', env);
   const { creators, budget } = checkCommand(args, source, config);
-  return { source, command: args.command, creators, budget };
+  return { source, command: args.command, creators, budget, retentionDays: config.retentionDays };
 }
 
 interface Args {
@@ -153,14 +177,17 @@ function readArgs(argv: string[]): Args | 'help' {
 
 const isCommand = (value: string | undefined): value is Command => (COMMANDS as readonly (string | undefined)[]).includes(value);
 
-// Layer 1: the run has a source of answers, the fixtures with --mock or a token for the API.
-function checkSource(mock: boolean, env: NodeJS.ProcessEnv): { source: Source; config: Config } {
-  let config: Config;
+function readConfig(env: NodeJS.ProcessEnv): Config {
   try {
-    config = loadConfig(env);
+    return loadConfig(env);
   } catch (error) {
     throw new UsageError((error as Error).message);
   }
+}
+
+// Layer 1: the run has a source of answers, the fixtures with --mock or a token for the API.
+function checkSource(mock: boolean, env: NodeJS.ProcessEnv): { source: Source; config: Config } {
+  const config = readConfig(env);
   if (mock) {
     try {
       return { source: { kind: 'mock', fixtures: loadFixtures() }, config };
@@ -186,7 +213,7 @@ function checkCommand(
   let showUsage = false;
 
   let creators: Creator[] = [];
-  const expected = { 'match-example': 'one handle at most', 'match-creator': 'a platform and a handle', 'match-csv': 'a file' }[command];
+  const expected = { 'match-example': 'one handle at most', 'match-creator': 'a platform and a handle', 'match-csv': 'a file', 'delete-expired': 'nothing' }[command];
   const rightCount = command === 'match-example' ? args.length <= 1 : args.length === (csv ? 1 : 2);
   if (!rightCount) {
     problems.push(`${command} takes ${expected}, got ${args.length === 0 ? 'nothing' : args.map((a) => `"${a}"`).join(' ')}.`);
