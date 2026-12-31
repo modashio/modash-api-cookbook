@@ -127,7 +127,7 @@ describe('checks before a run', () => {
   it('refuses a token with a space inside', () => usage(folder(), ['find', 'rye'], { MODASH_API_TOKEN: 'abc def' }));
 
   it('trims a token, so a pasted line break at the end does no harm', () => {
-    assert.deepEqual(loadConfig({ MODASH_API_TOKEN: ' abc\n' }), { config: { apiToken: 'abc', requestBudget: 100 } });
+    assert.deepEqual(loadConfig({ MODASH_API_TOKEN: ' abc\n' }), { config: { apiToken: 'abc', requestBudget: 100, retentionDays: 30 } });
   });
 
   it('refuses a date that is not one', () => usage(folder(), ['pull-history', 'creators.csv', '--since', '2026-02-30']));
@@ -169,6 +169,36 @@ describe('estimate', () => {
     assert.match(out, /up to 5 pages per creator, so at most 10 requests/);
     assert.match(out, /6 checks a day/);
     assert.match(out, /6 requests a day, about 180 in a 30-day month/);
+  });
+});
+
+describe('delete-expired', () => {
+  const env = { OUTPUT_RETENTION_DAYS: '7' };
+
+  it('needs no token, deletes posts and the last search past the period, and find lists none of them', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'track-run-'));
+    const lines: string[] = [];
+    const go = (day: string, ...argv: string[]) => run({ argv, env, cwd, print: (line) => lines.push(line), now: new Date(day) });
+    const post = { platform: 'instagram', handle: 'example_baker', postId: '1', url: null, postedAt: null, caption: '#examplebrand', tagged: [], likes: 1, comments: 1, views: null, firstSeenAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' };
+    mkdirSync(join(cwd, 'output'));
+    writeFileSync(join(cwd, 'output', 'posts.jsonl'), `${JSON.stringify(post)}\n`);
+
+    assert.equal(await go('2026-01-07T00:00:00Z', 'find', '#examplebrand'), 0);
+    assert.match(lines.at(-1)!, /^1 of 1 stored post matches/);
+    assert.equal(await go('2026-01-08T00:00:00Z', 'find', '#examplebrand'), 0);
+    assert.match(lines.at(-1)!, /holds no posts yet/);
+    assert.equal(await go('2026-01-07T00:00:00Z', 'delete-expired'), 0);
+    assert.equal(lines.at(-1), 'Deleted 0 stored posts last read 7 days ago or more.');
+    assert.equal(await go('2026-01-08T00:00:00Z', 'delete-expired'), 0);
+    assert.equal(lines.at(-1), 'Deleted 1 stored post last read 7 days ago or more.');
+    assert.equal(readFileSync(join(cwd, 'output', 'posts.jsonl'), 'utf8'), '');
+    assert.equal(existsSync(join(cwd, 'output', 'campaign-posts.jsonl')), false);
+  });
+
+  it('refuses a retention period that is not 1 to 365 whole days', async () => {
+    for (const days of ['0', '1.5', '366', 'forever']) {
+      await assert.rejects(run({ argv: ['delete-expired'], env: { OUTPUT_RETENTION_DAYS: days }, print: () => {} }), /OUTPUT_RETENTION_DAYS must be a whole number of days from 1 to 365/);
+    }
   });
 });
 

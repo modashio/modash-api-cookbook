@@ -9,6 +9,8 @@ export interface Store<T> {
   all(): T[];
   /** Appends the rows in one write, so a page of posts is stored whole or not at all. */
   put(rows: T[]): void;
+  /** Takes the rows that `goes` picks out of the file. Returns how many went. */
+  remove(goes: (row: T) => boolean): number;
 }
 
 interface StoreOptions<T> {
@@ -36,6 +38,18 @@ export function openStore<T>(path: string, { keyOf, rowIn, mode }: StoreOptions<
       for (const row of added) {
         rows.set(keyOf(row), row);
       }
+    },
+    remove(goes) {
+      const gone = [...rows].filter(([, row]) => goes(row));
+      if (gone.length === 0) {
+        return 0;
+      }
+      for (const [key] of gone) {
+        rows.delete(key);
+      }
+      const { unreadable } = linesIn(readFileSync(path, 'utf8'), keyOf, rowIn);
+      writeAtomic(path, [...unreadable.map((l) => l.line), ...[...rows.values()].map((row) => JSON.stringify(row))].map((line) => `${line}\n`).join(''));
+      return gone.length;
     },
   };
 }

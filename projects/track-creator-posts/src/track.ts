@@ -9,6 +9,8 @@ import type { Store } from './store.js';
 
 const time = z.iso.datetime({ offset: true });
 
+const SOURCE = 'Modash RAW API feed';
+
 const postSchema = z.object({
   platform: z.enum(PLATFORMS),
   /** The creator's handle as the list has it, to join the post back to the list. */
@@ -21,8 +23,10 @@ const postSchema = z.object({
   likes: z.number().nullable(),
   comments: z.number().nullable(),
   views: z.number().nullable(),
+  source: z.string().default(SOURCE),
   /** When the tool first stored the post, and when it last read its numbers. */
   firstSeenAt: time,
+  /** The capture date: the post is deleted once this is past the retention period. */
   updatedAt: time,
 });
 
@@ -91,6 +95,8 @@ export interface CreatorReport {
   newPosts: number;
   /** Stored posts that came back, so their numbers were read again. */
   refreshed: number;
+  /** Stored posts deleted because the feed no longer lists them. */
+  removed: number;
   notes: string[];
 }
 
@@ -246,6 +252,7 @@ async function checkCreator(tracker: Tracker, creator: Creator, state: CreatorSt
   const account = accountOf(creator, state);
   const seen = new Set<string>();
   let cursor: string | undefined;
+  let last: Post | undefined;
   if (state.pendingCheck && tracker.now.getTime() < Date.parse(state.pendingCheck.startedAt)) {
     state.pendingCheck.startedAt = tracker.now.toISOString();
   }
@@ -253,6 +260,7 @@ async function checkCreator(tracker: Tracker, creator: Creator, state: CreatorSt
   for (;;) {
     const page = await tracker.feeds.readPage(creator.platform, account, cursor);
     const stored = storePage(tracker, creator, state, page, report);
+    last = stored.last ?? last;
     const next = page.nextCursor;
     if (next === null || next === cursor || repeats(page, seen) || stored.endsOnOldPost(updateDays)) {
       delete state.pendingCheck;
@@ -270,9 +278,28 @@ async function checkCreator(tracker: Tracker, creator: Creator, state: CreatorSt
   if (report.newPosts + report.refreshed === 0) {
     report.notes.push(NO_POSTS_NOTE);
   }
+  report.removed = removeGone(tracker, creator, last);
+  if (report.removed > 0) {
+    report.notes.push(`deleted ${report.removed} stored ${report.removed === 1 ? 'post' : 'posts'} the feed no longer lists.`);
+  }
   state.checkedAt = tracker.now.toISOString();
   tracker.states.put([state]);
   return 'done';
+}
+
+/**
+ * Deletes the creator's stored posts that are newer than the last post the check read, and were not on its pages: the
+ * post was removed, or is no longer public. A post with no time cannot be placed, so it goes at the end of the retention period.
+ */
+function removeGone({ posts, now }: Tracker, creator: Creator, last: Post | undefined): number {
+  const oldest = last?.postedAt ?? null;
+  if (oldest === null) {
+    return 0;
+  }
+  const stamp = now.toISOString();
+  return posts.remove(
+    (post) => creatorKey(post) === creatorKey(creator) && post.updatedAt !== stamp && post.postedAt !== null && Date.parse(post.postedAt) > Date.parse(oldest),
+  );
 }
 
 /** True when every post on the page was already on an earlier page of this run: the feed is going round in a circle. */
@@ -287,6 +314,8 @@ function repeats(page: FeedPage, seen: Set<string>): boolean {
 interface StoredPage {
   /** The time of the newest post on the page, or null when none has a time. */
   newest: string | null;
+  /** The last post on the page. */
+  last: Post | undefined;
   /**
    * Whether the page's last post was already stored and is older than the update window, or has no time. Everything
    * past it is older still. An empty page says nothing about what comes after it, so it does not end on an old post.
@@ -318,6 +347,7 @@ function storePage(tracker: Tracker, creator: Creator, state: CreatorState, page
   const lastWasStored = previous !== undefined && (!state.pendingCheck || Date.parse(previous.firstSeenAt) < Date.parse(state.pendingCheck.startedAt));
   return {
     newest: max(rows.map((row) => row.postedAt)) ?? null,
+    last,
     endsOnOldPost: (updateDays) =>
       last !== undefined && lastWasStored && (last.postedAt === null || tracker.now.getTime() - Date.parse(last.postedAt) > updateDays * DAY_MS),
   };
@@ -335,6 +365,7 @@ const rowOf = (creator: Creator, post: FeedPost, stored: Post | undefined, stamp
   likes: post.likes ?? stored?.likes ?? null,
   comments: post.comments ?? stored?.comments ?? null,
   views: post.views ?? stored?.views ?? null,
+  source: SOURCE,
   firstSeenAt: stored?.firstSeenAt ?? stamp,
   updatedAt: stamp,
 });
@@ -409,7 +440,7 @@ async function eachCreator(
     if (tracker.requests.left < needs) {
       return { ...outcome, notReached: left, stoppedBy: new RequestBudgetExceededError(tracker.requests.budget, needs) };
     }
-    const report: CreatorReport = { creator, pages: 0, newPosts: 0, refreshed: 0, notes: [] };
+    const report: CreatorReport = { creator, pages: 0, newPosts: 0, refreshed: 0, removed: 0, notes: [] };
     const unfinished = (why: string) => {
       if (report.pages > 0) {
         report.notes.push(`${why} after ${pagesText(report.pages)}. What it read is stored.`);

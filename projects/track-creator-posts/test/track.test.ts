@@ -8,6 +8,7 @@ import { type Creator, creatorKey } from '../src/creators.js';
 import { ModashApiError, NoAnswerError, RequestBudgetExceededError } from '../src/modash/errors.js';
 import { ModashClient } from '../src/modash/client.js';
 import { type FeedPage, type FeedPost, modashFeeds, type ModashFeeds } from '../src/modash/feeds.js';
+import { deleteExpired } from '../src/retention.js';
 import { openStore } from '../src/store.js';
 import { checkCreators, type CheckOptions, type CreatorState, type Post, postIn, postKey, pullHistory, stateIn, type Tracker } from '../src/track.js';
 
@@ -677,5 +678,57 @@ describe('failures during a run', () => {
   it('lets an error that is not from the API through', async () => {
     const { feeds } = fakeFeeds(() => new TypeError('a bug'));
     await assert.rejects(checkCreators(trackerFor(feeds), [BAKER], CHECK), TypeError);
+  });
+});
+
+describe('posts that leave the feed', () => {
+  const at = (dir: string, posts: FeedPost[], now: Date, size = 3) => trackerFor(fakeFeeds(paged(posts, size)).feeds, dir, now);
+  const p = (n: number) => feedPost(`p${n}`, daysAgo(10 - n));
+  const later = new Date(NOW.getTime() + 2 * DAY);
+
+  it('deletes a stored post the check should have seen and did not', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'track-test-'));
+    await checkCreators(at(dir, [p(3), p(2), p(1)], NOW), [BAKER], CHECK);
+    const tracker = at(dir, [p(3), p(1)], later);
+    const outcome = await checkCreators(tracker, [BAKER], CHECK);
+    assert.deepEqual(ids(tracker).sort(), ['p1', 'p3']);
+    assert.deepEqual(outcome.reports[0]?.notes, ['deleted 1 stored post the feed no longer lists.']);
+    assert.deepEqual(ids(at(dir, [], later)).sort(), ['p1', 'p3']);
+  });
+
+  it('keeps a stored post older than the last one read, and every post when the feed comes back empty', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'track-test-'));
+    await checkCreators(at(dir, [p(3), p(2), p(1)], NOW), [BAKER], CHECK);
+    const short = at(dir, [p(5), p(4), p(3), p(2), p(1)], later, 2);
+    await checkCreators(short, [BAKER], { ...CHECK, maxPages: 1 });
+    assert.deepEqual(ids(short).sort(), ['p1', 'p2', 'p3', 'p4', 'p5']);
+    const empty = at(dir, [], later);
+    await checkCreators(empty, [BAKER], { ...CHECK, all: true });
+    assert.equal(ids(empty).length, 5);
+  });
+
+  it("leaves another creator's posts alone", async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'track-test-'));
+    await checkCreators(at(dir, [p(3), p(2), p(1)], NOW), [BAKER, RUNNER], CHECK);
+    const tracker = at(dir, [p(3), p(1)], later);
+    await checkCreators(tracker, [BAKER], CHECK);
+    assert.equal(tracker.posts.all().filter((post) => post.platform === 'tiktok').length, 3);
+  });
+});
+
+describe('the retention period', () => {
+  it('deletes a post by the day it was last read, and a creator with nothing left', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'track-test-'));
+    const posts = [feedPost('p1', daysAgo(1))];
+    await pullHistory(trackerFor(fakeFeeds(paged(posts, 3)).feeds, dir), [BAKER, RUNNER], { maxPages: 1 });
+    const day = (n: number) => new Date(NOW.getTime() + n * DAY);
+    await checkCreators(trackerFor(fakeFeeds(paged(posts, 3)).feeds, dir, day(5)), [BAKER], CHECK);
+
+    const tracker = trackerFor(fakeFeeds(paged(posts, 3)).feeds, dir, day(10));
+    assert.equal(deleteExpired(tracker, 10, day(9)), 0);
+    assert.equal(deleteExpired(tracker, 10, day(10)), 1);
+    assert.deepEqual(tracker.posts.all().map((post) => post.platform), ['instagram']);
+    assert.equal(tracker.states.get(creatorKey(RUNNER)), undefined);
+    assert.notEqual(tracker.states.get(creatorKey(BAKER)), undefined);
   });
 });
