@@ -11,16 +11,16 @@ import { CreditBudgetExceededError, ModashApiError, NoAnswerError } from '../src
 import { reportCache } from '../src/report-cache.js';
 import type { Search, SearchBody } from '../src/search.js';
 import { openStore, type Store, StoreWriteError } from '../src/store.js';
-import { fakeReads, fullPage, reportOf, row, search, unwatched } from './fakes.js';
+import { fakeReads, fullPage, reportOf, row, search, unwatched, keptOf, retention, topPicks } from './fakes.js';
 
 describe('collecting addresses on one platform', () => {
   let dir: string;
   let store: Store<Creator>;
-  const collect = (reads: ReturnType<typeof fakeReads>['reads'], creators = 15, more: object = {}) => collectEmails({ ...unwatched, search, creators, reads, store, ...more });
+  const collect = (reads: ReturnType<typeof fakeReads>['reads'], creators = 15, more: object = {}) => collectEmails({ ...unwatched, search, creators, picks: topPicks(creators), reads, store, ...more });
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'email-collect-'));
-    store = openStore<Creator>(join(dir, 'creators.jsonl'), { keyOf: creatorKey, rowIn: creatorIn, mode: 'fresh' });
+    store = openStore<Creator>(join(dir, 'creators.jsonl'), { keyOf: creatorKey, rowIn: creatorIn });
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -61,8 +61,8 @@ describe('collecting addresses on one platform', () => {
   });
 
   it('does not buy a report an earlier run kept, and still reads its addresses', async () => {
-    const cache = reportCache(join(dir, 'reports'), () => {});
-    cache.set('instagram', '1', reportOf('1'));
+    const cache = reportCache(join(dir, 'reports'), retention, () => {});
+    cache.set('instagram', '1', keptOf('1'));
     const { reads, asked } = fakeReads();
     const outcome = await collect(reads, 2, { cache });
     assert.deepEqual(asked.reports, ['2']);
@@ -162,7 +162,7 @@ describe('collecting addresses on one platform', () => {
   });
 
   it('keeps a bought report in the reports folder when the results file cannot be written', async () => {
-    const cache = reportCache(join(dir, 'reports'), () => {});
+    const cache = reportCache(join(dir, 'reports'), retention, () => {});
     let puts = 0;
     const failing: Store<Creator> = {
       ...store,
@@ -175,20 +175,20 @@ describe('collecting addresses on one platform', () => {
       },
     };
     const { reads } = fakeReads();
-    const outcome = await collectEmails({ ...unwatched, search, creators: 1, reads, store: failing, cache });
+    const outcome = await collectEmails({ ...unwatched, search, creators: 1, picks: topPicks(1), reads, store: failing, cache });
     assert.ok(outcome.stoppedBy instanceof StoreWriteError);
-    assert.deepEqual(cache.get('instagram', '1'), reportOf('1'));
+    assert.deepEqual(cache.get('instagram', '1'), keptOf('1'));
   });
 });
 
 describe('paging when pages add few creators', () => {
   let dir: string;
   let store: Store<Creator>;
-  const collect = (reads: ReturnType<typeof fakeReads>['reads'], creators: number) => collectEmails({ ...unwatched, search, creators, reads, store });
+  const collect = (reads: ReturnType<typeof fakeReads>['reads'], creators: number) => collectEmails({ ...unwatched, search, creators, picks: topPicks(creators), reads, store });
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'email-paging-'));
-    store = openStore<Creator>(join(dir, 'creators.jsonl'), { keyOf: creatorKey, rowIn: creatorIn, mode: 'fresh' });
+    store = openStore<Creator>(join(dir, 'creators.jsonl'), { keyOf: creatorKey, rowIn: creatorIn });
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -240,7 +240,7 @@ describe('paging when pages add few creators', () => {
   it('reads no extra page the budget cannot cover together with the reports still to buy', async () => {
     const { reads, asked } = fakeReads({ pages: [fullPage(1).slice(0, 10), fullPage(11)], total: 100 });
     // Enough for the first page and one report, not for a second page and the 10 reports the first page found.
-    const outcome = await collectEmails({ ...unwatched, search, creators: 15, reads, store, canAfford: (credits) => credits <= 1.15 });
+    const outcome = await collectEmails({ ...unwatched, search, creators: 15, picks: topPicks(15), reads, store, canAfford: (credits) => credits <= 1.15 });
     assert.deepEqual(asked.pages, [0]);
     assert.equal(asked.reports.length, 10);
     assert.equal(outcome.creators.length, 10);
@@ -248,7 +248,7 @@ describe('paging when pages add few creators', () => {
 
   it('sets aside budget only for the reports of creators already found, so a tight budget still reads another page', async () => {
     const { reads, asked } = fakeReads({ pages: [fullPage(1).slice(0, 2), fullPage(3)], total: 100 });
-    await collectEmails({ ...unwatched, search, creators: 15, reads, store, canAfford: (credits) => credits <= 10 });
+    await collectEmails({ ...unwatched, search, creators: 15, picks: topPicks(15), reads, store, canAfford: (credits) => credits <= 10 });
     assert.deepEqual(asked.pages, [0, 1]);
   });
 
@@ -263,7 +263,7 @@ describe('paging when pages add few creators', () => {
         return fake.reads.searchPage(platform, body);
       },
     };
-    const outcome = await collectEmails({ ...unwatched, search, creators: 15, reads, store });
+    const outcome = await collectEmails({ ...unwatched, search, creators: 15, picks: topPicks(15), reads, store });
     assert.equal(fake.asked.reports.length, 10);
     assert.ok(outcome.stoppedBy instanceof CreditBudgetExceededError);
   });
@@ -272,7 +272,7 @@ describe('paging when pages add few creators', () => {
 describe('a rerun of the same search', () => {
   let dir: string;
   const path = () => join(dir, 'creators.jsonl');
-  const reopened = () => openStore<Creator>(path(), { keyOf: creatorKey, rowIn: creatorIn, mode: 'resume' });
+  const reopened = () => openStore<Creator>(path(), { keyOf: creatorKey, rowIn: creatorIn });
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'email-rerun-'));
@@ -283,9 +283,9 @@ describe('a rerun of the same search', () => {
     const first = fakeReads({ report: (id) => id === '1'
       ? new ModashApiError('report', 403, 'private_account', 'Private account')
       : new ModashApiError('report', 503, 'retry_later', 'Retry later') });
-    await collectEmails({ ...unwatched, search, creators: 2, reads: first.reads, store: reopened() });
+    await collectEmails({ ...unwatched, search, creators: 2, picks: topPicks(2), reads: first.reads, store: reopened() });
     const second = fakeReads();
-    const outcome = await collectEmails({ ...unwatched, search, creators: 2, reads: second.reads, store: reopened() });
+    const outcome = await collectEmails({ ...unwatched, search, creators: 2, picks: topPicks(2), reads: second.reads, store: reopened() });
     assert.deepEqual(second.asked.reports, ['2']);
     assert.equal(outcome.reportsBought, 1);
     assert.equal(outcome.reportsKept, 0);
@@ -297,11 +297,11 @@ describe('a rerun of the same search', () => {
 
   it('keeps the addresses in the results file when the kept reports are gone, and buys no report again', async () => {
     const reports = join(dir, 'reports');
-    await collectEmails({ ...unwatched, search, creators: 2, reads: fakeReads().reads, store: reopened(), cache: reportCache(reports, () => {}) });
+    await collectEmails({ ...unwatched, search, creators: 2, picks: topPicks(2), reads: fakeReads().reads, store: reopened(), cache: reportCache(reports, retention, () => {}) });
     rmSync(reports, { recursive: true });
     const notReady = fakeReads({ report: (id) => new ModashApiError(`instagram/profile/${id}/report`, 503, 'retry_later', 'later') });
     const store = reopened();
-    const outcome = await collectEmails({ ...unwatched, search, creators: 1, reads: notReady.reads, store, cache: reportCache(reports, () => {}) });
+    const outcome = await collectEmails({ ...unwatched, search, creators: 1, picks: topPicks(1), reads: notReady.reads, store, cache: reportCache(reports, retention, () => {}) });
     assert.deepEqual(notReady.asked.reports, []);
     assert.equal(outcome.reportsKept, 1);
     assert.deepEqual(store.rows().map((c) => c.emails), [['creator1@example.com'], ['creator2@example.com'], null]);
@@ -314,20 +314,20 @@ describe('results with an id no report URL can carry', () => {
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'email-ids-'));
-    store = openStore<Creator>(join(dir, 'creators.jsonl'), { keyOf: creatorKey, rowIn: creatorIn, mode: 'fresh' });
+    store = openStore<Creator>(join(dir, 'creators.jsonl'), { keyOf: creatorKey, rowIn: creatorIn });
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
   it('leaves out a result whose userId is only dots, and asks for no report for it', async () => {
     const { reads, asked } = fakeReads({ pages: [[row(1), { userId: '.', profile: {} }, { userId: '..', profile: {} }, { userId: '', profile: {} }]] });
-    const outcome = await collectEmails({ ...unwatched, search, creators: 15, reads, store });
+    const outcome = await collectEmails({ ...unwatched, search, creators: 15, picks: topPicks(15), reads, store });
     assert.equal(outcome.withoutUserId, 3);
     assert.deepEqual(asked.reports, ['1']);
   });
 
   it('takes the username of a YouTube channel whose handle is empty', async () => {
     const { reads } = fakeReads({ pages: [[{ userId: 'UCexample1', profile: { handle: '', username: 'example_channel' } }, { userId: 'UCexample2', profile: { handle: '', username: '' } }]] });
-    const outcome = await collectEmails({ ...unwatched, search: { ...search, platform: 'youtube' }, creators: 2, reads, store });
+    const outcome = await collectEmails({ ...unwatched, search: { ...search, platform: 'youtube' }, creators: 2, picks: topPicks(2, 'youtube'), reads, store });
     assert.deepEqual(outcome.creators.map((c) => c.username), ['example_channel', null]);
   });
 });
@@ -338,7 +338,7 @@ describe('Ctrl-C while a search page waits to be sent again', () => {
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'email-stop-'));
-    store = openStore<Creator>(join(dir, 'creators.jsonl'), { keyOf: creatorKey, rowIn: creatorIn, mode: 'fresh' });
+    store = openStore<Creator>(join(dir, 'creators.jsonl'), { keyOf: creatorKey, rowIn: creatorIn });
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -350,7 +350,7 @@ describe('Ctrl-C while a search page waits to be sent again', () => {
         pressed = true;
         return reads.searchPage(...args);
       };
-      const outcome = await collectEmails({ ...unwatched, search, creators: 3, reads: { ...reads, searchPage }, store, shouldStop: () => pressed });
+      const outcome = await collectEmails({ ...unwatched, search, creators: 3, picks: topPicks(3), reads: { ...reads, searchPage }, store, shouldStop: () => pressed });
       assert.equal(outcome.interrupted, true, String(status));
       assert.equal(outcome.stoppedBy, undefined);
     }
@@ -363,7 +363,7 @@ describe('Ctrl-C while a search page waits to be sent again', () => {
       pressed = true;
       return reads.searchPage(...args);
     };
-    const outcome = await collectEmails({ ...unwatched, search, creators: 3, reads: { ...reads, searchPage }, store, shouldStop: () => pressed });
+    const outcome = await collectEmails({ ...unwatched, search, creators: 3, picks: topPicks(3), reads: { ...reads, searchPage }, store, shouldStop: () => pressed });
     assert.ok(outcome.stoppedBy instanceof ModashApiError);
     assert.equal(outcome.interrupted, undefined);
   });
@@ -375,7 +375,7 @@ describe('Ctrl-C while a report waits to be sent again', () => {
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'email-stop-report-'));
-    store = openStore<Creator>(join(dir, 'creators.jsonl'), { keyOf: creatorKey, rowIn: creatorIn, mode: 'fresh' });
+    store = openStore<Creator>(join(dir, 'creators.jsonl'), { keyOf: creatorKey, rowIn: creatorIn });
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -389,7 +389,7 @@ describe('Ctrl-C while a report waits to be sent again', () => {
           return new ModashApiError(`instagram/profile/${id}/report`, status, undefined, '');
         },
       });
-      const outcome = await collectEmails({ ...unwatched, search, creators: 15, reads, store, shouldStop: () => reports === 3 });
+      const outcome = await collectEmails({ ...unwatched, search, creators: 15, picks: topPicks(15), reads, store, shouldStop: () => reports === 3 });
       assert.equal(outcome.interrupted, true, String(status));
       assert.equal(outcome.stoppedBy, undefined, String(status));
       assert.equal(outcome.failedInARow, undefined, String(status));
@@ -399,7 +399,7 @@ describe('Ctrl-C while a report waits to be sent again', () => {
 
   it('goes on to the next creator after a report the API refused, when Ctrl-C was not pressed', async () => {
     const { reads, asked } = fakeReads({ report: (id) => (id === '1' ? new ModashApiError('instagram/profile/1/report', 404, 'account_not_found', '') : reportOf(id)) });
-    const outcome = await collectEmails({ ...unwatched, search, creators: 3, reads, store });
+    const outcome = await collectEmails({ ...unwatched, search, creators: 3, picks: topPicks(3), reads, store });
     assert.deepEqual(asked.reports, ['1', '2', '3']);
     assert.equal(outcome.interrupted, undefined);
   });
@@ -411,14 +411,14 @@ describe('a server error the API names by its code', () => {
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'email-codes-'));
-    store = openStore<Creator>(join(dir, 'creators.jsonl'), { keyOf: creatorKey, rowIn: creatorIn, mode: 'fresh' });
+    store = openStore<Creator>(join(dir, 'creators.jsonl'), { keyOf: creatorKey, rowIn: creatorIn });
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
   it('reads a 200 with internal_server_error or request_timeout as an outage a rerun can get past', async () => {
     for (const code of ['internal_server_error', 'request_timeout']) {
       const { reads, asked } = fakeReads({ pages: [fullPage(1)], report: (id) => new ModashApiError(`instagram/profile/${id}/report`, 200, code, '') });
-      const outcome = await collectEmails({ ...unwatched, search, creators: 15, reads, store });
+      const outcome = await collectEmails({ ...unwatched, search, creators: 15, picks: topPicks(15), reads, store });
       assert.equal(asked.reports.length, 3, code);
       assert.equal(outcome.failedInARow, 3);
       assert.ok(outcome.reportErrors.every((failure) => failure.rerunHelps));
@@ -432,13 +432,13 @@ describe('a 403 on one report', () => {
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'email-403-'));
-    store = openStore<Creator>(join(dir, 'creators.jsonl'), { keyOf: creatorKey, rowIn: creatorIn, mode: 'fresh' });
+    store = openStore<Creator>(join(dir, 'creators.jsonl'), { keyOf: creatorKey, rowIn: creatorIn });
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
   it('lists the report as refused and goes on when the code is about that one account', async () => {
     const { reads, asked } = fakeReads({ report: (id) => (id === '1' ? new ModashApiError('instagram/profile/1/report', 403, 'private_account', '') : reportOf(id)) });
-    const outcome = await collectEmails({ ...unwatched, search, creators: 3, reads, store });
+    const outcome = await collectEmails({ ...unwatched, search, creators: 3, picks: topPicks(3), reads, store });
     assert.deepEqual(asked.reports, ['1', '2', '3']);
     assert.equal(outcome.stoppedBy, undefined);
     assert.deepEqual(outcome.reportErrors.map((failure) => failure.rerunHelps), [false]);
@@ -447,7 +447,7 @@ describe('a 403 on one report', () => {
   it('stops the run on a 403 with no code, or a code that is not about one account', async () => {
     for (const code of [undefined, 'feature_not_available', 'example_code']) {
       const { reads, asked } = fakeReads({ report: () => new ModashApiError('instagram/profile/1/report', 403, code, '') });
-      const outcome = await collectEmails({ ...unwatched, search, creators: 3, reads, store });
+      const outcome = await collectEmails({ ...unwatched, search, creators: 3, picks: topPicks(3), reads, store });
       assert.deepEqual(asked.reports, ['1'], String(code));
       assert.ok(outcome.stoppedBy instanceof ModashApiError);
     }

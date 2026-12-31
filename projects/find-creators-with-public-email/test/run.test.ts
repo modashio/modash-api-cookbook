@@ -37,6 +37,9 @@ async function withApi(answer: (sent: Sent) => { status: number; body: unknown }
   return requests;
 }
 
+/** The first n creators of these platforms, as a person would pick them. */
+const top = (n: number, ...platforms: string[]) => platforms.flatMap((platform) => Array.from({ length: n }, (_, i) => `${platform}:example_${i + 1}`)).join(',');
+
 const platformOf = (url: string) => /\/v1\/(instagram|tiktok|youtube)\//.exec(url)?.[1] ?? '';
 
 const result = (platform: string, n: number) => ({ userId: `${platform}-${n}`, profile: { username: `example_${n}`, url: `https://example.com/${platform}/example_${n}`, followers: n * 1000 } });
@@ -80,7 +83,7 @@ const firstReportLost = (userId: string) => {
 const transcript_a = [
   { exit: 1, output: `Search: instagram: creators who list an email.
 On instagram, this run reads 1 page of 15 results (0.15 credits a full page), more if a page comes back short, and buys up to 2 reports (1 credit each): 2.15 credits if no page comes back short. Its budget is 1.15 credits, the most it can spend. The run stops before the call that would go over.
-Output files hold personal data: do not commit, share or screen-record them.
+Output files hold personal data: do not commit, share or screen-record them. Each record is deleted 30 days after it was captured, by the first run after that or by npm run delete-expired.
 
 instagram
 The API counts 30 results for this search.
@@ -91,15 +94,15 @@ The budget would not cover another page and the reports still to buy, so the sea
   error: instagram @example_1: instagram/profile/instagram-1/report: no answer (HTTP 504 with no answer from the API, so the call may have run)
 Creators in output/creators-7efeb638.jsonl.
 No report came back, so the contact list is empty. Contact list in output/contacts-7efeb638.csv.
-Credits this run: 0.01, and up to 1 more for calls that got no clear answer. Every answer so far is in output/creators-7efeb638.jsonl. The budget ended the search before the creators asked for.
+Credits this run: 0.01, and up to 1 more for calls that got no clear answer. Every answer so far is in output/creators-7efeb638.jsonl. The budget ended the search before the candidates asked for.
 A rerun reads the saved pages and reports for free. The rest costs 2.15 credits if no page comes back short. To carry on, for at most 1.15 credits, the budget:
-  npm run find -- instagram --creators 2 --max-credits 1.15
+  npm run find -- instagram --creators 2 --pick instagram:example_1,instagram:example_2 --max-credits 1.15
 With that budget, a rerun buys what fits and stops before the call that would go over. To see what the rest costs, with no request and no credits:
-  npm run estimate -- instagram --creators 2 --max-credits 1.15
+  npm run estimate -- instagram --creators 2 --pick instagram:example_1,instagram:example_2 --max-credits 1.15
 billing.credits was 500 before this run and 500 after it: no change, for 0.01 credits of answered calls and up to 1 more for calls that got no clear answer. Anything else that uses the same token in that time changes it too.` },
   { exit: 1, output: `Search: instagram: creators who list an email.
 Saved by earlier runs and free now: 1 page and 0 reports. Still to buy: 1 page of 15 results (0.15 credits a full page), more if a page comes back short, and up to 2 reports (1 credit each): 2.15 credits if no page comes back short. Its budget is 1.15 credits, the most it can spend. The run stops before the call that would go over.
-Output files hold personal data: do not commit, share or screen-record them.
+Output files hold personal data: do not commit, share or screen-record them. Each record is deleted 30 days after it was captured, by the first run after that or by npm run delete-expired.
 
 instagram
 The API counts 30 results for this search.
@@ -114,15 +117,15 @@ Creators in output/creators-7efeb638.jsonl.
 Contact list
   instagram-1@example.com    instagram @example_1
 1 address from 1 report. Contact list in output/contacts-7efeb638.csv.
-Credits this run: 1.01. Every answer so far is in output/creators-7efeb638.jsonl. The budget ended the search before the creators asked for.
+Credits this run: 1.01. Every answer so far is in output/creators-7efeb638.jsonl. The budget ended the search before the candidates asked for.
 A rerun reads the saved pages and reports for free. The rest costs 1.15 credits if no page comes back short. To carry on, for at most 1.15 credits, the budget:
-  npm run find -- instagram --creators 2 --max-credits 1.15` },
+  npm run find -- instagram --creators 2 --pick instagram:example_1,instagram:example_2 --max-credits 1.15` },
 ];
 
 const transcript_b = [
   { exit: 1, output: `Search: instagram: creators who list an email.
 On instagram, this run reads 1 page of 15 results (0.15 credits a full page), more if a page comes back short, and buys up to 2 reports (1 credit each): 2.15 credits if no page comes back short. Its budget is 1.15 credits, the most it can spend. The run stops before the call that would go over.
-Output files hold personal data: do not commit, share or screen-record them.
+Output files hold personal data: do not commit, share or screen-record them. Each record is deleted 30 days after it was captured, by the first run after that or by npm run delete-expired.
 
 instagram
 The API counts 15 results for this search.
@@ -149,13 +152,13 @@ No report came back, so the contact list is empty. Contact list in output/contac
 Stopped: the next call could take this run over its budget of 1.15 credits (spent or set aside 1.15).
 Credits this run: 0.15, and up to 1 more for calls that got no clear answer. Every answer so far is in output/creators-7efeb638.jsonl. The budget ended the run before every report was bought.
 A rerun reads the saved pages and reports for free. The rest costs 2 credits if no page comes back short. To carry on, for at most 1.15 credits, the budget:
-  npm run find -- instagram --creators 2 --max-credits 1.15
+  npm run find -- instagram --creators 2 --pick instagram:example_1,instagram:example_2 --max-credits 1.15
 With that budget, a rerun can buy up to 1 report of the 2 still to buy. To see what the rest costs, with no request and no credits:
-  npm run estimate -- instagram --creators 2 --max-credits 1.15
+  npm run estimate -- instagram --creators 2 --pick instagram:example_1,instagram:example_2 --max-credits 1.15
 billing.credits was 500 before this run and 500 after it: no change, for 0.15 credits of answered calls and up to 1 more for calls that got no clear answer. Anything else that uses the same token in that time changes it too.` },
   { exit: 1, output: `Search: instagram: creators who list an email.
 Saved by earlier runs and free now: 1 page and 0 reports. Still to buy: up to 2 reports (1 credit each): 2 credits. Its budget is 1.15 credits, the most it can spend. The run stops before the call that would go over.
-Output files hold personal data: do not commit, share or screen-record them.
+Output files hold personal data: do not commit, share or screen-record them. Each record is deleted 30 days after it was captured, by the first run after that or by npm run delete-expired.
 
 instagram
 The API counts 15 results for this search.
@@ -185,13 +188,13 @@ Contact list
 Stopped: the next call could take this run over its budget of 1.15 credits (spent or set aside 1).
 Credits this run: 1. Every answer so far is in output/creators-7efeb638.jsonl. The budget ended the run before every report was bought.
 A rerun reads the saved pages and reports for free. The rest costs 1 credit if no page comes back short. To carry on, for at most 1.15 credits, the budget:
-  npm run find -- instagram --creators 2 --max-credits 1.15` },
+  npm run find -- instagram --creators 2 --pick instagram:example_1,instagram:example_2 --max-credits 1.15` },
 ];
 
 const transcript_c = [
   { exit: 1, output: `Search: instagram: creators who list an email.
 On instagram, this run reads 1 page of 15 results (0.15 credits a full page), more if a page comes back short, and buys up to 3 reports (1 credit each): 3.15 credits if no page comes back short. Its budget is 1.45 credits, the most it can spend. The run stops before the call that would go over.
-Output files hold personal data: do not commit, share or screen-record them.
+Output files hold personal data: do not commit, share or screen-record them. Each record is deleted 30 days after it was captured, by the first run after that or by npm run delete-expired.
 
 instagram
 The API counts 30 results for this search.
@@ -204,14 +207,14 @@ The API refused the request for 2 reports for a reason that is not about the acc
   error: instagram @example_2: instagram/profile/instagram-2/report: HTTP 400 bad_request Bad request
 Creators in output/creators-7efeb638.jsonl.
 No report came back, so the contact list is empty. Contact list in output/contacts-7efeb638.csv.
-Credits this run: 0.02. Every answer so far is in output/creators-7efeb638.jsonl. The budget ended the search before the creators asked for.
+Credits this run: 0.02. Every answer so far is in output/creators-7efeb638.jsonl. The budget ended the search before the candidates asked for.
 A rerun reads the saved pages and reports for free. The rest costs 3.15 credits if no page comes back short. To carry on, for at most 1.45 credits, the budget:
-  npm run find -- instagram --creators 3 --max-credits 1.45
+  npm run find -- instagram --creators 3 --pick instagram:example_1,instagram:example_2,instagram:example_3 --max-credits 1.45
 With that budget, a rerun buys what fits and stops before the call that would go over. To see what the rest costs, with no request and no credits:
-  npm run estimate -- instagram --creators 3 --max-credits 1.45` },
+  npm run estimate -- instagram --creators 3 --pick instagram:example_1,instagram:example_2,instagram:example_3 --max-credits 1.45` },
   { exit: 1, output: `Search: instagram: creators who list an email.
 Saved by earlier runs and free now: 1 page and 0 reports. Still to buy: 1 page of 15 results (0.15 credits a full page), more if a page comes back short, and up to 3 reports (1 credit each): 3.15 credits if no page comes back short. Its budget is 1.45 credits, the most it can spend. The run stops before the call that would go over.
-Output files hold personal data: do not commit, share or screen-record them.
+Output files hold personal data: do not commit, share or screen-record them. Each record is deleted 30 days after it was captured, by the first run after that or by npm run delete-expired.
 
 instagram
 The API counts 30 results for this search.
@@ -300,7 +303,7 @@ describe('command line', () => {
       }
     }
     assert.equal(new Set(lines).size, 1);
-    assert.match(out(), /npm run find -- instagram --creators 1 --max-credits 1.15 --mock/);
+    assert.match(out(), /npm run find -- instagram --pick instagram:example_baker --max-credits 1.15 --mock/);
     assert.equal(existsSync(join(dir, 'output')), false);
   });
 
@@ -312,7 +315,7 @@ describe('command line', () => {
   });
 
   it('names the saved empty CSV and no missing results file', async () => {
-    assert.equal(await go('find', 'tiktok', '--location', 'United Kingdom'), 0);
+    assert.equal(await go('find', 'tiktok', '--location', 'United Kingdom', '--pick', 'tiktok:example_baker'), 1);
     const csv = fileNamed(/\.csv$/);
     assert.ok(out().includes(`Contact list in output/${csv}.`));
     assert.doesNotMatch(out(), /\.jsonl/);
@@ -322,10 +325,10 @@ describe('command line', () => {
   it('find-example prints one call line per API call, each with its cost', async () => {
     await go('find-example');
     const calls = lines.filter((line) => line.startsWith('call  ')).map((line) => line.replace(/ \{.*\}/, ''));
-    assert.equal(calls.filter((line) => line.includes('/locations?')).length, 3);
+    assert.equal(calls.filter((line) => line.includes('/locations?')).length, 6);
     assert.equal(calls.filter((line) => line.includes('/search')).length, 3);
-    assert.equal(calls.filter((line) => line.endsWith('/report  (1 credit)')).length, 7);
-    assert.match(lines.at(-1) ?? '', /With a token, these calls would cost 7\.07 credits on the invented creators\. On real creators, this run plans 12\.45 credits, and never more than its budget of 15\.$/);
+    assert.equal(calls.filter((line) => line.endsWith('/report  (1 credit)')).length, 6);
+    assert.match(lines.at(-1) ?? '', /With a token, these calls would cost 6 credits on the invented creators\. On real creators, this run plans 6\.45 credits, and never more than its budget of 10\.$/);
   });
 
   it('find-example runs on its fixed settings, whatever the environment sets, and takes no arguments', async () => {
@@ -334,16 +337,16 @@ describe('command line', () => {
   });
 
   it('runs in mock mode when no token is set, and says so on the first line and the last', async () => {
-    assert.equal(await go('find', 'tiktok', '--creators', '1'), 0);
+    assert.equal(await go('find', 'tiktok', '--creators', '1', '--pick', 'tiktok:example_baker'), 0);
     assert.match(lines[0] ?? '', /^MODASH_API_TOKEN is not set, so this is mock mode: the answers come from the invented creators in fixtures\/, and nothing is sent\./);
-    assert.equal(lines.at(-1), 'This was mock mode, because no token is set: the answers came from the invented creators, and nothing was spent. With a token, these calls would cost 1.02 credits on the invented creators. On real creators, this run plans 1.15 credits, and never more than its budget of 50.');
+    assert.equal(lines.at(-1), 'This was mock mode, because no token is set: the answers came from the invented creators, and nothing was spent. With a token, these calls would cost 1.02 credits on the invented creators. On real creators, this run plans 1.15 credits, and never more than its budget of 10.');
     assert.doesNotMatch(out(), /^call /m);
     assert.equal(existsSync(join(dir, 'output', 'reports')), false);
   });
 
   it('--mock keeps a run with a token off the network', async () => {
     const requests = await withApi(exampleApi, async () => {
-      assert.equal(await live('find', 'tiktok', '--mock', '--creators', '1'), 0);
+      assert.equal(await live('find', 'tiktok', '--mock', '--creators', '1', '--pick', 'tiktok:example_baker'), 0);
     });
     assert.equal(requests.length, 0);
     assert.ok(lines[0]?.startsWith('Mock mode: '));
@@ -369,7 +372,7 @@ describe('command line', () => {
           /"facebook" is not a platform\. Use instagram, tiktok, youtube\./,
           /--followers: 12000 is not a value the API keeps: use 10000 or 15000\./,
           /--last-posted takes a whole number of days, 30 or more, got "7"\./,
-          /--creators must be a whole number from 1 to 9,990, got "0"\./,
+          /--creators must be a whole number from 1 to 500, got "0"\./,
           /Unknown option --creatros\./,
           /--location takes the title of a location, got nothing\./,
         ),
@@ -384,12 +387,12 @@ describe('command line', () => {
     await assert.rejects(go('find', 'tiktok', '--creators', '2', '--creators', '3'), problems(/--creators is given more than once/));
     await assert.rejects(go('find', 'tiktok', '--creators', '0x10'), problems(/--creators must be a whole number/));
     await assert.rejects(go('find', 'tiktok', '--max-credits', '0.1'), problems(/--max-credits must be a number of 0\.15 or more/));
-    await assert.rejects(go('find', 'tiktok', 'youtube', '--max-credits', '1.1'), problems(/A budget of 1\.1 credits cannot pay for the next search page and one report, so the run would spend credits and get no report\. Give --max-credits or MODASH_CREDIT_BUDGET 1\.15 or more\. Nothing was spent\./));
+    await assert.rejects(go('find', 'tiktok', 'youtube', '--pick', 'tiktok:example_baker', '--max-credits', '1.1'), problems(/A budget of 1\.1 credits cannot pay for the next search page and one report\. Give --max-credits or MODASH_CREDIT_BUDGET 1\.15 or more\. Nothing was spent\./));
     await assert.rejects(run({ argv: ['find', 'tiktok'], env: { MODASH_CREDIT_BUDGET: '0.1' }, cwd: dir, print }), problems(/MODASH_CREDIT_BUDGET/));
   });
 
   it('says "1 credit", not "1 credits", when a budget of one credit is too small', async () => {
-    await assert.rejects(go('find', 'tiktok', '--max-credits', '1'), problems(/A budget of 1 credit cannot pay for the next search page and one report.*Give --max-credits or MODASH_CREDIT_BUDGET 1\.15 or more/));
+    await assert.rejects(go('find', 'tiktok', '--pick', 'tiktok:example_baker', '--max-credits', '1'), problems(/A budget of 1 credit cannot pay for the next search page and one report.*Give --max-credits or MODASH_CREDIT_BUDGET 1\.15 or more/));
   });
 
   it('needs a platform, and prints the usage for -h and an unknown command', async () => {
@@ -397,15 +400,15 @@ describe('command line', () => {
     assert.equal(await go('-h'), 0);
     assert.match(out(), /^Usage:/);
     assert.match(out(), /MODASH_API_TOKEN/);
-    assert.match(out(), /9,990/);
+    assert.match(out(), /at most 500/);
     assert.match(out(), /use 10000 or 15000, not 12000/);
-    await assert.rejects(go('search'), problems(/Unknown command "search"\. Use find-example, locations, estimate, find\./));
-    await assert.rejects(go('locations', 'instagram', 'united', '--creators', '2'), problems(/locations does not take --creators\./));
+    await assert.rejects(go('search'), problems(/Unknown command "search"\. Use find-example, locations, estimate, find, delete-expired\./));
+    await assert.rejects(go('locations', 'instagram', 'united', '--creators', '2', '--pick', 'instagram:example_baker,instagram:example_runner'), problems(/locations does not take --creators\./));
   });
 
   it('with a token: looks up the location on each platform, searches for creators who list an email, buys reports and writes one row per address', async () => {
     const requests = await withApi(exampleApi, async () => {
-      assert.equal(await live('find', 'instagram', 'tiktok', '--location', 'united states', '--last-posted', '30', '--creators', '2'), 0);
+      assert.equal(await live('find', 'instagram', 'tiktok', '--location', 'united states', '--last-posted', '30', '--creators', '2', '--pick', 'instagram:example_1,instagram:example_2,tiktok:example_1,tiktok:example_2'), 0);
     });
     assert.deepEqual(
       requests.map((r) => `${r.method} ${r.url.replace('https://api.modash.io/v1/', '')}`),
@@ -439,28 +442,28 @@ describe('command line', () => {
 
   it('a rerun reads the saved page and reports, sends no paid call, and writes the same contact list', async () => {
     await withApi(exampleApi, async () => {
-      await live('find', 'youtube', '--creators', '2');
+      await live('find', 'youtube', '--creators', '2', '--pick', 'youtube:example_1,youtube:example_2');
     });
     const before = read(/^contacts-/);
     lines = [];
     const requests = await withApi(exampleApi, async () => {
-      assert.equal(await live('find', 'youtube', '--creators', '2'), 0);
+      assert.equal(await live('find', 'youtube', '--creators', '2', '--pick', 'youtube:example_1,youtube:example_2'), 0);
     });
     assert.deepEqual(requests.map((r) => r.url.replace('https://api.modash.io/v1/', '')), ['user/info']);
     assert.match(out(), /Saved by earlier runs and free now: 1 page and 2 reports\. That is everything this search asks for, so this run sends no paid call\./);
-    assert.match(out(), /report @example_1 \(bought by an earlier run, so free now\): one@example\.com/);
+    assert.match(out(), /report @example_1 \(saved by an earlier run\): one@example\.com/);
     assert.equal(lines.at(-1), 'Credits this run: 0.');
     assert.equal(read(/^contacts-/), before);
   });
 
   it('stops before the report the budget cannot cover, writes the contact list so far, and exits 1', async () => {
     const requests = await withApi(exampleApi, async () => {
-      assert.equal(await run({ argv: ['find', 'instagram', '--creators', '2', '--max-credits', '1.5'], env: token, cwd: dir, print, waits: quick }), 1);
+      assert.equal(await run({ argv: ['find', 'instagram', '--creators', '2', '--pick', 'instagram:example_1,instagram:example_2', '--max-credits', '1.5'], env: token, cwd: dir, print, waits: quick }), 1);
     });
     assert.equal(requests.length, 3);
     assert.match(out(), /2\.15 credits if no page comes back short\. Its budget is 1\.5 credits, the most it can spend\. The run stops before the call that would go over\./);
     assert.match(out(), /Stopped: the next call could take this run over its budget of 1\.5 credits \(spent or set aside 1\.02\)/);
-    assert.match(out(), /Credits this run: 1\.02\. Every answer so far is in output\/creators-[0-9a-f]{8}\.jsonl\. The budget ended the run before every report was bought\.\nA rerun reads the saved pages and reports for free\. The rest costs 1 credit if no page comes back short\. To carry on, for at most 1\.5 credits, the budget:\n {2}npm run find -- instagram --creators 2 --max-credits 1\.5$/);
+    assert.match(out(), /Credits this run: 1\.02\. Every answer so far is in output\/creators-[0-9a-f]{8}\.jsonl\. The budget ended the run before every report was bought\.\nA rerun reads the saved pages and reports for free\. The rest costs 1 credit if no page comes back short\. To carry on, for at most 1\.5 credits, the budget:\n {2}npm run find -- instagram --creators 2 --pick instagram:example_1,instagram:example_2 --max-credits 1\.5$/);
     assert.equal(read(/^contacts-/).trimEnd().split('\n').length, 2);
   });
 
@@ -490,26 +493,26 @@ describe('command line', () => {
     await withApi(
       (sent) => (sent.url.includes('instagram-1/report') ? { status: 503, body: { error: true, code: 'retry_later', message: 'Retry later' } } : exampleApi(sent)),
       async () => {
-        assert.equal(await live('find', 'instagram', '--creators', '2'), 1);
+        assert.equal(await live('find', 'instagram', '--creators', '2', '--pick', 'instagram:example_1,instagram:example_2'), 1);
       },
     );
     assert.match(out(), /1 report failed\. A rerun asks for it again\. For retry_later, the API says to try again in a few hours\.\n {2}error: instagram @example_1: instagram\/profile\/instagram-1\/report: HTTP 503 retry_later/);
     assert.doesNotMatch(read(/^contacts-/), /one@example\.com/);
-    assert.match(out(), /\n {2}npm run find -- instagram --creators 2 --max-credits 5$/);
+    assert.match(out(), /\n {2}npm run find -- instagram --creators 2 --pick instagram:example_1,instagram:example_2 --max-credits 5$/);
   });
 
   it('skips a refused report on a rerun, and exits 0 because a saved refusal leaves nothing to buy', async () => {
     await withApi(
       (sent) => (sent.url.includes('instagram-1/report') ? { status: 404, body: { error: true, code: 'account_not_found', message: 'Account not found' } } : exampleApi(sent)),
       async () => {
-        assert.equal(await live('find', 'instagram', '--creators', '2'), 0);
+        assert.equal(await live('find', 'instagram', '--creators', '2', '--pick', 'instagram:example_1,instagram:example_2'), 0);
       },
     );
     assert.match(out(), /The API refused the request for 1 report because of the account, so this search skips it on later runs\. That creator is not in the contact list\.\n {2}error: instagram @example_1:/);
     assert.doesNotMatch(out(), /npm run find/);
     lines = [];
     const retried = await withApi(exampleApi, async () => {
-      assert.equal(await live('find', 'instagram', '--creators', '2'), 0);
+      assert.equal(await live('find', 'instagram', '--creators', '2', '--pick', 'instagram:example_1,instagram:example_2'), 0);
     });
     assert.deepEqual(retried.map(({ url }) => url.replace('https://api.modash.io/v1/', '')), ['user/info']);
     assert.match(out(), /An earlier run saved the API's refusal of 1 report because of the account, so nothing was sent for it/);
@@ -520,15 +523,15 @@ describe('command line', () => {
     await withApi(
       (sent) => (sent.url.includes('/report') ? { status: 402, body: { error: true, code: 'not_enough_credits', message: 'Not enough credits' } } : exampleApi(sent)),
       async () => {
-        assert.equal(await live('find', 'instagram', '--creators', '2'), 1);
+        assert.equal(await live('find', 'instagram', '--creators', '2', '--pick', 'instagram:example_1,instagram:example_2'), 1);
       },
     );
-    assert.match(out(), /Credits this run: 0\.02\. Every answer so far is in output\/creators-[0-9a-f]{8}\.jsonl\. Fix the problem above first\.\nA rerun reads the saved pages and reports for free\. The rest costs 2 credits if no page comes back short\. To carry on, for at most 5 credits, the budget:\n {2}npm run find -- instagram --creators 2 --max-credits 5$/);
+    assert.match(out(), /Credits this run: 0\.02\. Every answer so far is in output\/creators-[0-9a-f]{8}\.jsonl\. Fix the problem above first\.\nA rerun reads the saved pages and reports for free\. The rest costs 2 credits if no page comes back short\. To carry on, for at most 5 credits, the budget:\n {2}npm run find -- instagram --creators 2 --pick instagram:example_1,instagram:example_2 --max-credits 5$/);
   });
 
   it('reads the credit balance once before the first paid call, and again only when a paid call got no clear answer', async () => {
     const clean = await withApi(exampleApi, async () => {
-      assert.equal(await live('find', 'instagram', '--location', 'United States', '--creators', '1'), 0);
+      assert.equal(await live('find', 'instagram', '--location', 'United States', '--creators', '1', '--pick', 'instagram:example_1'), 0);
     });
     assert.equal(clean.filter((r) => r.url.endsWith('/user/info')).length, 1);
     assert.doesNotMatch(out(), /billing\.credits/);
@@ -544,7 +547,7 @@ describe('command line', () => {
         return sent.url.includes('tiktok-1/report') ? { status: 504, body: { error: true } } : exampleApi(sent);
       },
       async () => {
-        assert.equal(await live('find', 'tiktok', '--creators', '1'), 1);
+        assert.equal(await live('find', 'tiktok', '--creators', '1', '--pick', 'tiktok:example_1'), 1);
       },
     );
     assert.equal(lost.filter((r) => r.url.endsWith('/user/info')).length, 2);
@@ -566,7 +569,7 @@ describe('command line', () => {
   it('refuses another run while a live process holds the lock', async () => {
     leaveLock(process.ppid);
     const blocked = await withApi(exampleApi, async () => {
-      await assert.rejects(live('find', 'instagram', '--creators', '1'), problems(/Another run \(process \d+, started 2026-01-01T00:00:00\.000Z\) may be using the output files: output\/run\.lock is there\./));
+      await assert.rejects(live('find', 'instagram', '--creators', '1', '--pick', 'instagram:example_1'), problems(/Another run \(process \d+, started 2026-01-01T00:00:00\.000Z\) may be using the output files: output\/run\.lock is there\./));
     });
     assert.deepEqual(blocked.map((r) => r.url.replace('https://api.modash.io/v1/', '')), ['user/info']);
   });
@@ -574,7 +577,7 @@ describe('command line', () => {
   it('takes over the lock of a process that is gone', async () => {
     const lock = leaveLock(2 ** 30);
     await withApi(exampleApi, async () => {
-      assert.equal(await live('find', 'instagram', '--creators', '1'), 0);
+      assert.equal(await live('find', 'instagram', '--creators', '1', '--pick', 'instagram:example_1'), 0);
     });
     assert.match(out(), /Took over output\/run\.lock from the run started 2026-01-01T00:00:00\.000Z \(process 1073741824\)/);
     assert.equal(existsSync(lock), false);
@@ -583,7 +586,7 @@ describe('command line', () => {
   it('takes over a lock left by a previous run with the same process id', async () => {
     const lock = leaveLock(process.pid);
     await withApi(exampleApi, async () => {
-      assert.equal(await live('find', 'instagram', '--creators', '1'), 0);
+      assert.equal(await live('find', 'instagram', '--creators', '1', '--pick', 'instagram:example_1'), 0);
     });
     assert.equal(existsSync(lock), false);
   });
@@ -595,7 +598,7 @@ describe('command line', () => {
     utimesSync(recovery, 1, 1);
     const requests = await withApi(exampleApi, async () => {
       await assert.rejects(
-        live('find', 'instagram', '--creators', '1'),
+        live('find', 'instagram', '--creators', '1', '--pick', 'instagram:example_1'),
         problems(new RegExp(`lock recovery was interrupted\\. If no run is active, delete output/${basename(recovery).replaceAll('.', '\\.')} and run the same command again\\. Nothing was spent\\.`)),
       );
     });
@@ -604,19 +607,19 @@ describe('command line', () => {
 
   it('uses a separate mock lock while a run with a token holds the live lock', async () => {
     leaveLock(process.ppid);
-    assert.equal(await go('find', 'instagram', '--creators', '1'), 0);
+    assert.equal(await go('find', 'instagram', '--creators', '1', '--pick', 'instagram:example_baker'), 0);
     assert.equal(existsSync(join(dir, 'output', 'mock-run.lock')), false);
   });
 
   it('keeps two searches in two sets of files, so their creators do not mix', async () => {
-    await go('find', 'instagram', '--creators', '1');
-    await go('find', 'instagram', '--creators', '1', '--last-posted', '30');
+    await go('find', 'instagram', '--creators', '1', '--pick', 'instagram:example_baker');
+    await go('find', 'instagram', '--creators', '1', '--pick', 'instagram:example_baker', '--last-posted', '30');
     assert.equal(readdirSync(join(dir, 'output')).filter((name) => name.endsWith('.csv')).length, 2);
   });
 
   it('writes one set of files for one search, however its platforms and location are typed', async () => {
-    await go('find', 'instagram', 'tiktok', '--location', 'United States', '--creators', '1');
-    await go('find', 'tiktok', 'instagram', '--location', 'united states', '--creators', '1');
+    await go('find', 'instagram', 'tiktok', '--location', 'United States', '--creators', '1', '--pick', 'instagram:example_baker,tiktok:example_baker');
+    await go('find', 'tiktok', 'instagram', '--location', 'united states', '--creators', '1', '--pick', 'instagram:example_baker,tiktok:example_baker');
     assert.equal(readdirSync(join(dir, 'output')).filter((name) => name.endsWith('.csv')).length, 1);
   });
 
@@ -650,7 +653,7 @@ describe('command line', () => {
     await withApi(
       (sent) => (sent.url.endsWith('/user/info') ? { status: 500, body: { error: true, message: 'Server error' } } : exampleApi(sent)),
       async () => {
-        assert.equal(await live('find', 'instagram', '--creators', '1'), 0);
+        assert.equal(await live('find', 'instagram', '--creators', '1', '--pick', 'instagram:example_1'), 0);
       },
     );
     assert.equal(lines.at(-1), 'Credits this run: 1.02.');
@@ -670,15 +673,15 @@ describe('command line', () => {
     await withApi(
       (sent) => (sent.url.includes('instagram-1/report') ? { status: 500, body: { error: true, message: 'Server error' } } : exampleApi(sent)),
       async () => {
-        assert.equal(await live('find', 'instagram', '--creators', '2'), 1);
+        assert.equal(await live('find', 'instagram', '--creators', '2', '--pick', 'instagram:example_1,instagram:example_2'), 1);
       },
     );
-    assert.equal(lines.at(-1), 'A rerun reads the saved pages and reports for free. The rest costs 1 credit if no page comes back short. To carry on, for at most 5 credits, the budget:\n  npm run find -- instagram --creators 2 --max-credits 5');
+    assert.equal(lines.at(-1), 'A rerun reads the saved pages and reports for free. The rest costs 1 credit if no page comes back short. To carry on, for at most 5 credits, the budget:\n  npm run find -- instagram --creators 2 --pick instagram:example_1,instagram:example_2 --max-credits 5');
     lines = [];
     await withApi(
       (sent) => (sent.url.includes('/report') ? { status: 404, body: { error: true, message: 'Not found' } } : exampleApi(sent)),
       async () => {
-        assert.equal(await live('find', 'tiktok', '--creators', '2'), 1);
+        assert.equal(await live('find', 'tiktok', '--creators', '2', '--pick', 'tiktok:example_1,tiktok:example_2'), 1);
       },
     );
     assert.equal(lines.at(-1), 'The 2 reports still to buy were refused for a reason that is not about the account. A rerun gets the same answer until the cause is fixed.');
@@ -686,7 +689,7 @@ describe('command line', () => {
     await withApi(
       (sent) => (sent.url.includes('/report') ? { status: 403, body: { error: true, code: 'private_account', message: 'Private account' } } : exampleApi(sent)),
       async () => {
-        assert.equal(await live('find', 'youtube', '--creators', '2'), 0);
+        assert.equal(await live('find', 'youtube', '--creators', '2', '--pick', 'youtube:example_1,youtube:example_2'), 0);
       },
     );
     assert.equal(lines.at(-1), 'Credits this run: 0.02. The API refused some reports because of the account. This search skips them on later runs.');
@@ -696,7 +699,7 @@ describe('command line', () => {
     await withApi(
       (sent) => (sent.url.includes('instagram-1/report') ? { status: 400, body: { error: true, code: 'bad_request', message: 'Bad request' } } : exampleApi(sent)),
       async () => {
-        assert.equal(await live('find', 'instagram', '--creators', '2'), 1);
+        assert.equal(await live('find', 'instagram', '--creators', '2', '--pick', 'instagram:example_1,instagram:example_2'), 1);
       },
     );
     assert.match(out(), /The API refused the request for 1 report for a reason that is not about the account\. A rerun asks for it again/);
@@ -704,16 +707,16 @@ describe('command line', () => {
     assert.doesNotMatch(read(/^creators-/), /reportRefused/);
     lines = [];
     const retried = await withApi(exampleApi, async () => {
-      assert.equal(await live('find', 'instagram', '--creators', '2'), 0);
+      assert.equal(await live('find', 'instagram', '--creators', '2', '--pick', 'instagram:example_1,instagram:example_2'), 0);
     });
     assert.deepEqual(retried.filter(({ url }) => url.endsWith('/report')).map(({ url }) => url.split('/').at(-2)), ['instagram-1']);
     assert.match(out(), /report @example_1: one@example\.com/);
   });
 
   it('says what the calls so far would cost with a token when a mock run stops at its budget', async () => {
-    assert.equal(await go('find', 'instagram', '--creators', '4', '--max-credits', '2.5'), 1);
+    assert.equal(await go('find', 'instagram', '--creators', '4', '--pick', 'instagram:example_baker,instagram:example_runner,instagram:example_chef,instagram:example_painter', '--max-credits', '2.5'), 1);
     assert.match(out(), /\nMock mode: the answers came from the invented creators, and nothing was spent\. With a token, the calls so far would cost 2\.06 credits\. The answers are in output\/mock-creators-[0-9a-f]{8}\.jsonl, and a rerun with --mock carries on from them\./);
-    assert.equal(lines.at(-1), 'A rerun reads the saved pages and reports for free. The rest costs 2 credits if no page comes back short. To carry on, for at most 2.5 credits, the budget:\n  npm run find -- instagram --creators 4 --max-credits 2.5 --mock');
+    assert.equal(lines.at(-1), 'A rerun reads the saved pages and reports for free. The rest costs 2 credits if no page comes back short. To carry on, for at most 2.5 credits, the budget:\n  npm run find -- instagram --creators 4 --pick instagram:example_baker,instagram:example_runner,instagram:example_chef,instagram:example_painter --max-credits 2.5 --mock');
   });
 
   it('reads a search that answers no_result as a search that matched nobody', async () => {
@@ -769,12 +772,12 @@ describe('command line', () => {
 
   it('fits a default run on three platforms in the default budget', async () => {
     assert.equal(await go('find', 'instagram', 'tiktok', 'youtube'), 0);
-    assert.match(out(), /Its budget is 50 credits, the most it can spend\./);
+    assert.match(out(), /Its budget is 10 credits, the most it can spend\./);
     assert.doesNotMatch(out(), /The run stops before the call that would go over/);
   });
 
   it('in mock mode: buys nothing, says the cost is for the invented creators, names the invented places, and says mock even when an option is wrong', async () => {
-    assert.equal(await go('find', 'instagram', '--creators', '1'), 0);
+    assert.equal(await go('find', 'instagram', '--creators', '1', '--pick', 'instagram:example_baker'), 0);
     assert.doesNotMatch(out(), /bought/);
     assert.match(lines.at(-1) ?? '', /on the invented creators/);
     assert.match(lines.at(-1) ?? '', /this run plans 1\.15 credits/);
@@ -783,7 +786,7 @@ describe('command line', () => {
   });
 
   it('says "On instagram" for one platform, and "1 of 2 lists"', async () => {
-    assert.equal(await go('find', 'instagram', '--location', 'United States', '--followers', '50000-100000', '--last-posted', '30'), 0);
+    assert.equal(await go('find', 'instagram', '--location', 'United States', '--followers', '50000-100000', '--last-posted', '30', '--pick', 'instagram:example_chef,instagram:example_painter'), 0);
     assert.match(out(), /On instagram, this run reads/);
     assert.match(out(), /1 of 2 lists an email\./);
   });
@@ -808,7 +811,7 @@ describe('command line', () => {
           ? { status: 200, body: { error: false, profile: { userId: sent.url.split('/').at(-2), contacts: [{ type: 'email', value: 'one@example.com' }, { type: 'email', value: 42 }] } } }
           : exampleApi(sent),
       async () => {
-        assert.equal(await live('find', 'instagram', 'tiktok', '--creators', '1'), 0);
+        assert.equal(await live('find', 'instagram', 'tiktok', '--creators', '1', '--pick', 'instagram:example_1,tiktok:example_1'), 0);
       },
     );
     assert.match(out(), /report @example_1: one@example\.com; 1 contact the tool cannot read, left out/);
@@ -849,7 +852,7 @@ describe('command line', () => {
         return sent.url.includes('tiktok-1/report') ? { status: 504, body: { error: true } } : exampleApi(sent);
       },
       async () => {
-        assert.equal(await live('find', 'tiktok', '--creators', '1'), 1);
+        assert.equal(await live('find', 'tiktok', '--creators', '1', '--pick', 'tiktok:example_1'), 1);
       },
     );
     assert.equal(reads, 2);
@@ -865,7 +868,7 @@ describe('command line', () => {
         return exampleApi(sent);
       },
       async () => {
-        assert.equal(await live('find', 'instagram', '--creators', '1'), 130);
+        assert.equal(await live('find', 'instagram', '--creators', '1', '--pick', 'instagram:example_1'), 130);
       },
     );
     assert.equal(lines.at(-1), 'Stopped by Ctrl-C. Credits this run: 1.02.');
@@ -886,7 +889,7 @@ describe('command line', () => {
       },
     );
     assert.deepEqual(requests.map((r) => r.method), ['GET', 'POST']);
-    assert.match(out(), /\nStopped by Ctrl-C\. Credits this run: 0\.02\. Every answer so far is in output\/creators-[0-9a-f]{8}\.jsonl\.\nA rerun reads the saved pages and reports for free\. The rest costs 17\.15 credits if no page comes back short\. To carry on, for at most 5 credits, the budget:\n {2}npm run find -- instagram tiktok --max-credits 5\n/);
+    assert.match(out(), /\nStopped by Ctrl-C\. Credits this run: 0\.02\. Every answer so far is in output\/creators-[0-9a-f]{8}\.jsonl\.\nA rerun reads the saved pages and reports for free\. The rest costs 0\.15 credits if no page comes back short\. To carry on, for at most 5 credits, the budget:\n {2}npm run find -- instagram tiktok --max-credits 5$/);
     assert.equal(read(/^creators-/).trimEnd().split('\n').length, 2);
   });
 
@@ -909,7 +912,7 @@ describe('command line', () => {
   });
 
   it('exits 1 with the command to carry on when the budget ends the search early, and the rerun starts at the next page', async () => {
-    const argv = ['find', 'instagram', '--creators', '15', '--max-credits', '10.2'];
+    const argv = ['find', 'instagram', '--creators', '15', '--pick', top(15, 'instagram'), '--max-credits', '10.2'];
     const tenAPage = (sent: Sent) => {
       if (!sent.url.endsWith('/search')) return exampleApi(sent);
       const page = (sent.body as { page: number }).page;
@@ -919,7 +922,7 @@ describe('command line', () => {
       assert.equal(await run({ argv, env: token, cwd: dir, print, waits: quick }), 1);
     });
     assert.match(out(), /The budget would not cover another page and the reports still to buy, so the search stopped with 10 creators, fewer than the 15 asked for\./);
-    assert.match(out(), /\nCredits this run: 10\.1\. Every answer so far is in output\/creators-[0-9a-f]{8}\.jsonl\. The budget ended the search before the creators asked for\.\nA rerun reads the saved pages and reports for free\. The rest costs 5\.15 credits if no page comes back short\. To carry on, for at most 10\.2 credits, the budget:\n {2}npm run find -- instagram --creators 15 --max-credits 10\.2$/);
+    assert.match(out(), /\nCredits this run: 10\.1\. Every answer so far is in output\/creators-[0-9a-f]{8}\.jsonl\. The budget ended the search before the candidates asked for\.\nA rerun reads the saved pages and reports for free\. The rest costs 5\.15 credits if no page comes back short\. To carry on, for at most 10\.2 credits, the budget:\n {2}npm run find -- instagram --creators 15 --pick \S+ --max-credits 10\.2$/);
     lines = [];
     const rerun = await withApi(tenAPage, async () => {
       assert.equal(await run({ argv, env: token, cwd: dir, print, waits: quick }), 0);
@@ -930,7 +933,7 @@ describe('command line', () => {
   });
 
   it('carries a small budget across platforms run by run, and never buys a page or a report twice', async () => {
-    const argv = ['find', 'instagram', 'tiktok', '--creators', '2', '--max-credits', '1.15'];
+    const argv = ['find', 'instagram', 'tiktok', '--creators', '2', '--pick', 'instagram:example_1,instagram:example_2,tiktok:example_1,tiktok:example_2', '--max-credits', '1.15'];
     const sent: Sent[] = [];
     const exits: number[] = [];
     await withApi(exampleApi, async () => {
@@ -952,14 +955,14 @@ describe('command line', () => {
   });
 
   it('resumes from the saved page at the least budget of 1.15, so a short page does not stall the run', async () => {
-    const argv = ['find', 'instagram', '--creators', '2', '--max-credits', '1.15'];
+    const argv = ['find', 'instagram', '--creators', '2', '--pick', 'instagram:example_1,instagram:example_2', '--max-credits', '1.15'];
     const onePerPage = (sent: Sent) =>
       sent.url.endsWith('/search')
         ? { status: 200, body: { error: false, total: 30, lookalikes: [result('instagram', (sent.body as { page: number }).page + 1)], directs: [] } }
         : exampleApi(sent);
     const requests = await withApi(onePerPage, async () => {
       assert.equal(await run({ argv, env: token, cwd: dir, print, waits: quick }), 1);
-      assert.ok(lines.at(-1)?.endsWith('  npm run find -- instagram --creators 2 --max-credits 1.15'));
+      assert.ok(lines.at(-1)?.endsWith('  npm run find -- instagram --creators 2 --pick instagram:example_1,instagram:example_2 --max-credits 1.15'));
       lines = [];
       assert.equal(await run({ argv, env: token, cwd: dir, print, waits: quick }), 0);
     });
@@ -968,7 +971,7 @@ describe('command line', () => {
   });
 
   it('pages on after saved refusals, because a saved refusal no longer holds budget for its report', async () => {
-    const argv = ['find', 'instagram', 'tiktok', '--creators', '3', '--max-credits', '1.45'];
+    const argv = ['find', 'instagram', 'tiktok', '--creators', '3', '--pick', top(3, 'instagram', 'tiktok'), '--max-credits', '1.45'];
     const api = (failTikTok: boolean) => (sent: Sent) => {
       const platform = platformOf(sent.url);
       if (sent.url.endsWith('/search')) {
@@ -988,7 +991,7 @@ describe('command line', () => {
     });
     assert.deepEqual(first.filter(({ url }) => url.endsWith('/report')).map(({ url }) => url.split('/').at(-2)), ['instagram-1', 'instagram-2', 'tiktok-1']);
     assert.match(out(), /\nCredits this run: 0\.17, and up to 1 more for calls that got no clear answer\./);
-    assert.match(out(), /\n {2}npm run find -- instagram tiktok --creators 3 --max-credits 1\.45\n/);
+    assert.match(out(), /\n {2}npm run find -- instagram tiktok --creators 3 --pick instagram:example_1,instagram:example_2,instagram:example_3,tiktok:example_1,tiktok:example_2,tiktok:example_3 --max-credits 1\.45\n/);
     lines = [];
     const second = await withApi(api(false), async () => {
       assert.equal(await run({ argv, env: token, cwd: dir, print, waits: quick }), 1);
@@ -999,7 +1002,7 @@ describe('command line', () => {
   });
 
   it('asks again for a report that got no clear answer, from the saved page and with no new search', async () => {
-    const argv = ['find', 'instagram', '--creators', '2', '--max-credits', '1.15'];
+    const argv = ['find', 'instagram', '--creators', '2', '--pick', 'instagram:example_1,instagram:example_2', '--max-credits', '1.15'];
     const fullPage = (sent: Sent) =>
       sent.url.endsWith('/search') ? { status: 200, body: { error: false, total: 15, lookalikes: Array.from({ length: 15 }, (_, i) => result('instagram', i + 1)), directs: [] } } : exampleApi(sent);
     await withApi(
@@ -1018,7 +1021,7 @@ describe('command line', () => {
   });
 
   it('counts a report with no clear answer once in what the rest costs, and the rerun reads the next page', async () => {
-    const argv = ['find', 'instagram', '--creators', '3', '--max-credits', '2.1'];
+    const argv = ['find', 'instagram', '--creators', '3', '--pick', 'instagram:example_1,instagram:example_2,instagram:example_3', '--max-credits', '2.1'];
     const twoAPage = (sent: Sent) => {
       if (!sent.url.endsWith('/search')) return exampleApi(sent);
       const page = (sent.body as { page: number }).page;
@@ -1031,7 +1034,7 @@ describe('command line', () => {
       },
     );
     assert.match(lines.at(-1) ?? '', /billing\.credits/);
-    assert.match(out(), /The budget ended the search before the creators asked for\.\nA rerun reads the saved pages and reports for free\. The rest costs 2\.15 credits if no page comes back short\. To carry on, for at most 2\.1 credits, the budget:\n {2}npm run find -- instagram --creators 3 --max-credits 2\.1\n/);
+    assert.match(out(), /The budget ended the search before the candidates asked for\.\nA rerun reads the saved pages and reports for free\. The rest costs 2\.15 credits if no page comes back short\. To carry on, for at most 2\.1 credits, the budget:\n {2}npm run find -- instagram --creators 3 --pick instagram:example_1,instagram:example_2,instagram:example_3 --max-credits 2\.1\n/);
     lines = [];
     const rerun = await withApi(twoAPage, async () => {
       assert.equal(await run({ argv, env: token, cwd: dir, print, waits: quick }), 0);
@@ -1044,7 +1047,7 @@ describe('command line', () => {
     for (const value of ['your-token-here', 'secret-part\nrest', 'two words']) {
       lines = [];
       const requests = await withApi(exampleApi, async () => {
-        assert.equal(await run({ argv: ['find', 'tiktok', '--creators', '1', '--mock'], env: { MODASH_API_TOKEN: value }, cwd: dir, print }), 0);
+        assert.equal(await run({ argv: ['find', 'tiktok', '--creators', '1', '--pick', 'tiktok:example_baker', '--mock'], env: { MODASH_API_TOKEN: value }, cwd: dir, print }), 0);
         assert.equal(await run({ argv: ['locations', 'tiktok', 'united', '--mock'], env: { MODASH_API_TOKEN: value }, cwd: dir, print }), 0);
       });
       assert.deepEqual(requests, []);
@@ -1056,7 +1059,7 @@ describe('command line', () => {
       problems(/MODASH_CREDIT_BUDGET/),
     );
     await assert.rejects(
-      run({ argv: ['find', 'youtube', '--mock', '--max-credits', '1'], env: { MODASH_API_TOKEN: 'secret-part\nrest' }, cwd: dir, print }),
+      run({ argv: ['find', 'youtube', '--mock', '--pick', 'youtube:example_techreviews', '--max-credits', '1'], env: { MODASH_API_TOKEN: 'secret-part\nrest' }, cwd: dir, print }),
       problems(/A budget of 1 credit cannot pay for the next search page and one report/),
     );
     await assert.rejects(run({ argv: ['find', 'tiktok'], env: { MODASH_API_TOKEN: 'your-token-here' }, cwd: dir, print }), problems(/MODASH_API_TOKEN is still "your-token-here"/));
@@ -1083,22 +1086,22 @@ describe('command line', () => {
   }
 
   it('after a short page and a report with no clear answer, gives the command to carry on, and the rerun reads the saved page and buys the next one', async () => {
-    assert.deepEqual(await twoRuns(['find', 'instagram', '--creators', '2', '--max-credits', '1.15'], budgetApi([1], 30, firstReportLost('instagram-1'))), transcript_a);
+    assert.deepEqual(await twoRuns(['find', 'instagram', '--creators', '2', '--pick', 'instagram:example_1,instagram:example_2', '--max-credits', '1.15'], budgetApi([1], 30, firstReportLost('instagram-1'))), transcript_a);
   });
 
   it('after a full page and a report with no clear answer at 1.15 credits, promises only the one report that fits, and the rerun buys it', async () => {
-    assert.deepEqual(await twoRuns(['find', 'instagram', '--creators', '2', '--max-credits', '1.15'], budgetApi(Array.from({ length: 15 }, (_, i) => i + 1), 15, firstReportLost('instagram-1'))), transcript_b);
+    assert.deepEqual(await twoRuns(['find', 'instagram', '--creators', '2', '--pick', 'instagram:example_1,instagram:example_2', '--max-credits', '1.15'], budgetApi(Array.from({ length: 15 }, (_, i) => i + 1), 15, firstReportLost('instagram-1'))), transcript_b);
   });
 
   it('does not let reports refused with bad_request hold the next page back, and gives no command once only they are left', async () => {
     const badRequest = (url: string) => (url.includes('/report') ? { status: 400, body: { error: true, code: 'bad_request', message: 'Bad request' } } : undefined);
-    assert.deepEqual(await twoRuns(['find', 'instagram', '--creators', '3', '--max-credits', '1.45'], budgetApi([[1, 2], Array.from({ length: 15 }, (_, i) => i + 3)], 30, badRequest)), transcript_c);
+    assert.deepEqual(await twoRuns(['find', 'instagram', '--creators', '3', '--pick', 'instagram:example_1,instagram:example_2,instagram:example_3', '--max-credits', '1.45'], budgetApi([[1, 2], Array.from({ length: 15 }, (_, i) => i + 3)], 30, badRequest)), transcript_c);
   });
 
   it('prints the plan with thousands separators in the credits and the budget', async () => {
-    assert.equal(await go('find', 'instagram', '--creators', '1000', '--max-credits', '2000'), 0);
-    assert.match(out(), /1,010\.05 credits if no page comes back short\. Its budget is 2,000 credits, the most it can spend\./);
-    assert.match(lines.at(-1) ?? '', /this run plans 1,010\.05 credits, and never more than its budget of 2,000\.$/);
+    assert.equal(await go('find', 'instagram', '--creators', '500', '--max-credits', '2000'), 0);
+    assert.match(out(), /5\.1 credits if no page comes back short\. Its budget is 2,000 credits, the most it can spend\./);
+    assert.match(lines.at(-1) ?? '', /this run plans 5\.1 credits, and never more than its budget of 2,000\.$/);
   });
 
   it('takes over a lock file that names no run and was written over a minute ago, and says so', async () => {
@@ -1107,14 +1110,14 @@ describe('command line', () => {
     writeFileSync(lock, '');
     const old = new Date(Date.now() - 120_000);
     utimesSync(lock, old, old);
-    assert.equal(await go('find', 'tiktok', '--creators', '1'), 0);
+    assert.equal(await go('find', 'tiktok', '--creators', '1', '--pick', 'tiktok:example_baker'), 0);
     assert.match(out(), /Took over output\/mock-run\.lock: it named no run and was written over a minute ago/);
   });
 
   it('refuses a lock file that names no run when it was written within the last minute', async () => {
     mkdirSync(join(dir, 'output'), { recursive: true });
     writeFileSync(join(dir, 'output', 'mock-run.lock'), '');
-    await assert.rejects(go('find', 'tiktok', '--creators', '1'), problems(/Another run may be using the output files: output\/mock-run\.lock is there/));
+    await assert.rejects(go('find', 'tiktok', '--creators', '1', '--pick', 'tiktok:example_baker'), problems(/Another run may be using the output files: output\/mock-run\.lock is there/));
   });
 
   describe('saved progress', () => {
@@ -1129,7 +1132,7 @@ describe('command line', () => {
     const pageFiles = () => readdirSync(join(dir, 'output')).filter((name) => /pages-/.test(name)).sort();
 
     it('saves each page as it is bought, so a rerun after Ctrl-C during the second page buys no page again', async () => {
-      const argv = ['find', 'instagram', '--creators', '20', '--max-credits', '50'];
+      const argv = ['find', 'instagram', '--creators', '20', '--pick', top(20, 'instagram'), '--max-credits', '50'];
       const first = await withApi(
         (sent) => {
           if (sent.url.endsWith('/search') && (sent.body as { page: number }).page === 1) {
@@ -1189,7 +1192,7 @@ describe('command line', () => {
 
     it('buys the pages again, with a note, when the saved pages cannot be read or are for another query', async () => {
       await withApi(exampleApi, async () => {
-        assert.equal(await live('find', 'instagram', '--creators', '2'), 0);
+        assert.equal(await live('find', 'instagram', '--creators', '2', '--pick', 'instagram:example_1,instagram:example_2'), 0);
       });
       const [file] = pageFiles();
       assert.ok(file);
@@ -1198,16 +1201,16 @@ describe('command line', () => {
       writeFileSync(path, '{');
       lines = [];
       const unreadable = await withApi(exampleApi, async () => {
-        assert.equal(await live('find', 'instagram', '--creators', '2'), 0);
+        assert.equal(await live('find', 'instagram', '--creators', '2', '--pick', 'instagram:example_1,instagram:example_2'), 0);
       });
       assert.match(out(), new RegExp(`output/${file.replaceAll('.', '\\.')} is not a saved search this tool can read, so its pages are bought again and the file is written over\\.`));
       assert.deepEqual(pagesAsked(unreadable), [0]);
       assert.deepEqual(reportsAsked(unreadable), []);
       assert.deepEqual((JSON.parse(readFileSync(path, 'utf8')) as { query: unknown }).query, saved.query);
-      writeFileSync(path, JSON.stringify({ version: 1, query: { other: true }, pages: [] }));
+      writeFileSync(path, JSON.stringify({ version: 2, capturedAt: new Date().toISOString(), query: { other: true }, pages: [] }));
       lines = [];
       const other = await withApi(exampleApi, async () => {
-        assert.equal(await live('find', 'instagram', '--creators', '2'), 0);
+        assert.equal(await live('find', 'instagram', '--creators', '2', '--pick', 'instagram:example_1,instagram:example_2'), 0);
       });
       assert.match(out(), /holds pages of another query for the same filters, such as another location id, so they are not used and the file is written over\./);
       assert.deepEqual(pagesAsked(other), [0]);
@@ -1217,9 +1220,9 @@ describe('command line', () => {
       assert.equal(await go('find-example'), 0);
       const fresh = [...lines];
       lines = [];
-      assert.equal(await go('find', 'instagram', '--creators', '1'), 0);
+      assert.equal(await go('find', 'instagram', '--creators', '1', '--pick', 'instagram:example_baker'), 0);
       lines = [];
-      assert.equal(await go('find', 'instagram', '--creators', '1'), 0);
+      assert.equal(await go('find', 'instagram', '--creators', '1', '--pick', 'instagram:example_baker'), 0);
       assert.match(out(), /Saved by earlier runs and free now: 1 page and 1 report\. That is everything this search asks for/);
       lines = [];
       assert.equal(await go('find-example'), 0);
@@ -1229,13 +1232,12 @@ describe('command line', () => {
       assert.deepEqual(lines, fresh);
       const names = readdirSync(join(dir, 'output')).filter((name) => name !== 'reports');
       assert.ok(names.every((name) => /^(mock|example)-/.test(name)), names.join(' '));
-      assert.ok(!names.some((name) => /^example-pages-/.test(name)));
       assert.ok(names.some((name) => /^mock-pages-instagram-/.test(name)));
       assert.ok(!existsSync(join(dir, 'output', 'reports')));
     });
 
     it('carries a 1.15 budget from one platform to the next, one report at a run, and the estimate agrees each time', async () => {
-      const argv = ['instagram', 'tiktok', '--creators', '1', '--max-credits', '1.15'];
+      const argv = ['instagram', 'tiktok', '--creators', '1', '--pick', 'instagram:example_baker,tiktok:example_baker', '--max-credits', '1.15'];
       for (const expected of [1, 0]) {
         lines = [];
         assert.equal(await go('estimate', ...argv, '--mock'), 0);
@@ -1253,21 +1255,158 @@ describe('command line', () => {
     });
   });
 
+  describe('picking creators', () => {
+    const reportsAsked = (requests: Sent[]) => requests.filter(({ url }) => url.endsWith('/report')).map(({ url }) => url.split('/').at(-2));
+
+    it('buys no report and writes no contact list until a person picks creators, and says how to pick', async () => {
+      const requests = await withApi(exampleApi, async () => {
+        assert.equal(await live('find', 'instagram'), 0);
+      });
+      assert.deepEqual(reportsAsked(requests), []);
+      assert.match(out(), /\nNo report was bought\. Pick the creators a defined purpose needs from the list above\. Their reports cost 1 credit each:\n {2}npm run find -- instagram --max-credits 5 --pick '<platform>:<handle>,<platform>:<handle>'\n/);
+      assert.deepEqual(readdirSync(join(dir, 'output')).filter((name) => name.endsWith('.csv')), []);
+    });
+
+    it('buys the report of a picked creator only, wherever it is on the list', async () => {
+      const requests = await withApi(exampleApi, async () => {
+        assert.equal(await live('find', 'instagram', 'tiktok', '--pick', 'TikTok:@Example_2'), 0);
+      });
+      assert.deepEqual(reportsAsked(requests), ['tiktok-2']);
+    });
+
+    it('names a picked creator the search did not return, and exits 1', async () => {
+      const requests = await withApi(exampleApi, async () => {
+        assert.equal(await live('find', 'instagram', '--pick', 'instagram:example_1,instagram:example_9'), 1);
+      });
+      assert.deepEqual(reportsAsked(requests), ['instagram-1']);
+      assert.match(out(), /Not among the candidates this search lists, so no report is bought: instagram:example_9\. Check the handle, or raise --creators\./);
+    });
+
+    it('refuses a pick that is not platform:handle, or is on a platform the command does not search', async () => {
+      await assert.rejects(go('find', 'instagram', '--pick', 'example_1'), problems(/--pick takes creators from the candidate list as platform:handle.*Got "example_1"/));
+      await assert.rejects(go('find', 'instagram', '--pick', 'instagram:'), problems(/Got "instagram:"/));
+      await assert.rejects(go('find', 'instagram', '--pick', 'tiktok:example_1'), problems(/--pick names a creator on tiktok, which this command does not search/));
+    });
+
+    it('does not read a report kept for another search until the creator is picked in this one', async () => {
+      await withApi(exampleApi, async () => {
+        assert.equal(await live('find', 'instagram', '--pick', 'instagram:example_1'), 0);
+        assert.equal(await live('find', 'instagram', '--last-posted', '30'), 0);
+      });
+      const other = readdirSync(join(dir, 'output')).filter((name) => name.startsWith('creators-')).map((name) => readFileSync(join(dir, 'output', name), 'utf8'));
+      assert.equal(other.filter((text) => text.includes('one@example.com')).length, 1);
+    });
+
+    it('keeps no copy of a report with no address', async () => {
+      const empty = (sent: Sent) => (sent.url.endsWith('/report') ? { status: 200, body: { error: false, profile: { userId: sent.url.split('/').at(-2), contacts: [] } } } : exampleApi(sent));
+      await withApi(empty, async () => {
+        assert.equal(await live('find', 'instagram', '--pick', 'instagram:example_1'), 0);
+      });
+      assert.match(out(), /report @example_1: no address available/);
+      assert.deepEqual(readdirSync(join(dir, 'output', 'reports')), []);
+    });
+  });
+
+  describe('the retention period', () => {
+    const day = (n: number) => () => new Date(Date.UTC(2026, 0, n, 9));
+    const find = (now: () => Date, env: NodeJS.ProcessEnv = {}, ...argv: string[]) =>
+      run({ argv: ['find', 'instagram', '--pick', 'instagram:example_1', ...argv], env: { ...token, ...env }, cwd: dir, print, now, waits: quick });
+    const paid = (requests: Sent[]) => requests.filter(({ url }) => !url.endsWith('/user/info')).map(({ url }) => url.replace('https://api.modash.io/v1/', ''));
+    const everything = ['instagram/search', 'instagram/profile/instagram-1/report'];
+
+    it('dates each record, and gives each address its source, capture date and deletion date', async () => {
+      await withApi(exampleApi, async () => {
+        assert.equal(await find(day(1), { OUTPUT_RETENTION_DAYS: '10' }), 0);
+      });
+      assert.match(read(/^creators-/), /"source":"report","capturedAt":"2026-01-01T09:00:00\.000Z","emails":\["one@example\.com"\]/);
+      assert.match(read(/^contacts-/), /,Modash API profile report,2026-01-01,2026-01-11\n$/);
+      assert.match(out(), /Each record is deleted 10 days after it was captured/);
+    });
+
+    it('reads saved answers inside the period, and past it deletes them and asks the API again', async () => {
+      await withApi(exampleApi, async () => {
+        assert.equal(await find(day(1)), 0);
+      });
+      const inside = await withApi(exampleApi, async () => {
+        assert.equal(await find(day(30)), 0);
+      });
+      assert.deepEqual(paid(inside), []);
+      lines = [];
+      assert.equal(await run({ argv: ['estimate', 'instagram', '--pick', 'instagram:example_1'], env: {}, cwd: dir, print, now: day(31) }), 0);
+      assert.match(out(), /instagram: saved 0 pages and 0 reports\. Still to buy: 1 page and 1 report: 1\.15 credits\./);
+      const past = await withApi(exampleApi, async () => {
+        assert.equal(await find(day(31)), 0);
+      });
+      assert.deepEqual(paid(past), everything);
+      assert.match(out(), /Deleted 2 records and 3 saved files older than 30 days\./);
+      assert.doesNotMatch(read(/^creators-/), /2026-01-01/);
+      assert.match(read(/^contacts-/), /,2026-01-31,2026-03-02\n$/);
+    });
+
+    it('does not keep an older address when the new report no longer lists it', async () => {
+      await withApi(exampleApi, async () => {
+        assert.equal(await find(day(1)), 0);
+      });
+      const removed = (sent: Sent) => (sent.url.endsWith('/report') ? { status: 200, body: { error: false, profile: { userId: 'instagram-1', contacts: [] } } } : exampleApi(sent));
+      await withApi(removed, async () => {
+        assert.equal(await find(day(31)), 0);
+      });
+      assert.doesNotMatch(read(/^creators-/) + read(/^contacts-/), /one@example\.com/);
+    });
+
+    it('delete-expired deletes the files of every search past the period, with no token and no request', async () => {
+      await withApi(exampleApi, async () => {
+        assert.equal(await find(day(1)), 0);
+        assert.equal(await find(day(20), {}, '--last-posted', '30'), 0);
+      });
+      lines = [];
+      const requests = await withApi(exampleApi, async () => {
+        assert.equal(await run({ argv: ['delete-expired'], env: {}, cwd: dir, print, now: day(31) }), 0);
+      });
+      assert.deepEqual(requests, []);
+      assert.match(out(), /^Runs with a token: Deleted \d+ records and \d+ saved files older than 30 days\.\nMock runs: nothing saved is older than 30 days\.$/);
+      const left = readdirSync(join(dir, 'output')).filter((name) => name !== 'reports');
+      assert.equal(left.filter((name) => name.startsWith('pages-')).length, 1);
+      assert.deepEqual(readdirSync(join(dir, 'output', 'reports')), []);
+      assert.ok(left.every((name) => !readFileSync(join(dir, 'output', name), 'utf8').includes('2026-01-01')));
+    });
+
+    it('deletes a record with no capture date, because its age is unknown', async () => {
+      await withApi(exampleApi, async () => {
+        assert.equal(await find(day(1)), 0);
+      });
+      const path = join(dir, 'output', fileNamed(/^creators-/));
+      writeFileSync(path, `${readFileSync(path, 'utf8')}{"platform":"instagram","userId":"old","emails":["old@example.com"]}\n`);
+      assert.equal(await run({ argv: ['delete-expired'], env: {}, cwd: dir, print, now: day(2) }), 0);
+      assert.doesNotMatch(read(/^creators-/), /old@example\.com/);
+      assert.match(read(/^creators-/), /one@example\.com/);
+    });
+
+    it('refuses a retention period that is not 1 to 365 whole days, before anything is sent or deleted', async () => {
+      for (const value of ['0', 'forever', '366']) {
+        for (const command of [['find', 'instagram'], ['estimate', 'instagram'], ['delete-expired']]) {
+          await assert.rejects(run({ argv: command, env: { OUTPUT_RETENTION_DAYS: value }, cwd: dir, print }), problems(/OUTPUT_RETENTION_DAYS must be a whole number of days from 1 to 365/));
+        }
+      }
+      assert.equal(existsSync(join(dir, 'output')), false);
+    });
+  });
+
   describe('estimate', () => {
     it('reads no token, sends nothing and writes nothing, even with a token that is not usable', async () => {
       const requests = await withApi(exampleApi, async () => {
-        assert.equal(await run({ argv: ['estimate', 'instagram', '--creators', '2'], env: { MODASH_API_TOKEN: 'two words' }, cwd: dir, print }), 0);
+        assert.equal(await run({ argv: ['estimate', 'instagram', '--creators', '2', '--pick', 'instagram:example_1,instagram:example_2'], env: { MODASH_API_TOKEN: 'two words' }, cwd: dir, print }), 0);
       });
       assert.deepEqual(requests, []);
       assert.equal(existsSync(join(dir, 'output')), false);
       assert.match(lines[0] ?? '', /^Estimate: nothing is sent, no token is read and no file is written\./);
       assert.match(out(), /instagram: saved 0 pages and 0 reports\. Still to buy: 1 page and 2 reports: 2\.15 credits\./);
-      assert.match(out(), /\n {2}npm run find -- instagram --creators 2 --max-credits 50$/);
+      assert.match(out(), /\n {2}npm run find -- instagram --creators 2 --pick instagram:example_1,instagram:example_2 --max-credits 10$/);
       assert.doesNotMatch(out(), /two words/);
     });
 
     it('agrees with what find has left after a run stopped by its budget, and writes no file', async () => {
-      const argv = ['instagram', '--creators', '15', '--max-credits', '10.2'];
+      const argv = ['instagram', '--creators', '15', '--pick', top(15, 'instagram'), '--max-credits', '10.2'];
       const tenAPage = (sent: Sent) => {
         if (!sent.url.endsWith('/search')) return exampleApi(sent);
         const page = (sent.body as { page: number }).page;
@@ -1287,17 +1426,17 @@ describe('command line', () => {
       assert.deepEqual(readdirSync(join(dir, 'output'), { recursive: true }).sort(), before);
       assert.match(out(), /instagram: saved 1 page and 10 reports\. Still to buy: 1 page and 5 reports: 5\.15 credits\./);
       assert.match(out(), /In all: 5\.15 credits still to spend, if no page comes back short\. Budget: 10\.2 credits, from --max-credits\./);
-      assert.match(out(), /The budget covers the rest if no page comes back short\. A short page means one more page, and find never spends more than its budget\. To buy it, for at most 10\.2 credits:\n {2}npm run find -- instagram --creators 15 --max-credits 10\.2$/);
+      assert.match(out(), /The budget covers the rest if no page comes back short\. A short page means one more page, and find never spends more than its budget\. To buy it, for at most 10\.2 credits:\n {2}npm run find -- instagram --creators 15 --pick \S+ --max-credits 10\.2$/);
     });
 
     it('notes a bad MODASH_CREDIT_BUDGET and gives no find command, which would not start with it', async () => {
       assert.equal(await run({ argv: ['estimate', 'tiktok'], env: { MODASH_CREDIT_BUDGET: 'bad' }, cwd: dir, print }), 0);
-      assert.match(out(), /Note: MODASH_CREDIT_BUDGET must be a number of 0\.15 or more.*The estimate uses the default of 50, and find refuses to start until it is fixed\./);
+      assert.match(out(), /Note: MODASH_CREDIT_BUDGET must be a number of 0\.15 or more.*The estimate uses the default of 10, and find refuses to start until it is fixed\./);
       assert.doesNotMatch(out(), /npm run find/);
     });
 
     it('says find would not start when the budget cannot pay for the next page and one report', async () => {
-      assert.equal(await go('estimate', 'tiktok', '--max-credits', '1', '--mock'), 0);
+      assert.equal(await go('estimate', 'tiktok', '--pick', 'tiktok:example_baker', '--max-credits', '1', '--mock'), 0);
       assert.match(out(), /A budget of 1 credit cannot pay for the next search page and one report, so find would not start\. It needs 1\.15 credits or more\./);
       assert.doesNotMatch(out(), /npm run find/);
     });
@@ -1311,19 +1450,19 @@ describe('command line', () => {
           ? { status: 200, body: { error: false, total: 30, lookalikes: Array.from({ length: 15 }, (_, i) => result('instagram', i + 1)), directs: [] } }
           : exampleApi(sent);
     await withApi(api, async () => {
-      assert.equal(await run({ argv: ['find', 'instagram', '--location', " Example's City ", '--creators', '2', '--max-credits', '1.15'], env: token, cwd: dir, print, waits: quick }), 1);
+      assert.equal(await run({ argv: ['find', 'instagram', '--location', " Example's City ", '--creators', '2', '--pick', 'instagram:example_1,instagram:example_2', '--max-credits', '1.15'], env: token, cwd: dir, print, waits: quick }), 1);
     });
-    assert.match(out(), /\n {2}npm run find -- instagram --location 'Example'\\''s City' --creators 2 --max-credits 1\.15$/);
+    assert.match(out(), /\n {2}npm run find -- instagram --location 'Example'\\''s City' --creators 2 --pick instagram:example_1,instagram:example_2 --max-credits 1\.15$/);
   });
 
   it('promises only the one report 1.15 credits can buy after two retry_later answers, and keeps the error of the report not tried', async () => {
-    const argv = ['find', 'instagram', '--creators', '2', '--max-credits', '1.15'];
+    const argv = ['find', 'instagram', '--creators', '2', '--pick', 'instagram:example_1,instagram:example_2', '--max-credits', '1.15'];
     const retryLater = (url: string) => (url.includes('/report') ? { status: 503, body: { error: true, code: 'retry_later', message: 'Retry later' } } : undefined);
     await withApi(budgetApi(Array.from({ length: 15 }, (_, i) => i + 1), 15, retryLater), async () => {
       assert.equal(await run({ argv, env: token, cwd: dir, print, waits: quick }), 1);
     });
     assert.match(out(), /2 reports failed\. A rerun asks for them again\. For retry_later, the API says to try again in a few hours\./);
-    assert.match(out(), /The rest costs 2 credits if no page comes back short\. To carry on, for at most 1\.15 credits, the budget:\n {2}npm run find -- instagram --creators 2 --max-credits 1\.15\nWith that budget, a rerun can buy up to 1 report of the 2 still to buy\./);
+    assert.match(out(), /The rest costs 2 credits if no page comes back short\. To carry on, for at most 1\.15 credits, the budget:\n {2}npm run find -- instagram --creators 2 --pick instagram:example_1,instagram:example_2 --max-credits 1\.15\nWith that budget, a rerun can buy up to 1 report of the 2 still to buy\./);
     lines = [];
     const second = await withApi(budgetApi(Array.from({ length: 15 }, (_, i) => i + 1), 15), async () => {
       assert.equal(await run({ argv, env: token, cwd: dir, print, waits: quick }), 1);
@@ -1379,10 +1518,10 @@ describe('command line', () => {
         const rows = page === 0 ? [result('instagram', 1)] : Array.from({ length: 15 }, (_, i) => result('instagram', i + 2));
         return { status: 200, body: { error: false, total: 30, lookalikes: rows, directs: [] } };
       };
-      const argv = ['instagram', '--creators', '2', '--max-credits', '5'];
+      const argv = ['instagram', '--creators', '2', '--pick', 'instagram:example_1,instagram:example_2', '--max-credits', '5'];
       assert.equal(await run({ argv: ['estimate', ...argv], env: token, cwd: dir, print }), 0);
       assert.match(out(), /In all: 2\.15 credits still to spend, if no page comes back short\./);
-      assert.match(out(), /To buy it, for at most 5 credits:\n {2}npm run find -- instagram --creators 2 --max-credits 5$/);
+      assert.match(out(), /To buy it, for at most 5 credits:\n {2}npm run find -- instagram --creators 2 --pick instagram:example_1,instagram:example_2 --max-credits 5$/);
       assert.doesNotMatch(out(), /at most 2\.15/);
       lines = [];
       const requests = await withApi(short, async () => {
@@ -1393,7 +1532,7 @@ describe('command line', () => {
 
     it('does not count saved pages of another search in the estimate, and says which location id the saved pages are for', async () => {
       await withApi(exampleApi, async () => {
-        assert.equal(await run({ argv: ['find', 'instagram', '--creators', '2'], env: token, cwd: dir, print, waits: quick }), 0);
+        assert.equal(await run({ argv: ['find', 'instagram', '--creators', '2', '--pick', 'instagram:example_1,instagram:example_2'], env: token, cwd: dir, print, waits: quick }), 0);
       });
       const name = fileNamed(/^pages-instagram-/);
       const saved = JSON.parse(readFileSync(join(dir, 'output', name), 'utf8')) as { query: unknown };
@@ -1401,19 +1540,19 @@ describe('command line', () => {
       saved.query = { ...(saved.query as object), filter: { influencer: { followers: { min: 1000 } } } };
       writeFileSync(join(dir, 'output', name), JSON.stringify(saved));
       lines = [];
-      assert.equal(await run({ argv: ['estimate', 'instagram', '--creators', '2'], env: token, cwd: dir, print }), 0);
+      assert.equal(await run({ argv: ['estimate', 'instagram', '--creators', '2', '--pick', 'instagram:example_1,instagram:example_2'], env: token, cwd: dir, print }), 0);
       assert.match(out(), /instagram: saved 0 pages and 0 reports\./);
       assert.match(out(), new RegExp(`Note: output/${name} cannot be read, or holds pages of another search, so find buys those pages again`));
 
       const located = mkdtempSync(join(tmpdir(), 'email-cli-'));
       try {
         await withApi(exampleApi, async () => {
-          assert.equal(await run({ argv: ['find', 'instagram', '--location', 'United States', '--creators', '2'], env: token, cwd: located, print, waits: quick }), 0);
+          assert.equal(await run({ argv: ['find', 'instagram', '--location', 'United States', '--creators', '2', '--pick', 'instagram:example_1,instagram:example_2'], env: token, cwd: located, print, waits: quick }), 0);
         });
         lines = [];
-        assert.equal(await run({ argv: ['estimate', 'instagram', '--location', 'United States', '--creators', '2'], env: token, cwd: located, print }), 0);
+        assert.equal(await run({ argv: ['estimate', 'instagram', '--location', 'United States', '--creators', '2', '--pick', 'instagram:example_1,instagram:example_2'], env: token, cwd: located, print }), 0);
         assert.match(out(), /Note: The saved pages are for location id 1001 on instagram\. find looks "United States" up again, for free\. If the dictionary now gives another id, find buys that search again\./);
-        assert.match(out(), /find sends no paid call while the location id is the same\. To write the contact list again, for at most 2\.15 credits if the id changed:\n {2}npm run find -- instagram --location 'United States' --creators 2 --max-credits 2\.15$/);
+        assert.match(out(), /find sends no paid call while the location id is the same\. To write the contact list again, for at most 2\.15 credits if the id changed:\n {2}npm run find -- instagram --location 'United States' --creators 2 --pick instagram:example_1,instagram:example_2 --max-credits 2\.15$/);
       } finally {
         rmSync(located, { recursive: true, force: true });
       }
@@ -1429,14 +1568,14 @@ describe('command line', () => {
         }
         return exampleApi(sent);
       };
-      const argv = ['find', 'instagram', '--location', 'United States', '--creators', '2'];
+      const argv = (picks: string) => ['find', 'instagram', '--location', 'United States', '--creators', '2', '--pick', picks];
       await withApi(api, async () => {
-        assert.equal(await run({ argv, env: token, cwd: dir, print, waits: quick }), 0);
+        assert.equal(await run({ argv: argv('instagram:example_1,instagram:example_2'), env: token, cwd: dir, print, waits: quick }), 0);
       });
       id = 1002;
       lines = [];
       const second = await withApi(api, async () => {
-        assert.equal(await run({ argv, env: token, cwd: dir, print, waits: quick }), 0);
+        assert.equal(await run({ argv: argv('instagram:example_3,instagram:example_4'), env: token, cwd: dir, print, waits: quick }), 0);
       });
       assert.deepEqual(reportsAsked(second), ['instagram-3', 'instagram-4']);
       const csv = read(/^contacts-/);
@@ -1448,19 +1587,19 @@ describe('command line', () => {
 
     it('refuses a budget too small for the next page and one report before it sends or writes anything', async () => {
       const fresh = await withApi(exampleApi, async () => {
-        await assert.rejects(run({ argv: ['find', 'instagram', '--max-credits', '1'], env: token, cwd: dir, print, waits: quick }), problems(/A budget of 1 credit cannot pay for the next search page and one report/));
+        await assert.rejects(run({ argv: ['find', 'instagram', '--pick', 'instagram:example_1', '--max-credits', '1'], env: token, cwd: dir, print, waits: quick }), problems(/A budget of 1 credit cannot pay for the next search page and one report/));
       });
       assert.deepEqual(fresh, []);
       assert.equal(existsSync(join(dir, 'output')), false);
       await withApi(exampleApi, async () => {
-        assert.equal(await run({ argv: ['find', 'instagram', '--creators', '2'], env: token, cwd: dir, print, waits: quick }), 0);
+        assert.equal(await run({ argv: ['find', 'instagram', '--creators', '2', '--pick', 'instagram:example_1,instagram:example_2'], env: token, cwd: dir, print, waits: quick }), 0);
       });
       const results = join(dir, 'output', fileNamed(/^creators-/));
       const cut = `${readFileSync(results, 'utf8')}{ "cut short`;
       writeFileSync(results, cut);
       writeFileSync(join(dir, 'output', fileNamed(/^pages-/)), '{broken');
       const refused = await withApi(exampleApi, async () => {
-        await assert.rejects(run({ argv: ['find', 'instagram', '--creators', '2', '--max-credits', '1'], env: token, cwd: dir, print, waits: quick }), problems(/cannot pay for the next search page and one report/));
+        await assert.rejects(run({ argv: ['find', 'instagram', '--creators', '2', '--pick', 'instagram:example_1,instagram:example_2', '--max-credits', '1'], env: token, cwd: dir, print, waits: quick }), problems(/cannot pay for the next search page and one report/));
       });
       assert.deepEqual(refused, []);
       assert.equal(readFileSync(results, 'utf8'), cut);
@@ -1468,7 +1607,7 @@ describe('command line', () => {
     });
 
     it('refuses a second run in the same process while the first holds the lock, so nothing is bought twice', async () => {
-      const argv = ['find', 'instagram', '--creators', '1'];
+      const argv = ['find', 'instagram', '--creators', '1', '--pick', 'instagram:example_1'];
       let searchSent = () => {};
       let answer = () => {};
       const sent = new Promise<void>((done) => (searchSent = done));
@@ -1506,7 +1645,7 @@ describe('command line', () => {
         return sent.url.endsWith('/report') ? { status: 504, body: { error: true } } : exampleApi(sent);
       };
       await withApi(api, async () => {
-        assert.equal(await run({ argv: ['find', 'instagram', '--creators', '1'], env: token, cwd: dir, print, waits: quick }), 130);
+        assert.equal(await run({ argv: ['find', 'instagram', '--creators', '1', '--pick', 'instagram:example_1'], env: token, cwd: dir, print, waits: quick }), 130);
       });
       assert.equal(balances, 2);
       assert.equal(lines.at(-1), 'Stopped by Ctrl-C after the last call.');
@@ -1517,10 +1656,10 @@ describe('command line', () => {
     it('gives no find command in the estimate when only reports refused with bad_request are left', async () => {
       const refused = (sent: Sent) => (sent.url.endsWith('/report') ? { status: 400, body: { error: true, code: 'bad_request', message: 'Bad request' } } : exampleApi(sent));
       await withApi(refused, async () => {
-        assert.equal(await run({ argv: ['find', 'instagram', '--creators', '2'], env: token, cwd: dir, print, waits: quick }), 1);
+        assert.equal(await run({ argv: ['find', 'instagram', '--creators', '2', '--pick', 'instagram:example_1,instagram:example_2'], env: token, cwd: dir, print, waits: quick }), 1);
       });
       lines = [];
-      assert.equal(await run({ argv: ['estimate', 'instagram', '--creators', '2'], env: token, cwd: dir, print }), 0);
+      assert.equal(await run({ argv: ['estimate', 'instagram', '--creators', '2', '--pick', 'instagram:example_1,instagram:example_2'], env: token, cwd: dir, print }), 0);
       assert.match(out(), /The 2 reports still to buy were refused for a reason that is not about the account\. A rerun gets the same answer until the cause is fixed\. Fix the cause first: no find command is given until then\./);
       assert.doesNotMatch(out(), /npm run find/);
     });
@@ -1528,7 +1667,7 @@ describe('command line', () => {
     it('says to try again in a few hours when a search page gets retry_later, and does not ask again in the run', async () => {
       const later = (sent: Sent) => (sent.url.endsWith('/search') ? { status: 503, body: { error: true, code: 'retry_later', message: 'Retry later' } } : exampleApi(sent));
       const requests = await withApi(later, async () => {
-        assert.equal(await run({ argv: ['find', 'instagram', '--creators', '2'], env: token, cwd: dir, print, waits: quick }), 1);
+        assert.equal(await run({ argv: ['find', 'instagram', '--creators', '2', '--pick', 'instagram:example_1,instagram:example_2'], env: token, cwd: dir, print, waits: quick }), 1);
       });
       assert.equal(requests.filter(({ url }) => url.endsWith('/search')).length, 1);
       assert.match(out(), /For retry_later, the API says to try again in a few hours\./);
@@ -1538,12 +1677,12 @@ describe('command line', () => {
       const path = checkpointPath(join(dir, 'output'), '', { platform: 'instagram', location: undefined, followers: undefined, lastPosted: undefined });
       mkdirSync(`${path}.tmp`, { recursive: true });
       await withApi(exampleApi, async () => {
-        assert.equal(await run({ argv: ['find', 'instagram', '--creators', '2'], env: token, cwd: dir, print, waits: quick }), 1);
+        assert.equal(await run({ argv: ['find', 'instagram', '--creators', '2', '--pick', 'instagram:example_1,instagram:example_2'], env: token, cwd: dir, print, waits: quick }), 1);
       });
       assert.match(out(), /Stopped: could not write to .*pages-instagram-[0-9a-f]{8}\.json/);
       assert.match(out(), /The rest costs 2\.15 credits if no page comes back short\./);
       lines = [];
-      assert.equal(await run({ argv: ['estimate', 'instagram', '--creators', '2'], env: token, cwd: dir, print }), 0);
+      assert.equal(await run({ argv: ['estimate', 'instagram', '--creators', '2', '--pick', 'instagram:example_1,instagram:example_2'], env: token, cwd: dir, print }), 0);
       assert.match(out(), /instagram: saved 0 pages and 0 reports\. Still to buy: 1 page and 2 reports: 2\.15 credits\./);
     });
 
@@ -1551,31 +1690,31 @@ describe('command line', () => {
       await assert.rejects(go('estimate', 'instagram', '--location', 'Atlantis', '--mock'), problems(/The instagram locations dictionary has no location titled "Atlantis"/, /Mock mode knows only the invented places: /, /Nothing was sent\. Fix the location, then run the estimate again\./));
       assert.deepEqual(lines, []);
       assert.equal(await go('estimate', 'instagram', '--location', 'United States', '--mock'), 0);
-      assert.match(out(), /npm run find -- instagram --location 'United States' --max-credits 50 --mock$/);
+      assert.match(out(), /npm run find -- instagram --location 'United States' --max-credits 10 --mock$/);
     });
   });
 
   describe('after the second recheck', () => {
     it('writes the budget from MODASH_CREDIT_BUDGET into every find command it prints, and never a second --max-credits', async () => {
       const env = { MODASH_CREDIT_BUDGET: '1.15' };
-      assert.equal(await run({ argv: ['estimate', 'instagram', '--mock', '--creators', '4'], env, cwd: dir, print }), 0);
-      assert.match(out(), /\n {2}npm run find -- instagram --creators 4 --max-credits 1\.15 --mock$/);
+      assert.equal(await run({ argv: ['estimate', 'instagram', '--mock', '--creators', '4', '--pick', 'instagram:example_baker,instagram:example_runner,instagram:example_chef,instagram:example_painter'], env, cwd: dir, print }), 0);
+      assert.match(out(), /\n {2}npm run find -- instagram --creators 4 --pick \S+ --max-credits 1\.15 --mock$/);
       lines = [];
-      // The command as printed, with no MODASH_CREDIT_BUDGET: it must not fall back to the default of 50.
-      assert.equal(await run({ argv: ['find', 'instagram', '--creators', '4', '--max-credits', '1.15', '--mock'], env: {}, cwd: dir, print, waits: quick }), 1);
+      // The command as printed, with no MODASH_CREDIT_BUDGET: it must not fall back to the default of 10.
+      assert.equal(await run({ argv: ['find', 'instagram', '--creators', '4', '--pick', 'instagram:example_baker,instagram:example_runner,instagram:example_chef,instagram:example_painter', '--max-credits', '1.15', '--mock'], env: {}, cwd: dir, print, waits: quick }), 1);
       const spent = Number(/With a token, the calls so far would cost ([\d.]+) credits/.exec(out())?.[1]);
       assert.ok(spent <= 1.15, `spent ${spent}`);
       lines = [];
-      assert.equal(await run({ argv: ['find', 'instagram', '--creators', '4', '--mock'], env, cwd: dir, print, waits: quick }), 1);
-      assert.match(out(), /\n {2}npm run find -- instagram --creators 4 --max-credits 1\.15 --mock\n/);
+      assert.equal(await run({ argv: ['find', 'instagram', '--creators', '4', '--pick', 'instagram:example_baker,instagram:example_runner,instagram:example_chef,instagram:example_painter', '--mock'], env, cwd: dir, print, waits: quick }), 1);
+      assert.match(out(), /\n {2}npm run find -- instagram --creators 4 --pick \S+ --max-credits 1\.15 --mock\n/);
       lines = [];
-      assert.equal(await run({ argv: ['estimate', 'instagram', '--creators', '4', '--max-credits', '1.15', '--mock'], env: {}, cwd: dir, print }), 0);
+      assert.equal(await run({ argv: ['estimate', 'instagram', '--creators', '4', '--pick', 'instagram:example_baker,instagram:example_runner,instagram:example_chef,instagram:example_painter', '--max-credits', '1.15', '--mock'], env: {}, cwd: dir, print }), 0);
       const pasted = out().split('\n').at(-1) ?? '';
       assert.equal(pasted.match(/--max-credits/g)?.length, 1);
     });
 
     it('does not count saved mock pages for another location id in the estimate', async () => {
-      const argv = ['instagram', '--location', 'United States', '--creators', '2', '--mock'];
+      const argv = ['instagram', '--location', 'United States', '--creators', '2', '--pick', 'instagram:example_baker,instagram:example_runner', '--mock'];
       assert.equal(await go('find', ...argv), 0);
       const name = fileNamed(/^mock-pages-instagram-/);
       const path = join(dir, 'output', name);
@@ -1600,7 +1739,7 @@ describe('command line', () => {
         return sent.url.endsWith('/report') ? { status: 504, body: { error: true } } : exampleApi(sent);
       };
       await withApi(api, async () => {
-        assert.equal(await run({ argv: ['find', 'instagram', 'tiktok', '--creators', '1'], env: token, cwd: dir, print, waits: quick }), 130);
+        assert.equal(await run({ argv: ['find', 'instagram', 'tiktok', '--creators', '1', '--pick', 'instagram:example_1,tiktok:example_1'], env: token, cwd: dir, print, waits: quick }), 130);
       });
       assert.equal(balances, 2);
       assert.match(out(), /Stopped: could not write to /);

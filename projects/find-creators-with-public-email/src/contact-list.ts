@@ -4,7 +4,7 @@ import { type Creator, handleOf } from './creators.js';
 import { domainOf } from './emails.js';
 import type { Platform } from './platforms.js';
 
-type Account = Pick<Creator, 'platform' | 'userId' | 'username' | 'url' | 'followers'>;
+type Account = Pick<Creator, 'platform' | 'userId' | 'username' | 'url' | 'followers' | 'capturedAt'>;
 
 /** One row of the contact list: one address, with every account whose report lists it. */
 export interface Contact {
@@ -16,8 +16,7 @@ export interface Contact {
 }
 
 /**
- * One row per address. Accounts on several platforms that list the same address become one row, so an inbox is
- * written to once. Rows keep the order in which their address was first found.
+ * One row per address. Accounts on several platforms that list the same address become one row. Rows keep the order in which their address was first found.
  */
 export function buildContactList(creators: Creator[]): Contact[] {
   const listings = creators.flatMap((creator) => (creator.emails ?? []).map((email) => ({ email, account: accountOf(creator) })));
@@ -27,7 +26,7 @@ export function buildContactList(creators: Creator[]): Contact[] {
   });
 }
 
-const accountOf = ({ platform, userId, username, url, followers }: Creator): Account => ({ platform, userId, username, url, followers });
+const accountOf = ({ platform, userId, username, url, followers, capturedAt }: Creator): Account => ({ platform, userId, username, url, followers, capturedAt });
 
 /**
  * What the contact list can see and a person should judge: several accounts on one platform list the address, or
@@ -44,5 +43,8 @@ function checksOf(accounts: Account[]): string[] {
 export const platformsOf = (contact: Contact): Platform[] => uniq(contact.accounts.map(({ platform }) => platform));
 
 export const largestFollowing = (contact: Contact): number | null => maxBy(contact.accounts, 'followers')?.followers ?? null;
+
+/** When the oldest report behind the address was captured. The address is no fresher than that. */
+export const capturedAt = (contact: Contact): string => contact.accounts.map((account) => account.capturedAt).sort()[0] ?? '';
 
 export const accountsText = (contact: Contact): string => contact.accounts.map((account) => `${account.platform} ${handleOf(account)}`).join('; ');

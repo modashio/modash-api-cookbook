@@ -5,12 +5,12 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 
 import { reportCache } from '../src/report-cache.js';
-import { reportOf } from './fakes.js';
+import { keptOf, reportOf, retention } from './fakes.js';
 
 describe('the kept reports', () => {
   let dir: string;
   let warnings: string[];
-  const cache = () => reportCache(dir, (line) => warnings.push(line));
+  const cache = () => reportCache(dir, retention, (line) => warnings.push(line));
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'email-reports-'));
@@ -20,7 +20,7 @@ describe('the kept reports', () => {
 
   /** The file a kept report for creator 1 on Instagram lives in. */
   const fileOfOne = () => {
-    cache().set('instagram', '1', reportOf('1'));
+    cache().set('instagram', '1', keptOf('1'));
     const [name = ''] = readdirSync(dir);
     return join(dir, name);
   };
@@ -34,19 +34,19 @@ describe('the kept reports', () => {
   });
 
   it('keeps a creator whose id holds a "/" in a file of its own', () => {
-    cache().set('youtube', 'UC/a', reportOf('UC/a'));
-    assert.deepEqual(cache().get('youtube', 'UC/a')?.contacts, [{ type: 'email', value: 'creatorUC/a@example.com' }]);
+    cache().set('youtube', 'UC/a', keptOf('UC/a'));
+    assert.deepEqual(cache().get('youtube', 'UC/a')?.report.contacts, [{ type: 'email', value: 'creatorUC/a@example.com' }]);
     assert.equal(readdirSync(dir).length, 1);
     assert.deepEqual(warnings, []);
   });
 
   it('keeps two YouTube ids that differ only in upper and lower case in two files, also where file names ignore case', () => {
-    cache().set('youtube', 'UCabcDEF', reportOf('UCabcDEF'));
-    cache().set('youtube', 'UCABCdef', reportOf('UCABCdef'));
+    cache().set('youtube', 'UCabcDEF', keptOf('UCabcDEF'));
+    cache().set('youtube', 'UCABCdef', keptOf('UCABCdef'));
     const names = readdirSync(dir).map((name) => name.toLowerCase());
     assert.equal(new Set(names).size, 2);
-    assert.equal(cache().get('youtube', 'UCabcDEF')?.contacts[0]?.value, 'creatorUCabcDEF@example.com');
-    assert.equal(cache().get('youtube', 'UCABCdef')?.contacts[0]?.value, 'creatorUCABCdef@example.com');
+    assert.equal(cache().get('youtube', 'UCabcDEF')?.report.contacts[0]?.value, 'creatorUCabcDEF@example.com');
+    assert.equal(cache().get('youtube', 'UCABCdef')?.report.contacts[0]?.value, 'creatorUCABCdef@example.com');
     assert.deepEqual(warnings, []);
   });
 
@@ -69,7 +69,7 @@ describe('the kept reports', () => {
 
   it('says before a run pays that the folder cannot be written to', () => {
     writeFileSync(join(dir, 'a-file'), '');
-    assert.throws(() => reportCache(join(dir, 'a-file', 'reports'), () => {}).ready());
-    assert.doesNotThrow(() => reportCache(join(dir, 'new', 'reports'), () => {}).ready());
+    assert.throws(() => reportCache(join(dir, 'a-file', 'reports'), retention, () => {}).ready());
+    assert.doesNotThrow(() => reportCache(join(dir, 'new', 'reports'), retention, () => {}).ready());
   });
 });

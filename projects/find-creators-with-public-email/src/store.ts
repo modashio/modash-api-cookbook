@@ -1,4 +1,4 @@
-import { accessSync, appendFileSync, constants, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, appendFileSync, constants, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 import { partition } from 'lodash-es';
@@ -29,12 +29,10 @@ interface StoreOptions<T> {
   keyOf: (row: T) => string;
   /** The row in a parsed line, or undefined when the line does not hold one. */
   rowIn: (value: unknown) => T | undefined;
-  /** `fresh` starts the file over (mock mode); `resume` keeps what is there. */
-  mode: 'fresh' | 'resume';
 }
 
 /** The rows of a results file, read only, for a command that writes nothing. A file that is not there has no rows. */
-export function readStore<T>(path: string, { keyOf, rowIn }: Omit<StoreOptions<T>, 'mode'>): Pick<Store<T>, 'rows' | 'get'> {
+export function readStore<T>(path: string, { keyOf, rowIn }: StoreOptions<T>): Pick<Store<T>, 'rows' | 'get'> {
   let text = '';
   try {
     text = readFileSync(path, 'utf8');
@@ -52,14 +50,11 @@ export function readStore<T>(path: string, { keyOf, rowIn }: Omit<StoreOptions<T
 }
 
 /** Throws when the file's folder cannot be created or written to, so a run finds out before it pays for anything. */
-export function openStore<T>(path: string, { keyOf, rowIn, mode }: StoreOptions<T>): Store<T> {
+export function openStore<T>(path: string, { keyOf, rowIn }: StoreOptions<T>): Store<T> {
   mkdirSync(dirname(path), { recursive: true });
   accessSync(dirname(path), constants.W_OK);
   if (existsSync(path)) {
     accessSync(path, constants.W_OK);
-  }
-  if (mode === 'fresh' && existsSync(path)) {
-    unlinkSync(path);
   }
   const text = existsSync(path) ? readFileSync(path, 'utf8') : '';
   const lines = text

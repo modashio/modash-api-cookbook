@@ -1,8 +1,11 @@
 import { renameSync, writeFileSync } from 'node:fs';
 
-import { accountsText, type Contact, largestFollowing, platformsOf } from './contact-list.js';
+import { accountsText, capturedAt, type Contact, largestFollowing, platformsOf } from './contact-list.js';
+import { deleteBy } from './retention.js';
 
-const COLUMNS = ['email', 'domain', 'platforms', 'accounts', 'profile_urls', 'largest_following', 'check'];
+const COLUMNS = ['email', 'domain', 'platforms', 'accounts', 'profile_urls', 'largest_following', 'check', 'source', 'captured_on', 'delete_by'];
+
+const SOURCE = 'Modash API profile report';
 
 /** In `profile_urls`, for an account whose search result had no profile link. */
 export const NO_LINK = 'none';
@@ -16,7 +19,7 @@ export function csvCell(value: string): string {
   return /[",\r\n]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
 }
 
-export function contactsCsv(contacts: Contact[]): string {
+export function contactsCsv(contacts: Contact[], retentionDays: number): string {
   const rows = contacts.map((contact) => [
     contact.email,
     contact.domain,
@@ -26,12 +29,15 @@ export function contactsCsv(contacts: Contact[]): string {
     contact.accounts.map(({ url }) => url ?? NO_LINK).join(' '),
     String(largestFollowing(contact) ?? ''),
     contact.check.join('; '),
+    SOURCE,
+    capturedAt(contact).slice(0, 10),
+    deleteBy(capturedAt(contact), retentionDays),
   ]);
   return [COLUMNS, ...rows].map((row) => `${row.map(csvCell).join(',')}\n`).join('');
 }
 
 /** Writes the whole file at once, so a reader never opens half a contact list. */
-export function writeContactsCsv(path: string, contacts: Contact[]): void {
-  writeFileSync(`${path}.tmp`, contactsCsv(contacts));
+export function writeContactsCsv(path: string, contacts: Contact[], retentionDays: number): void {
+  writeFileSync(`${path}.tmp`, contactsCsv(contacts, retentionDays));
   renameSync(`${path}.tmp`, path);
 }

@@ -10,6 +10,8 @@ import { MAX_SEARCH_PAGES, REPORT_COST, SEARCH_PAGE_HOLD, SEARCH_PAGE_SIZE, type
 import { searchRowSchema, type SearchRow } from './modash/responses.js';
 import { round2 } from './numbers.js';
 import type { Platform } from './platforms.js';
+import { type Picks, pickKey, picksOn } from './picks.js';
+import { isExpired, type Retention } from './retention.js';
 import { type Search, searchBody } from './search.js';
 import { StoreWriteError } from './store.js';
 
@@ -22,14 +24,16 @@ import { StoreWriteError } from './store.js';
 export interface PageLog {
   /** The saved answers, page 0 first, with no gap. */
   readonly pages: readonly SearchPage[];
+  /** When the first page was captured. The file is deleted once that is past the retention period. */
+  readonly capturedAt: string | undefined;
   /** Saves the answer to the next page. Throws a StoreWriteError. */
   save(page: number, answer: SearchPage): void;
 }
 
-const VERSION = 1;
+const VERSION = 2;
 
 const savedPageSchema = z.object({ total: z.number().int().nonnegative(), rows: z.array(searchRowSchema), unreadable: z.number().int().nonnegative() });
-const checkpointSchema = z.object({ version: z.literal(VERSION), query: z.unknown(), pages: z.array(savedPageSchema) });
+const checkpointSchema = z.object({ version: z.literal(VERSION), capturedAt: z.iso.datetime(), query: z.unknown(), pages: z.array(savedPageSchema) });
 
 /** What names one search's checkpoint file: the platform and the filters, with the location by its title in lower case. */
 export interface SearchFilters {
@@ -62,7 +66,7 @@ const queryOf = (search: Search): unknown => {
  * What a checkpoint file holds for this search: its pages, or why they cannot be used. `expected` gives the query the
  * pages must be for, from the query saved in the file: `find` knows the whole query, `estimate` all but the location id.
  */
-function readCheckpoint(path: string, expected: (saved: unknown) => unknown): { pages: SearchPage[]; query?: unknown; problem?: 'unreadable' | 'other-query' } {
+function readCheckpoint(path: string, expected: (saved: unknown) => unknown, retention: Retention): { pages: SearchPage[]; capturedAt?: string; query?: unknown; problem?: 'unreadable' | 'other-query' } {
   if (!existsSync(path)) {
     return { pages: [] };
   }
@@ -75,20 +79,34 @@ function readCheckpoint(path: string, expected: (saved: unknown) => unknown): { 
   if (!parsed.success) {
     return { pages: [], problem: 'unreadable' };
   }
+  if (isExpired(parsed.data.capturedAt, retention)) {
+    return { pages: [] };
+  }
   if (JSON.stringify(parsed.data.query) !== JSON.stringify(expected(parsed.data.query))) {
     return { pages: [], problem: 'other-query' };
   }
-  return { pages: parsed.data.pages, query: parsed.data.query };
+  return { pages: parsed.data.pages, capturedAt: parsed.data.capturedAt, query: parsed.data.query };
+}
+
+interface PageLogOptions {
+  /** Needed with a path: pages past the retention period are not read. */
+  retention?: Retention;
+  now: () => Date;
+  warn?: (line: string) => void;
+  /** The path as the run prints it. */
+  shown?: string;
 }
 
 /**
  * Opens the checkpoint of one search for `find`. A file this version cannot read, or one saved for another query, is
- * not used: its pages are bought again and the file is written over. With no path, as in find-example, nothing is
- * saved, so every run starts from page 0.
+ * not used: its pages are bought again and the file is written over. With no path, the pages
+ * are kept in memory only.
  */
-export function openPageLog(path: string | undefined, search: Search, warn: (line: string) => void, shown = path): PageLog {
+export function openPageLog(path: string | undefined, search: Search, { retention, now, warn = () => {}, shown = path }: PageLogOptions): PageLog {
   const query = queryOf(search);
-  const { pages, problem } = path === undefined ? { pages: [] } : readCheckpoint(path, () => query);
+  const saved = path === undefined || retention === undefined ? { pages: [] } : readCheckpoint(path, () => query, retention);
+  const { pages, problem } = saved;
+  let { capturedAt } = saved;
   if (problem === 'unreadable') {
     warn(`${shown} is not a saved search this tool can read, so its pages are bought again and the file is written over.`);
   }
@@ -97,21 +115,26 @@ export function openPageLog(path: string | undefined, search: Search, warn: (lin
   }
   return {
     pages,
+    get capturedAt() {
+      return capturedAt;
+    },
     save(page, answer) {
       if (page !== pages.length) {
         throw new Error(`page ${page} saved after ${pages.length} pages: the pages of a search are saved in order`);
       }
+      const firstCapture = capturedAt ?? now().toISOString();
       // Kept in memory only once it is in the file, so a page that could not be saved is never counted as saved.
       if (path !== undefined) {
         try {
           mkdirSync(dirname(path), { recursive: true });
           const tmp = `${path}.tmp`;
-          writeFileSync(tmp, `${JSON.stringify({ version: VERSION, query, pages: [...pages, answer] })}\n`);
+          writeFileSync(tmp, `${JSON.stringify({ version: VERSION, capturedAt: firstCapture, query, pages: [...pages, answer] })}\n`);
           renameSync(tmp, path);
         } catch (error) {
           throw new StoreWriteError(path, error);
         }
       }
+      capturedAt = firstCapture;
       pages.push(answer);
     },
   };
@@ -123,13 +146,13 @@ export function openPageLog(path: string | undefined, search: Search, warn: (lin
  * checked without the locations lookup, so `locationId` says which one the pages are for. A file that does not match
  * counts as no pages: `find` buys them again.
  */
-export function savedPages(path: string, filters: SearchFilters): { pages: SearchPage[]; unreadable: boolean; locationId: number | undefined } {
+export function savedPages(path: string, filters: SearchFilters, retention: Retention): { pages: SearchPage[]; unreadable: boolean; locationId: number | undefined } {
   let locationId: number | undefined;
   const { pages, problem } = readCheckpoint(path, (saved) => {
     locationId = savedLocationId(saved);
     const location = filters.location === undefined || locationId === undefined ? undefined : { id: locationId, title: filters.location };
     return queryOf({ platform: filters.platform, location, followers: filters.followers, lastPosted: filters.lastPosted });
-  });
+  }, retention);
   return { pages, unreadable: problem !== undefined, locationId: problem === undefined ? locationId : undefined };
 }
 
@@ -166,16 +189,18 @@ export interface SearchProgress {
   savedPages: number;
   /** Pages still to buy, when no page comes back short. */
   newPages: number;
-  /** Top creators whose report an earlier run bought. */
+  /** Picked creators whose report an earlier run bought. */
   kept: number;
-  /** Top creators the API refused because of the account. They are never asked for again. */
+  /** Picked creators the API refused because of the account. They are never asked for again. */
   refused: number;
-  /** Reports still to buy: top creators with no report yet, and the creators the search has not reached yet. */
+  /** Reports still to buy: picked creators with no report yet, also ones the search has not reached yet. */
   toBuy: number;
   /** Of `toBuy`, the reports the API last refused for a reason that is not about the account. */
   needFix: number;
   /** Of `toBuy`, the reports whose last try failed in a way a rerun can get past. */
   failed: number;
+  /** Picked creators who are not on the pages, when no page is left to read. No report can be bought for them. */
+  missing: string[];
 }
 
 /** What the rest of one search costs at most, when no page comes back short. */
@@ -185,9 +210,9 @@ export const progressCost = ({ newPages, toBuy }: Pick<SearchProgress, 'newPages
  * Walks the saved pages the way `collectEmails` reads them, and counts what a rerun still has to buy. The plan, the
  * last line of a run, the least budget and `estimate` all come from here, so they agree.
  */
-export function progressOf(platform: Platform, wanted: number, pages: readonly SearchPage[], stored: (key: string) => Creator | undefined, hasReport: (userId: string) => boolean): SearchProgress {
+export function progressOf(platform: Platform, wanted: number, picks: Picks, pages: readonly SearchPage[], stored: (key: string) => Creator | undefined, hasReport: (userId: string) => boolean): SearchProgress {
   const seen = new Set<string>();
-  const found: string[] = [];
+  const found: (SearchRow & { userId: string })[] = [];
   let used = 0;
   let complete = false;
   for (let page = 0; found.length < wanted && page < MAX_SEARCH_PAGES; page += 1) {
@@ -196,15 +221,20 @@ export function progressOf(platform: Platform, wanted: number, pages: readonly S
       break;
     }
     used += 1;
-    found.push(...freshRows(answer, seen).fresh.map(({ userId }) => userId));
+    found.push(...freshRows(answer, seen).fresh);
     if (isLastPage(page, answer)) {
       complete = true;
       break;
     }
   }
   complete ||= used >= MAX_SEARCH_PAGES;
-  const progress: SearchProgress = { platform, savedPages: used, newPages: 0, kept: 0, refused: 0, toBuy: 0, needFix: 0, failed: 0 };
-  for (const userId of found.slice(0, wanted)) {
+  const progress: SearchProgress = { platform, savedPages: used, newPages: 0, kept: 0, refused: 0, toBuy: 0, needFix: 0, failed: 0, missing: [] };
+  const toFind = new Set(picksOn(picks, platform));
+  for (const { userId, profile } of found) {
+    // The name the candidate list shows.
+    if (!toFind.delete(pickKey({ platform, userId, username: profile?.handle || profile?.username || null }))) {
+      continue;
+    }
     const creator = stored(creatorKey({ platform, userId }));
     if ((creator !== undefined && creator.emails !== null) || hasReport(userId)) {
       progress.kept += 1;
@@ -218,18 +248,22 @@ export function progressOf(platform: Platform, wanted: number, pages: readonly S
   }
   const unknown = complete ? 0 : Math.max(0, wanted - found.length);
   progress.newPages = Math.ceil(unknown / SEARCH_PAGE_SIZE);
-  progress.toBuy += unknown;
+  if (unknown > 0) {
+    progress.toBuy += Math.min(unknown, toFind.size);
+  } else {
+    progress.missing = [...toFind];
+  }
   return progress;
 }
 
 /**
- * The least budget that lets a run do the next piece of work: a page and one report when a page is still to buy, one
- * report when only reports are, else nothing. A smaller one would spend credits and never get a report.
+ * The least budget that lets a run do the next piece of work: a page, with one report when a picked creator still needs
+ * one, or one report when no page is left, else nothing.
  */
 export function leastBudget(progress: SearchProgress[]): number {
   const next = progress.find(({ newPages, toBuy }) => newPages > 0 || toBuy > 0);
   if (next === undefined) {
     return 0;
   }
-  return next.newPages > 0 ? round2(SEARCH_PAGE_HOLD + REPORT_COST) : REPORT_COST;
+  return round2((next.newPages > 0 ? SEARCH_PAGE_HOLD : 0) + (next.toBuy > 0 ? REPORT_COST : 0));
 }

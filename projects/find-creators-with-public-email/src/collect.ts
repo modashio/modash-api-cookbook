@@ -2,16 +2,21 @@ import { type Creator, creatorKey, handleOf } from './creators.js';
 import { emailsIn } from './emails.js';
 import { CreditBudgetExceededError, ModashApiError, NoAnswerError, stopsTheRun } from './modash/errors.js';
 import { MAX_SEARCH_PAGES, type ModashReads, REPORT_COST, SEARCH_PAGE_HOLD, type SearchPage } from './modash/reads.js';
-import type { ReportProfile, SearchRow } from './modash/responses.js';
+import type { SearchRow } from './modash/responses.js';
+import { type Picks, pickKey, picksOn } from './picks.js';
 import { freshRows, isLastPage, openPageLog, type PageLog } from './progress.js';
-import type { ReportCache } from './report-cache.js';
+import type { KeptReport, ReportCache } from './report-cache.js';
 import { describeFilters, type Search, searchBody } from './search.js';
 import { type Store, StoreWriteError } from './store.js';
 
 interface CollectOptions {
   search: Search;
-  /** How many creators get a report, from the top of the results. */
+  /** How many search results to read for the candidate list. */
   creators: number;
+  /** The creators a person picked. Only their reports are bought. */
+  picks: Picks;
+  /** Dates each answer. */
+  now: () => Date;
   reads: ModashReads;
   store: Store<Creator>;
   /** The pages earlier runs saved for this search. A saved page is read for free, and each page bought is saved at once. Left out, the pages are kept in memory only. */
@@ -34,7 +39,7 @@ export interface PageOutcome {
 }
 
 export interface CollectOutcome {
-  /** The creators the pages returned, in the API's order. Only the first `creators` of them get a report. */
+  /** The creators the pages returned, in the API's order. */
   creators: Creator[];
   /** Pages bought by this run. */
   pagesRead: number;
@@ -73,8 +78,8 @@ export interface ReportFailure {
 }
 
 /**
- * One platform: search for creators who list an email, then buy the report of each of the top ones and read its
- * addresses. Every page and every report is stored as its answer comes back.
+ * One platform: search for creators who list an email, then buy the report of each one a person picked and
+ * read its addresses. Every page and every report is stored as its answer comes back.
  */
 export async function collectEmails(options: CollectOptions): Promise<CollectOutcome> {
   const outcome: CollectOutcome = { creators: [], pagesRead: 0, withoutUserId: 0, unreadable: 0, repeated: 0, reportsBought: 0, reportsKept: 0, reportErrors: [], pagesSaved: 0 };
@@ -99,7 +104,7 @@ export async function collectEmails(options: CollectOptions): Promise<CollectOut
   return outcome;
 }
 
-async function searchPages({ search, creators: wanted, reads, store, pages = openPageLog(undefined, search, () => {}), cache, shouldStop, canAfford, onPage }: CollectOptions, outcome: CollectOutcome): Promise<void> {
+async function searchPages({ search, creators: wanted, picks, now, reads, store, pages = openPageLog(undefined, search, { now }), cache, shouldStop, canAfford, onPage }: CollectOptions, outcome: CollectOutcome): Promise<void> {
   const seen = new Set<string>();
   for (let page = 0; outcome.creators.length < wanted && page < MAX_SEARCH_PAGES; page += 1) {
     let answer: SearchPage | undefined = pages.pages[page];
@@ -108,9 +113,11 @@ async function searchPages({ search, creators: wanted, reads, store, pages = ope
         outcome.interrupted = true;
         return;
       }
-      // A page is bought only with one report after it, so every run that buys a page also gets a report. The reports of
-      // the creators found so far come first: the results are in follower order, so a later page never changes them.
-      if (!canAfford(SEARCH_PAGE_HOLD + Math.max(reportsToBuy(outcome.creators, wanted), 1) * REPORT_COST)) {
+      // The reports of the picked creators found so far come first. While a picked creator is still to be found, a page is
+      // bought only with one report after it, so the run can buy that report.
+      const found = new Set(outcome.creators.map(pickKey));
+      const stillToFind = picksOn(picks, search.platform).some((pick) => !found.has(pick)) ? 1 : 0;
+      if (!canAfford(SEARCH_PAGE_HOLD + Math.max(reportsToBuy(outcome.creators, picks), stillToFind) * REPORT_COST)) {
         outcome.pagingStop = 'budget';
         return;
       }
@@ -135,7 +142,7 @@ async function searchPages({ search, creators: wanted, reads, store, pages = ope
       outcome.pagesSaved += 1;
     }
     const { withUserId, fresh } = freshRows(answer, seen);
-    const creators = fresh.map((row, i) => creatorFrom(row, outcome.creators.length + i + 1, search, cache?.get(search.platform, row.userId), store));
+    const creators = fresh.map((row, i) => creatorFrom(row, outcome.creators.length + i + 1, search, pages.capturedAt ?? now().toISOString(), picks, cache, store));
     store.put(creators);
     outcome.creators.push(...creators);
     outcome.withoutUserId += answer.rows.length - withUserId.length;
@@ -155,18 +162,18 @@ async function searchPages({ search, creators: wanted, reads, store, pages = ope
 }
 
 /**
- * The reports still to buy for the creators already found. The report loop stops at the budget for the rest. A report
+ * The reports still to buy for the picked creators already found. The report loop stops at the budget for the rest. A report
  * the API refused for a reason that is not about the account is asked for again, but it does not hold the next page
  * back: it gets the same answer, which costs nothing, until the cause is fixed.
  */
-export const reportsToBuy = (creators: Creator[], wanted: number): number =>
-  creators.slice(0, wanted).filter((creator) => creator.emails === null && !creator.reportRefused && !creator.reportFix).length;
+export const reportsToBuy = (creators: Creator[], picks: Picks): number =>
+  creators.filter((creator) => picks.has(pickKey(creator)) && creator.emails === null && !creator.reportRefused && !creator.reportFix).length;
 
 /**
  * The creator on a result row, with the addresses of a report bought before: from the kept report, or else from the
  * results file, so a rerun never writes a row with no addresses over one that has them.
  */
-function creatorFrom(row: SearchRow & { userId: string }, rank: number, search: Search, kept: ReportProfile | undefined, store: Store<Creator>): Creator {
+function creatorFrom(row: SearchRow & { userId: string }, rank: number, search: Search, capturedAt: string, picks: Picks, cache: ReportCache | undefined, store: Store<Creator>): Creator {
   const creator: Creator = {
     platform: search.platform,
     userId: row.userId,
@@ -177,11 +184,15 @@ function creatorFrom(row: SearchRow & { userId: string }, rank: number, search: 
     followers: row.profile?.followers ?? null,
     search: `${search.platform}: ${describeFilters({ ...search, location: search.location?.title })}`,
     rank,
+    source: 'search',
+    capturedAt,
     emails: null,
     notAnEmail: 0,
     unreadableContacts: 0,
     reportError: null,
   };
+  // A report kept for another search is read only for a creator picked in this one.
+  const kept = picks.has(pickKey(creator)) ? cache?.get(search.platform, row.userId) : undefined;
   if (kept !== undefined) {
     return withReport(creator, kept);
   }
@@ -193,7 +204,7 @@ function creatorFrom(row: SearchRow & { userId: string }, rank: number, search: 
   if (stored.emails === null) {
     return { ...creator, reportError: stored.reportError, ...flags(stored) };
   }
-  return { ...creator, emails: stored.emails, notAnEmail: stored.notAnEmail, unreadableContacts: stored.unreadableContacts };
+  return { ...creator, source: stored.source, capturedAt: stored.capturedAt, emails: stored.emails, notAnEmail: stored.notAnEmail, unreadableContacts: stored.unreadableContacts };
 }
 
 const flags = ({ reportRefused, reportFix }: Pick<Creator, 'reportRefused' | 'reportFix'>): Pick<Creator, 'reportRefused' | 'reportFix'> => ({
@@ -202,8 +213,8 @@ const flags = ({ reportRefused, reportFix }: Pick<Creator, 'reportRefused' | 're
 });
 
 /** The creator with the addresses its report lists. Any earlier error is gone. */
-function withReport({ reportRefused: _refused, reportFix: _fix, ...creator }: Creator, report: ReportProfile): Creator {
-  return { ...creator, ...emailsIn(report), reportError: null };
+function withReport({ reportRefused: _refused, reportFix: _fix, ...creator }: Creator, { report, capturedAt }: KeptReport): Creator {
+  return { ...creator, source: 'report', capturedAt, ...emailsIn(report), reportError: null };
 }
 
 /** This many reports in a row with no answer, a 429 or a server error is an outage, so the run stops and leaves the rest for a rerun. */
@@ -213,10 +224,13 @@ const MAX_FAILED_IN_A_ROW = 3;
 // it neither adds to the count of failures in a row nor starts it again. Any other answer from the API starts it again.
 const isOutage = (error: ModashApiError | NoAnswerError): boolean => error instanceof NoAnswerError || (error.mayPass && error.code !== 'retry_later');
 
-/** Buys a report for each of the top creators that has none yet, in rank order, and reads the addresses it lists. */
-async function readReports({ search, creators: wanted, reads, store, cache, shouldStop, onReport }: CollectOptions, outcome: CollectOutcome): Promise<void> {
+/** Buys a report for each picked creator that has none yet, in rank order, and reads the addresses it lists. */
+async function readReports({ search, picks, now, reads, store, cache, shouldStop, onReport }: CollectOptions, outcome: CollectOutcome): Promise<void> {
   let failedInARow = 0;
-  for (const [i, creator] of outcome.creators.slice(0, wanted).entries()) {
+  for (const [i, creator] of outcome.creators.entries()) {
+    if (!picks.has(pickKey(creator))) {
+      continue;
+    }
     if (creator.reportRefused) {
       outcome.reportErrors.push({ line: `${search.platform} ${handleOf(creator)}: ${creator.reportError}`, rerunHelps: false, refused: true, earlier: true, retryLater: false });
       continue;
@@ -268,9 +282,13 @@ async function readReports({ search, creators: wanted, reads, store, cache, shou
       continue;
     }
     failedInARow = 0;
-    const reported = withReport(creator, report);
+    const kept = { report, capturedAt: now().toISOString() };
+    const reported = withReport(creator, kept);
     // The reports folder first: it never throws, so a report that is paid for is on disk even if the results file fails.
-    cache?.set(search.platform, creator.userId, report);
+    // A report with no address holds nothing the contact list needs, so no copy of it is kept.
+    if (reported.emails?.length) {
+      cache?.set(search.platform, creator.userId, kept);
+    }
     store.put([reported]);
     outcome.creators[i] = reported;
     outcome.reportsBought += 1;

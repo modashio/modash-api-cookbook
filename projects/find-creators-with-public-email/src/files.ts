@@ -12,7 +12,7 @@ import { type Brief, describeBrief } from './search.js';
  */
 export type Mode = 'live' | 'mock' | 'example';
 
-const PREFIX: Record<Mode, string> = { live: '', mock: 'mock-', example: 'example-' };
+export const PREFIX: Record<Mode, string> = { live: '', mock: 'mock-', example: 'example-' };
 
 export const outputDir = (cwd: string): string => join(cwd, 'output');
 
@@ -39,5 +39,5 @@ export function filesFor(brief: Brief, mode: Mode, cwd: string): Files {
   return { results: join(outputDir(cwd), `${prefix}creators-${hash}.jsonl`), contacts: join(outputDir(cwd), `${prefix}contacts-${hash}.csv`) };
 }
 
-/** The saved pages of one search. find-example keeps its pages in memory only, so it has no file. */
-export const pagesFile = (cwd: string, mode: Mode, filters: SearchFilters): string | undefined => (mode === 'example' ? undefined : checkpointPath(outputDir(cwd), PREFIX[mode], filters));
+/** The saved pages of one search. */
+export const pagesFile = (cwd: string, mode: Mode, filters: SearchFilters): string => checkpointPath(outputDir(cwd), PREFIX[mode], filters);

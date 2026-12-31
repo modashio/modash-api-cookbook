@@ -28,4 +28,4 @@ globalThis.fetch = async (target) => {
   }
   throw new Error(`Unexpected request in the test: ${url}`);
 };
-process.exitCode = await run({ argv: ['find', 'instagram', 'tiktok', '--creators', '1'], env: { MODASH_API_TOKEN: 'test-token' }, cwd, print: console.log, waits: { spacingMs: 0, retryDelayMs: 0 } });
+process.exitCode = await run({ argv: ['find', 'instagram', 'tiktok', '--creators', '1', '--pick', 'instagram:example_1,tiktok:example_1'], env: { MODASH_API_TOKEN: 'test-token' }, cwd, print: console.log, waits: { spacingMs: 0, retryDelayMs: 0 } });
