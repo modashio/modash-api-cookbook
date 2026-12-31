@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import * as z from 'zod';
@@ -83,9 +83,14 @@ function deleteExpiredRecords(path: string, retention: Retention): number {
 
 /** The date in the file, or else the day it was last written. */
 function captureDate(path: string): string {
-  const stats = statSync(path);
-  const dated = stats.isFile() ? datedSchema.safeParse(parsed(readFileSync(path, 'utf8'))).data : undefined;
-  return dated?.capturedAt ?? stats.mtime.toISOString();
+  const file = openSync(path, 'r');
+  try {
+    const stats = fstatSync(file);
+    const dated = stats.isFile() ? datedSchema.safeParse(parsed(readFileSync(file, 'utf8'))).data : undefined;
+    return dated?.capturedAt ?? stats.mtime.toISOString();
+  } finally {
+    closeSync(file);
+  }
 }
 
 const parsed = (text: string): unknown => {
