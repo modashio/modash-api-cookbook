@@ -3,6 +3,7 @@
     "platform": "instagram",
     "handle": "example_baker"
   },
+  "capturedAt": "2026-01-10T09:00:00.000Z",
   "accounts": {
     "instagram": {
       "userId": "1000000001",
@@ -14,13 +15,15 @@
       "userId": "7000000000000000001",
       "username": "example_baker",
       "followers": 200000,
-      "how": "confirmed both ways"
+      "how": "linked both ways",
+      "check": "verify the association and permitted use before merging"
     },
     "youtube": {
       "userId": "UCexampleBaker000000001",
       "username": "ExampleBakerKitchen",
       "followers": 50000,
-      "how": "confirmed both ways"
+      "how": "linked both ways",
+      "check": "verify the association and permitted use before merging"
     }
   },
   "candidates": [],

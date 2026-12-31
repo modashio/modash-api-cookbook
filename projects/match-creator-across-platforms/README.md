@@ -1,10 +1,11 @@
 # Match one creator across Instagram, TikTok and YouTube
 
-Start with a creator's handle on one platform. Get the same person's accounts on the other two, with
-the evidence for each link, using the [Modash Discovery API](https://docs.modash.io).
+Start with a creator's handle on one platform. Get the accounts associated with it on the other two,
+with the evidence for each link, using the [Modash Discovery API](https://docs.modash.io).
 
-A small command-line tool. It runs on one creator or on a CSV of thousands, and typically costs 1 to 3
-credits per creator.
+A small command-line tool. It runs on one creator or on a CSV, and typically costs 1 to 3 credits per
+creator. It merges nothing: it says what a person should verify first. Reciprocal links provide strong
+evidence of association, but are not proof of ownership or identity.
 
 ## Try it with no token
 
@@ -21,8 +22,8 @@ creator it lists the API calls a live run makes and what each costs. It prints:
 ```
 instagram @example_baker  (3 credits on a live run)
   instagram  @example_baker                    100000  input
-  tiktok     @example_baker                    200000  confirmed both ways
-  youtube    @ExampleBakerKitchen               50000  confirmed both ways
+  tiktok     @example_baker                    200000  linked both ways
+  youtube    @ExampleBakerKitchen               50000  linked both ways
   call       GET /v1/instagram/users?query=example_baker&limit=10  (free)
   call       GET /v1/instagram/profile/1000000001/report  (1 credit)
   call       GET /v1/tiktok/profile/7000000000000000001/report  (1 credit)
@@ -32,13 +33,14 @@ instagram @example_techreviews  (2.02 credits on a live run)
   instagram  @example_techreviews             5000000  input
   tiktok     not found
   youtube    @exampletechreviewsold          20000000  email (hello@example.com)
-  candidate  tiktok @example_techreviews 2000000  same handle, unconfirmed
+  candidate  tiktok @example_techreviews 2000000  same handle only
   call       GET /v1/instagram/users?query=example_techreviews&limit=10  (free)
   call       GET /v1/instagram/profile/1000000002/report  (1 credit)
   call       POST /v1/email-search {"emails":["hello@example.com"]}  (0.02 credits)
   call       GET /v1/tiktok/users?query=example_techreviews&limit=10  (free)
   call       GET /v1/tiktok/profile/7000000000000000002/report  (1 credit)
 
+Links and shared emails are evidence of association, not proof of ownership. Nothing is merged for you: see `check` on each account in the results file.
 Results in output/mock-results.jsonl. This was mock mode, so nothing was spent; a live run of the same creators costs 5.02 credits.
 ```
 
@@ -66,35 +68,38 @@ rejected: use the handle instead.
 For a list, make a CSV with the columns `platform` and `handle` (see `handles.example.csv`):
 
 ```bash
-npm run match-csv -- handles.csv --max-credits 500
+npm run match-csv -- handles.csv --max-credits 50
 ```
 
 | Variable | What it does |
 | --- | --- |
 | `MODASH_API_TOKEN` | Your token. A live run needs it. `npm run match-example` does not, and neither does `--mock`, which runs `match-creator` or `match-csv` on the two invented creators and prints the matches without the list of calls. |
 | `MODASH_CREDIT_BUDGET` | Most credits one run may spend, 50 by default. `--max-credits` overrides it for one run. Either must be above 0. |
+| `OUTPUT_RETENTION_DAYS` | Days a saved report or result is kept after it was captured, 30 by default, 1 to 365. |
 
 - **Budget.** A run stops before any call that could take it over the budget. A 100-creator CSV usually needs 100 to 300, more when profiles link several accounts on one platform.
 - **Checks first.** Before it spends anything, the tool reads every row. If a row has an unknown platform or a value that is not a handle or profile link, the run does not start: it lists each bad row with its line number, so you can fix the file and run again.
 - **Results** go to `output/results.jsonl`, one line per creator. Handles are stored in lower case.
-- **Resume.** If a CSV run stops, run the same command again. Creators already finished, including ones not found on their starting platform, are skipped; creators that hit an error are tried again. A single-creator run replaces that creator's line and leaves the rest alone. A creator the budget stops partway gets no line: its reports are saved, so the rerun does not pay for them again. Ctrl-C stops a run and prints what it spent.
-- **Saved reports.** Every report is saved in `output/reports/`, so a rerun never pays for the same report twice. They do not expire: delete the folder to pull fresh data. The reports hold creators' contact emails, so do not commit, share or screen-record this folder.
+- **Resume.** If a CSV run stops, run the same command again. Creators already finished, including ones not found on their starting platform, are skipped; creators that hit an error are tried again. A single-creator run replaces that creator's line and leaves the rest alone. A creator the budget stops partway gets no line: its reports are saved, so a rerun within the retention period reads them. Ctrl-C stops a run and prints what it spent.
+- **Saved reports.** A live run saves what it reads from each report in `output/reports/`: the account's id, names, follower count and contacts, with the date it was captured. The reports hold creators' contact emails, so do not commit, share or screen-record this folder.
+- **Retention.** Each saved report and each result carries `capturedAt`. For a result it is the date of the oldest report behind it. A live run deletes what is older than `OUTPUT_RETENTION_DAYS` before it starts, and so does `npm run delete-expired`, which needs no token. The tool deletes only when one of them runs, so put `delete-expired` on a daily schedule, at a time no other run is going. Set the period to what your purpose, your terms and the source allow. Do not hold copies longer because reuse costs less. A file or line with no date, from an earlier version of this tool, is deleted too.
 - **Errors.** An invalid token (`api_token_invalid`) or an empty balance (`not_enough_credits`) stops the run with the API's message. Any other failed call, such as a report for an account that no longer exists, is written to that creator's `errors` and the run goes on.
 
 `npm test` runs the tests offline, with no token and no network.
 
 ## What you get
 
-One record per creator. Each account carries `how` it was found, so your product can set a rule for
-which matches to accept.
+One record per creator. Each account carries `how` it was found and the `check` a person makes before
+it is merged.
 
 ```json
 {
   "input": { "platform": "instagram", "handle": "example_baker" },
+  "capturedAt": "2026-01-10T09:00:00.000Z",
   "accounts": {
     "instagram": { "userId": "1000000001", "username": "example_baker", "followers": 100000, "how": "input" },
-    "tiktok": { "userId": "7000000000000000001", "username": "example_baker", "followers": 200000, "how": "confirmed both ways" },
-    "youtube": { "userId": "UCexampleBaker000000001", "username": "ExampleBakerKitchen", "followers": 50000, "how": "confirmed both ways" }
+    "tiktok": { "userId": "7000000000000000001", "username": "example_baker", "followers": 200000, "how": "linked both ways", "check": "verify the association and permitted use before merging" },
+    "youtube": { "userId": "UCexampleBaker000000001", "username": "ExampleBakerKitchen", "followers": 50000, "how": "linked both ways", "check": "verify the association and permitted use before merging" }
   },
   "candidates": [],
   "missing": [],
@@ -110,21 +115,24 @@ The kinds of evidence, strongest first:
 
 | `how` | What it means | Suggested rule |
 | --- | --- | --- |
-| `confirmed both ways` | The starting profile links this account, and this account's own profile links back | Accept |
-| `same handle, confirmed by its profile link back` | Same handle, and its profile links to the starting account | Accept |
-| `email (...)` or `same handle, confirmed by shared email (...)` | The account lists a public email that the starting account, or an account confirmed both ways, also lists | Accept when the address is the creator's own |
-| `profile link, one way` (in `candidates`) | The starting profile links this account, and nothing points back | Show it with its evidence, let a person decide |
-| `same handle, unconfirmed` (in `candidates`) | An account with the same handle exists and nothing links the two | Never merge on this alone |
+| `linked both ways` | The starting profile links this account, and this account's own profile links back | Verify association and permitted use; merge only if sufficiently supported |
+| `same handle, its profile links back` | Same handle, and its profile links to the starting account | Verify association and permitted use; merge only if sufficiently supported |
+| `email (...)` or `same handle, same email (...)` | The account lists a public email that the starting account, or an account linked both ways, also lists | A person checks |
+| `profile link, one way` (in `candidates`) | The starting profile links this account, and nothing points back | A person checks |
+| `same handle only` (in `candidates`) | An account with the same handle exists and nothing links the two | Never merge on this alone |
 
-`accounts` holds only matches with evidence from both sides. `candidates` holds the rest. Besides the
+Verify the association and resolve conflicting links before merging. Only combine platform-sourced
+data where the relevant source terms permit it.
+
+`accounts` holds, for each platform, the one account with evidence from both sides. `candidates` holds the rest. Besides the
 two rows above, a candidate's `how` can end in `, second link` (a second account on the same platform
 that also links back), `, shared by several accounts` (an email that another account also lists, on
 this platform or on one where the creator is already matched), `, another email names a different account` (two emails point at two accounts on one
 platform), or read `same handle, report failed`.
 `emailAgrees: true` on two matched accounts means both list the same email, and no other account
 is known to list it. The terminal shows it as `+ email agrees`. It is set only on accounts whose report the tool holds. It is a second piece
-of evidence only when `how` names another reason: on `email (...)` or `same handle, confirmed by
-shared email` it is that same email.
+of evidence only when `how` names another reason: on `email (...)` or `same handle, same
+email` it is that same email.
 
 ## The endpoints
 
@@ -211,7 +219,7 @@ except that emails are kept for step 4.
 ## Step 3: check each account links back
 
 A link on one profile is the creator's claim. Pull the linked account's report (1 credit) and check
-whether its own `contacts` name the account you started from. Yes means `confirmed both ways`, and it
+whether its own `contacts` name the account you started from. Yes means `linked both ways`, and it
 goes into `accounts`. No means `profile link, one way`: it goes into `candidates`, and steps 4 and 5
 still look for that platform.
 
@@ -233,7 +241,7 @@ curl "https://api.modash.io/v1/youtube/profile/UCexampleBaker000000001/report" \
 
 The TikTok report comes back the same shape, with `"username": "example_baker"` under `profile.profile`
 and an `instagram` contact of `https://www.instagram.com/example_baker/`. Both name the Instagram we
-started from, so both are confirmed both ways.
+started from, so both are linked both ways.
 
 Read the account id from `profile.userId`, and on YouTube the name from `profile.profile.handle`.
 
@@ -247,7 +255,7 @@ than 3 credits.
 ## Step 4: search by email for platforms still missing
 
 If a platform is still missing, take the `email` contacts from the starting report and from accounts
-confirmed both ways, and send them to email search. Emails on an account that did not link back are
+linked both ways, and send them to email search. Emails on an account that did not link back are
 not used, because that account may belong to someone else. Email search returns accounts on the
 three platforms that list one of the emails. The account needs at least
 0.02 credits per email sent, or the call returns `not_enough_credits`.
@@ -280,7 +288,7 @@ curl -X POST "https://api.modash.io/v1/email-search" \
 The tool compares ids, not names. When two accounts on one platform list the address, or an account
 other than the creator's lists it on a platform the creator is already matched on, none is accepted,
 the accounts on missing platforms go to `candidates`, and step 5 does not count that address as
-evidence. So an address that a second Instagram account also lists belongs to an agency, not to the
+evidence. So an address that a second Instagram account also lists can belong to an agency, not to the
 creator. When two emails name two different accounts on one
 platform, both go to `candidates`.
 
@@ -289,8 +297,8 @@ platform, both go to `candidates`.
 Looking up the same handle on the missing platform is free. The tool tries every name the starting
 account answers to, so a renamed YouTube channel is tried under both names. Checking what it finds
 costs 1 credit for its report. What it finds becomes a match only when its own report links back, or lists an email that
-the starting account or an account confirmed both ways also lists, and that no other account lists on
-its platform or on a platform where the creator is matched. When email search failed, no email confirms, since nothing is known about who else lists it.
+the starting account or an account linked both ways also lists, and that no other account lists on
+its platform or on a platform where the creator is matched. When email search failed, no email counts, since nothing is known about who else lists it.
 Never match on a display name.
 
 `example_techreviews` has a TikTok with the same handle. Its profile links to nothing and lists no
@@ -299,7 +307,7 @@ email, so it stays a candidate:
 ```json
 {
   "candidates": [
-    { "platform": "tiktok", "userId": "7000000000000000002", "username": "example_techreviews", "followers": 2000000, "how": "same handle, unconfirmed" }
+    { "platform": "tiktok", "userId": "7000000000000000002", "username": "example_techreviews", "followers": 2000000, "how": "same handle only", "check": "never merge on this alone" }
   ],
   "missing": ["tiktok"]
 }
@@ -314,12 +322,10 @@ email, so it stays a candidate:
 | Profile names nothing and no same-handle account exists | 3 lookups, 1 report | 1 |
 
 Add 1 for each extra account a profile links on the same platform, 1 for each extra same-handle
-account checked in step 5, and one free lookup per extra name when the starting account has two. For 10,000 creators that is roughly 10,000 to 30,000 credits.
-A saved report is free to read again.
+account checked in step 5, and one free lookup per extra name when the starting account has two. For 100 creators that is roughly 100 to 300 credits.
 
 Calls run one after another. Each successful call is followed by a 0.6 second pause to space them out, and
-a creator takes 4 to 6 calls, so allow about 3 to 6 seconds per creator: roughly 8 to 17 hours for
-10,000.
+a creator takes 4 to 6 calls, so allow about 3 to 6 seconds per creator.
 
 Follower counts come from the report when the tool has one.
 
@@ -329,7 +335,8 @@ Follower counts come from the report when the tool has one.
 - **A report that is not ready.** A report answers 503 `retry_later` when the account's audience is not ready yet. The API asks for a retry in a few hours and does not charge for it, so the tool does not wait: the error goes into that creator's `errors` and a later rerun tries again.
 - **A timeout or a dropped connection.** A free call is tried again. A paid call is not, because the API may have finished it and sending it again could bill it twice. It goes into that creator's `errors`, its cost stays counted against the budget, and a rerun tries again.
 - **A linked account that no longer exists.** Its report fails. The error goes into `errors`, the platform stays `missing`, and a rerun asks again. Remove the creator from the CSV to stop retrying it.
-- **Shared agency emails.** Several creators can list the same management address. The tool only accepts an email match when one account per platform lists it, but an agency address can still join two people. Accept email matches only where the address is the creator's own, or require a second signal.
+- **Shared agency emails.** Several creators can list the same management address. The tool only accepts an email match when one account per platform lists it, but an agency address can still join two people. So a person checks every email match, and looks for a second signal.
+- **An account that is deleted, private or unlinked after the match.** The saved result does not change until it is deleted. Match the creator again before you rely on an old result, and take out what no longer holds. When a creator asks to be removed, delete their lines, their files in `output/reports/` and every copy you made.
 - **Handles change.** A link to `instagram.com/oldname` points at a renamed account. The lookup then misses, and the platform stays `missing`.
 - **Short links.** `vm.tiktok.com/...`, `youtu.be/...` and `instagr.am/...` do not carry a handle or an id, so the tool skips them without an error.
 
@@ -345,7 +352,8 @@ Follower counts come from the report when the tool has one.
 | `src/run.ts`, `src/cli.ts` | The command line: arguments, CSV, output |
 | `src/batch.ts` | A run over many creators: skips finished ones, records each result, stops on a bad token, empty balance or spent budget |
 | `src/results.ts` | The results file: which creators are finished, resume, one line per creator |
-| `src/config.ts` | The environment variables: token, mock mode, credit budget |
+| `src/config.ts` | The environment variables: token, credit budget, retention period |
+| `src/retention.ts` | Whether a saved report or result is past the retention period |
 | `src/numbers.ts` | Rounding credits to two decimals |
 | `fixtures/demo-responses.json` | What `match-example` and `--mock` answer from: invented creators, the API's real response shape |
 | `sample-output/` | What `match-example` prints, and the two records it produces |

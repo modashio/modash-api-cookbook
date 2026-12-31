@@ -43,8 +43,8 @@ export class Matcher {
     const start = await this.#readStart(platform, handle, creator, reads);
     if (!start) return;
 
-    const confirmed = await this.#followProfileLinks(start, creator, reads);
-    const evidence = await this.#matchByEmail(creator, reads, [start.report, ...confirmed]);
+    const linkedBack = await this.#followProfileLinks(start, creator, reads);
+    const evidence = await this.#matchByEmail(creator, reads, [start.report, ...linkedBack]);
     if (creator.missing().length === 0) return;
 
     await this.#trySameHandle(start, creator, reads, evidence);
@@ -68,7 +68,7 @@ export class Matcher {
 
   /** Step 2: follow the profile links. A linked account is a match only when its own report links back to the start. */
   async #followProfileLinks(start: Start, creator: CreatorMatch, reads: CreatorReads): Promise<ReportProfile[]> {
-    const confirmed: ReportProfile[] = [];
+    const linkedBack: ReportProfile[] = [];
     for (const other of PLATFORMS) {
       if (other === start.platform) continue;
       const linked: { account: Omit<Account, 'how'>; report: ReportProfile }[] = [];
@@ -80,21 +80,21 @@ export class Matcher {
           account: { userId, username: nameOf(report.profile), followers: report.profile?.followers ?? null },
         });
       }
-      const [[match, ...alsoConfirmed], oneWay] = partition(linked, ({ report }) =>
+      const [[match, ...secondLinks], oneWay] = partition(linked, ({ report }) =>
         Matcher.pointsBack(report, start.platform, start.names, start.userId),
       );
       if (match) {
-        creator.accept({ platform: other, ...match.account, how: 'confirmed both ways' });
-        confirmed.push(match.report);
+        creator.accept({ platform: other, ...match.account, how: 'linked both ways' });
+        linkedBack.push(match.report);
       }
-      for (const { account } of alsoConfirmed) {
-        creator.suggest({ platform: other, ...account, how: 'confirmed both ways, second link' });
+      for (const { account } of secondLinks) {
+        creator.suggest({ platform: other, ...account, how: 'linked both ways, second link' });
       }
       for (const { account } of oneWay) {
         creator.suggest({ platform: other, ...account, how: 'profile link, one way' });
       }
     }
-    return confirmed;
+    return linkedBack;
   }
 
   async #linkedIds(start: Start, other: Platform, reads: CreatorReads): Promise<string[]> {
@@ -125,7 +125,7 @@ export class Matcher {
     return evidence;
   }
 
-  /** Step 4: try the same handle. An account with one of the start's names is a guess until its own report confirms it. */
+  /** Step 4: try the same handle. An account with one of the start's names is a guess until its own report links back or shares an email. */
   async #trySameHandle(start: Start, creator: CreatorMatch, reads: CreatorReads, evidence: EmailEvidence): Promise<void> {
     for (const other of creator.missing()) {
       for (const name of start.names) {
@@ -137,11 +137,11 @@ export class Matcher {
         const base = { platform: other, userId: row.userId, username: nameOf(row), followers };
         const shared = back ? evidence.confirming(other, row.userId, emailsIn(back)) : [];
         if (back && Matcher.pointsBack(back, start.platform, start.names, start.userId)) {
-          creator.accept({ ...base, how: 'same handle, confirmed by its profile link back' });
+          creator.accept({ ...base, how: 'same handle, its profile links back' });
         } else if (shared.length > 0) {
-          creator.accept({ ...base, how: `same handle, confirmed by shared email (${shared[0]})` });
+          creator.accept({ ...base, how: `same handle, same email (${shared[0]})` });
         } else {
-          creator.suggest({ ...base, how: back ? 'same handle, unconfirmed' : 'same handle, report failed' });
+          creator.suggest({ ...base, how: back ? 'same handle only' : 'same handle, report failed' });
         }
       }
     }

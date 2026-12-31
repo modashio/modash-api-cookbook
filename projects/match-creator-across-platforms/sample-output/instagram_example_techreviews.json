@@ -3,6 +3,7 @@
     "platform": "instagram",
     "handle": "example_techreviews"
   },
+  "capturedAt": "2026-01-10T09:00:00.000Z",
   "accounts": {
     "instagram": {
       "userId": "1000000002",
@@ -14,7 +15,8 @@
       "userId": "UCexampleTech0000000003",
       "username": "exampletechreviewsold",
       "followers": 20000000,
-      "how": "email (hello@example.com)"
+      "how": "email (hello@example.com)",
+      "check": "a person checks before merging"
     }
   },
   "candidates": [
@@ -23,7 +25,8 @@
       "userId": "7000000000000000002",
       "username": "example_techreviews",
       "followers": 2000000,
-      "how": "same handle, unconfirmed"
+      "how": "same handle only",
+      "check": "never merge on this alone"
     }
   ],
   "missing": [
