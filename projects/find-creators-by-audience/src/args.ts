@@ -16,7 +16,7 @@ import {
   SORTS,
   type SortBy,
 } from './audience.js';
-import { creditBudgetSchema, DEFAULT_CREDIT_BUDGET, loadBudget, loadToken } from './config.js';
+import { creditBudgetSchema, DEFAULT_CREDIT_BUDGET, DEFAULT_RETENTION_DAYS, loadBudget, loadToken } from './config.js';
 import { type FollowerRange, followersFrom } from './coverage.js';
 import { reason } from './error-message.js';
 import { type Fixtures, loadFixtures } from './modash/mock.js';
@@ -40,6 +40,8 @@ export const USAGE = `Usage:
   npm run find -- <platform> [options]      searches creators by their audience, and writes them to a results file
   npm run reports -- <results file> <n>     buys a full report for each of the top n creators in a results file that find wrote
   npm run find-example                      no token, no credits: estimate, coverage, find and reports on the invented creators, with each API call and what it costs
+  npm run delete-expired                    no token, nothing sent: deletes results and reports past OUTPUT_RETENTION_DAYS (default: ${DEFAULT_RETENTION_DAYS}).
+                                            find and reports do this too before they start
 Platforms: ${PLATFORMS.join(', ')}
 Options for estimate:
   --pages <n>                    the pages of results find would read (default: ${DEFAULT_PAGES})
@@ -66,7 +68,7 @@ Mock example with a sample budget of 2 credits. Nothing is sent or spent.
   npm run find -- instagram --gender female=60 --mock --max-credits 2
 Exit codes: 0 done, nothing left that a rerun can get, 1 stopped early or a report a rerun can get failed: run it again, 2 the run did not start, 70 a bug in the tool, 130 Ctrl-C.`;
 
-const COMMANDS = ['find-example', 'estimate', 'locations', 'coverage', 'find', 'reports'] as const;
+const COMMANDS = ['find-example', 'estimate', 'locations', 'coverage', 'find', 'reports', 'delete-expired'] as const;
 export type Command = (typeof COMMANDS)[number];
 
 const COVERAGE_OPTIONS = ['creator-location', 'followers'];
@@ -80,6 +82,7 @@ export const takesOption: Record<Command, (name: string) => boolean> = {
   coverage: (name) => [...COVERAGE_OPTIONS, 'max-credits', 'mock'].includes(name),
   find: (name) => [...AUDIENCE_OPTIONS, 'credibility', 'sort', 'pages', 'max-credits', 'mock'].includes(name),
   reports: (name) => ['max-credits', 'mock'].includes(name),
+  'delete-expired': () => false,
 };
 
 export class UsageError extends Error {}
@@ -172,8 +175,8 @@ export function parseInput(args: Args, env: NodeJS.ProcessEnv, example: boolean)
   const { command, given } = args;
   problems.push(...uniq(given).filter((name) => !takesOption[command](name)).map((name) => refusedOption(command, name)));
   const option = optionReader(problems);
-  if (command === 'find-example') {
-    throw new UsageError('find-example runs its own commands.');
+  if (command === 'find-example' || command === 'delete-expired') {
+    throw new UsageError(`${command} runs on its own.`);
   }
   if (command === 'estimate') {
     return { ...checkEstimate(args, budgetOf(args, env, option, problems), option, problems), mock: false };
@@ -326,6 +329,9 @@ export function readArgs(argv: string[]): Args | 'help' {
     const problem = command === undefined ? 'Give a command.' : `Unknown command "${command}".`;
     // A --mock run that did not start ends with the line that says it cost nothing, after the usage.
     throw new UsageError(`${problem} Use ${COMMANDS.join(', ')}.\n\n${USAGE}${options.mock === true ? `\n${MOCK_REFUSED}` : ''}`);
+  }
+  if (command === 'delete-expired' && (rest.length > 0 || optionTokens.length > 0)) {
+    throw new UsageError('delete-expired takes no arguments and no options. It deletes from output/.');
   }
   if (command === 'find-example' && (rest.length > 0 || optionTokens.length > 0)) {
     throw new UsageError(`find-example takes no arguments and no options: it runs one fixed count and one fixed search. Use coverage and find for your own.\n\n${USAGE}\n${MOCK_REFUSED}`);

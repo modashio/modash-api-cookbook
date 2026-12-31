@@ -29,15 +29,17 @@ interface FindThenReports {
   onReport?: (creator: Creator, from: 'bought' | 'kept') => void;
 }
 
+const NOW = new Date('2026-01-10T09:00:00.000Z');
+
 /** find, then reports for the top `reports`, as a user runs the two commands. */
 async function findThenReports({ reports, cache, onReport, progress = NO_PROGRESS, saved = [], saveProgress = (next, pending) => pending.length === 0 && saved.push(next), ...search }: FindThenReports) {
-  const found = await searchCreators({ ...search, progress, saveProgress });
+  const found = await searchCreators({ now: NOW, ...search, progress, saveProgress });
   const none: Omit<ReportsOutcome, 'creators'> = { reportsBought: 0, reportsKept: 0, reportErrors: [] };
   if (found.stoppedBy || found.interrupted || reports === 0) {
     return { ...found, ...none };
   }
   const { brief, reads, store, shouldStop } = search;
-  const bought = await buyReports({ brief, creators: found.creators.slice(0, reports), reads, store, cache, shouldStop, onReport });
+  const bought = await buyReports({ now: NOW, brief, creators: found.creators.slice(0, reports), reads, store, cache, shouldStop, onReport });
   return { ...found, ...bought, creators: [...bought.creators, ...found.creators.slice(reports)] };
 }
 
@@ -122,7 +124,7 @@ describe('searching, then buying reports', () => {
     assert.deepEqual(outcome.reportErrors, [{ message: `@example_1: ${NO_AUDIENCE}`, askAgain: false }]);
     assert.equal(outcome.reportsBought, 1);
     assert.deepEqual(outcome.creators[0] && [outcome.creators[0].report, outcome.creators[0].review, outcome.creators[0].reportError], [null, [], NO_AUDIENCE]);
-    const rerun = await buyReports({ brief, creators: store().all().slice(0, 1), reads, store: store(), cache });
+    const rerun = await buyReports({ now: NOW, brief, creators: store().all().slice(0, 1), reads, store: store(), cache });
     assert.deepEqual(asked.reports, ['1']);
     assert.equal(rerun.reportsKept, 1);
     assert.deepEqual(rerun.reportErrors, outcome.reportErrors);
@@ -450,7 +452,7 @@ describe('a report that cannot be kept', () => {
     const cache = reportCache(join(dir, 'a-file', 'reports'), () => {});
     const { reads, asked } = fakeReads({ report: () => ({ audience: null }) });
     await findThenReports({ brief, pages: 1, reports: 1, reads, store, cache });
-    const rerun = await buyReports({ brief, creators: store.all().slice(0, 1), reads, store, cache });
+    const rerun = await buyReports({ now: NOW, brief, creators: store.all().slice(0, 1), reads, store, cache });
     assert.deepEqual(asked.reports, ['1']);
     assert.equal(rerun.reportsKept, 1);
     assert.deepEqual(rerun.reportErrors, [{ message: `@example_1: ${NO_AUDIENCE}`, askAgain: false }]);

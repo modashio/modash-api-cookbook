@@ -1186,7 +1186,13 @@ describe('command line', () => {
       assert.equal(await findThenReports(live, 1, 'instagram', '--gender', 'female=60'), 0);
     });
     const path = resultsPath();
-    const env = new Proxy({}, { get: () => { throw new Error('read the environment'); } });
+    const env = new Proxy({}, {
+      get: (_, name) => {
+        if (name !== 'OUTPUT_RETENTION_DAYS') {
+          throw new Error(`read ${String(name)}`);
+        }
+      },
+    });
     const before = readFileSync(join(dir, path), 'utf8');
     chmodSync(join(dir, path), 0o400);
     lines = [];
@@ -1575,7 +1581,7 @@ describe('command line', () => {
   it('prints the usage for -h and for an unknown command', async () => {
     assert.equal(await go('-h'), 0);
     assert.match(out(), /npm run find-example/);
-    await assert.rejects(go('search'), /Unknown command "search"\. Use find-example, estimate, locations, coverage, find, reports\./);
+    await assert.rejects(go('search'), /Unknown command "search"\. Use find-example, estimate, locations, coverage, find, reports, delete-expired\./);
   });
 
   it('names an unknown option without the full usage, and reads the word after it as its value', async () => {

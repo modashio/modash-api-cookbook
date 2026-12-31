@@ -1,11 +1,11 @@
-import { isEqual, max, uniqBy } from 'lodash-es';
+import { isEqual, max, min, uniqBy } from 'lodash-es';
 import * as z from 'zod';
 
 import { describeBrief, PLATFORMS, type ResolvedBrief, searchBody } from './audience.js';
 import { classify, isKnown, type KnownError, stopsTheRun } from './error-kind.js';
 import { type ModashReads, SEARCH_PAGE_SIZE } from './modash/reads.js';
-import type { ReportProfile, SearchRow } from './modash/responses.js';
-import type { ReportCache } from './report-cache.js';
+import type { SearchRow } from './modash/responses.js';
+import type { KeptReport, ReportCache } from './report-cache.js';
 import type { SearchProgress, StoredSearch } from './search-file.js';
 import { matchedShares, PLACE_KINDS, reportShares, reviewOf } from './shares.js';
 import { type Store, StoreWriteError } from './store.js';
@@ -38,6 +38,8 @@ export const creatorSchema = z.object({
   review: z.array(z.string()),
   reportError: z.string().nullable(),
   reportRefused: z.literal(true).optional(),
+  /** When the oldest data in the record was read from the API. Rows of an earlier version have none. */
+  capturedAt: z.string().optional(),
 });
 /** One line of the results file. */
 export type Creator = z.infer<typeof creatorSchema>;
@@ -60,11 +62,11 @@ export const creatorKey = ({ platform, userId }: Pick<Creator, 'platform' | 'use
 
 /** A creator's row with the values of a later search result. The rank and all that came from a report stay as they were. */
 export function updatedRow(previous: Creator, found: Creator): Creator {
-  const { rank, report, review, reportError, reportRefused } = previous;
+  const { rank, report, review, reportError, reportRefused, capturedAt } = previous;
   if (!hasReport(previous) && !reportRefused && hasReport(found)) {
     return { ...found, rank };
   }
-  const updated = { ...found, rank, report, review, reportError, ...(reportRefused ? { reportRefused } : {}) };
+  const updated = { ...found, rank, report, review, reportError, ...(reportRefused ? { reportRefused } : {}), ...(report ? { capturedAt } : {}) };
   // A new search cannot establish which locations an earlier report used.
   if (report && previous.locationIds === undefined) {
     delete updated.locationIds;
@@ -76,6 +78,7 @@ export function updatedRow(previous: Creator, found: Creator): Creator {
 export const creatorIn = (value: unknown): Creator | undefined => creatorSchema.safeParse(value).data;
 
 interface SearchOptions {
+  now: Date;
   mock?: boolean;
   brief: ResolvedBrief;
   /** Pages of results the search reads in all, over every run. The run reads fewer when the results end sooner. */
@@ -135,7 +138,7 @@ export interface SearchOutcome extends Stop {
  * file, so a rerun pays for no page twice and loses none. A page that fails ends the run. An empty page does not: the
  * API can return one while its total says more remain, and it costs nothing.
  */
-export async function searchCreators({ mock, brief, pages, reads, store, progress, saveProgress, shouldStop, onPage }: SearchOptions): Promise<SearchOutcome> {
+export async function searchCreators({ now, mock, brief, pages, reads, store, progress, saveProgress, shouldStop, onPage }: SearchOptions): Promise<SearchOutcome> {
   const outcome: SearchOutcome = { creators: [], pagesRead: 0, withoutUserId: 0, unreadable: 0, repeated: 0, emptyPages: 0 };
   // Ranks go on from the last one an earlier run stored.
   let lastRank = max(store.all().map(({ rank }) => rank)) ?? 0;
@@ -176,9 +179,9 @@ export async function searchCreators({ mock, brief, pages, reads, store, progres
         const before = store.get(creatorKey({ platform: brief.platform, userId: row.userId }));
         if (before === undefined) {
           lastRank += 1;
-          return creatorFrom(row, lastRank, brief, matched, mock);
+          return creatorFrom(row, lastRank, brief, matched, now, mock);
         }
-        return updatedRow(before, creatorFrom(row, before.rank, brief, matched, mock));
+        return updatedRow(before, creatorFrom(row, before.rank, brief, matched, now, mock));
       });
       const returned = answer.rows.length + answer.unreadable;
       // A page can come back short, or empty, with more results to come, so the end is where the total says.
@@ -231,7 +234,7 @@ export async function searchCreators({ mock, brief, pages, reads, store, progres
 
 const hasUserId = (row: SearchRow): row is SearchRow & { userId: string } => typeof row.userId === 'string' && /\S/.test(row.userId);
 
-function creatorFrom(row: SearchRow & { userId: string }, rank: number, brief: ResolvedBrief, matched: Creator['matched'], mock?: boolean): Creator {
+function creatorFrom(row: SearchRow & { userId: string }, rank: number, brief: ResolvedBrief, matched: Creator['matched'], now: Date, mock?: boolean): Creator {
   return {
     platform: brief.platform,
     userId: row.userId,
@@ -247,20 +250,25 @@ function creatorFrom(row: SearchRow & { userId: string }, rank: number, brief: R
     report: null,
     review: [],
     reportError: null,
+    capturedAt: now.toISOString(),
   };
 }
 
 /** What a report on a creator says. A report with no audience was paid for, and can never give a share: it is an error on that creator. */
-export const withReport = (creator: Creator, brief: ResolvedBrief, report: ReportProfile): Creator => {
+export const withReport = (creator: Creator, brief: ResolvedBrief, report: KeptReport): Creator => {
+  // A row with no date stays without one: its age is unknown.
+  const capturedAt = creator.capturedAt && min([creator.capturedAt, report.capturedAt]);
+  const dated = capturedAt ? { ...creator, capturedAt } : creator;
   const shares = reportShares(brief, report.audience, creator.matched);
   return shares === null
-    ? { ...creator, report: null, review: [], reportError: NO_AUDIENCE }
-    : { ...creator, report: shares, review: reviewOf(brief, shares), reportError: null };
+    ? { ...dated, report: null, review: [], reportError: NO_AUDIENCE }
+    : { ...dated, report: shares, review: reviewOf(brief, shares), reportError: null };
 };
 
 export const NO_AUDIENCE = 'the report has no audience data';
 
 interface ReportsOptions {
+  now: Date;
   brief: ResolvedBrief;
   /** The creators to get a report for, in rank order. */
   creators: Creator[];
@@ -292,7 +300,7 @@ const MAX_FAILED_IN_A_ROW = 3;
  * Buys a report for each creator that has none yet, in rank order, and puts its shares beside the search's. A report
  * an earlier run bought is used again for free. Each report is kept as it comes back, then goes to the results file.
  */
-export async function buyReports({ brief, creators, reads, store, cache, shouldStop, onReport }: ReportsOptions): Promise<ReportsOutcome> {
+export async function buyReports({ now, brief, creators, reads, store, cache, shouldStop, onReport }: ReportsOptions): Promise<ReportsOutcome> {
   const outcome: ReportsOutcome = { creators: [...creators], reportsBought: 0, reportsKept: 0, reportErrors: [] };
   let failedInARow = 0;
   try {
@@ -319,7 +327,7 @@ export async function buyReports({ brief, creators, reads, store, cache, shouldS
       }
       let report;
       try {
-        report = await reads.report(brief.platform, creator.userId);
+        report = { ...(await reads.report(brief.platform, creator.userId)), capturedAt: now.toISOString() };
       } catch (error) {
         if (!isKnown(error)) {
           throw error;

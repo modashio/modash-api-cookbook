@@ -8,7 +8,8 @@ A small command-line tool. It turns each country into the id the API uses for th
 one search with a minimum share for each filter, and ranks the results by one of those shares. A
 second command buys a full report for the top of the list and compares it with what you asked for. It also counts how many creators in
 your market have audience data. Audience data means aggregated and estimated audience insights: a
-creator's audience by age, gender and country.
+creator's audience by age, gender and country. Results and reports carry the date they were read, and
+are deleted after a retention period.
 
 The API is paid for in credits: a search result costs 0.01 credits and a report costs 1. What a
 credit costs depends on your plan, on the [pricing page](https://www.modash.io/influencer-marketing-api/pricing).
@@ -193,11 +194,23 @@ so you can read it without installing anything.
 
 No API access yet? [Request an intro to the Modash API](https://www.modash.io/influencer-marketing-api?utm_source=github&utm_campaign=api_cookbook).
 
-## Keep the output private
+## Keep the output private, and for a set time
 
 `output/` holds real creators' accounts, which are personal data, next to the audience figures for
 each, and a live run prints the same in the terminal. `output/` is gitignored. Do not commit, share
 or screen-record `output/` or the terminal output of a live run.
+
+Each record has `capturedAt`, the date of the oldest data in it. The tool deletes results and reports
+that are `OUTPUT_RETENTION_DAYS` old: 30 days by default, 1 to 365. Set the period your purpose and
+your terms allow. `find` and `reports` delete such files before they start. So does this command, which
+needs no token. The tool deletes only when one of these runs, so put it on a daily schedule:
+
+```bash
+npm run delete-expired
+```
+
+It covers `output/`. For a results file you moved elsewhere, `reports` cleans up that file's folder.
+Apply the same period to every copy you make of the records.
 
 ## What you get
 
@@ -217,13 +230,14 @@ One record per creator. Shares are numbers from 0 to 1.
   "matched": { "locations": [{ "title": "United States", "share": 0.45, "code": "US", "kind": "countries" }], "gender": 0.6, "age": 0.5, "credibility": 0.85 },
   "report": { "locations": [{ "title": "United States", "share": 0.45 }], "gender": 0.55, "age": 0.5, "credibility": 0.85 },
   "review": ["the report puts the female share at 55%, under the 60% asked"],
-  "reportError": null
+  "reportError": null,
+  "capturedAt": "2026-01-10T09:00:00.000Z"
 }
 ```
 
 | Record | What it means | Suggested rule |
 | --- | --- | --- |
-| `report` is `null`, `reportError` is `null` | The search returned the creator and `reports` did not buy its report. `matched` holds the shares the search result carried | Use it as a longlist. Buy reports before you spend money on a creator |
+| `report` is `null`, `reportError` is `null` | The search returned the creator and `reports` did not buy its report. `matched` holds the shares the search result carried | Use it to pick a shortlist. Buy reports before you spend money on a creator |
 | `report` has shares, `review` is empty | The report agrees with every filter you gave | Keep the creator on the shortlist |
 | `review` has entries | The report puts a share under what you asked, or gives no figure for it | Show the creator to a person |
 | `matched` is `null` | The search result carried no shares. The API reference lists none on YouTube results | Rank by the report, not the search |
@@ -501,25 +515,11 @@ you paid for the report and the decision is yours.
 | One full page, no reports | 1 search | 0.15 |
 | 10 full pages, no reports | 10 searches | 1.5 |
 | One full page, reports for the top 5 | 1 search, 5 reports | 5.15 |
-| 10 full pages, reports for all 150 | 10 searches, 150 reports | 151.5 |
+| 10 full pages, reports for the top 20 | 10 searches, 20 reports | 21.5 |
 
-### Audience data for 50,000 creators
-
-The two prices are 0.01 credits for a search result and 1 credit for a report. For 50,000 creators:
-
-| What you buy | Arithmetic | Credits |
-| --- | --- | --- |
-| The count: how many creators in the market have audience data | 2 searches × 0.15 | 0.3 |
-| Search results for all 50,000: handle, followers and, on Instagram and TikTok, the shares you filtered on | 50,000 × 0.01 | 500 |
-| A report for every one of the 50,000 | 50,000 × 1 | 50,000 |
-| Search results for all 50,000, then reports for a shortlist of 500 | 500 + 500 × 1 | 1,000 |
-
-A report for every creator costs 100 times what the search results do. Searching wide and buying
-reports for the shortlist costs 1,000 credits here, 2% of the reports-for-all price.
-
-One search can return up to 9,990 results across pages 0 to 665, with 15 results per page.
-The 50,000-creator estimate assumes at least six searches with no overlap. Use `--pages` to
-read more pages of one search. Only `coverage` accepts `--followers`.
+Search first, then buy reports only for the creators you shortlist: a report costs 100 times what a
+search result does. One search can return up to 9,990 results across pages 0 to 665, with 15 results per
+page. Use `--pages` to read more pages of one search. Only `coverage` accepts `--followers`.
 
 Location lookups and the balance read are free. A search that returns nothing costs nothing. Reports
 are where the credits go, which is why `find` buys none and `reports` buys only the number you give. Requests run one after
@@ -580,7 +580,7 @@ The rest:
 - **Rows from another search.** Keep each results file with its own search and recovery files. Both commands check the search description on each creator, including a pending page. New rows record the run mode in `mock`. New location searches also record the resolved `locationIds` in filter order. For older files, the tool checks the description and any IDs or mode recorded on each row. Mixing rows between searches stops the run before a purchase.
 - **A results file `reports` cannot use.** A file that is not there, one with no `.search.json` beside it, a mock file on a live run or a live file on a mock run, or an n larger than the creators in the file: the run does not start, and it lists the problems it found together.
 - **`find --reports`.** `find` does not buy reports, and refuses the option with the `reports` command to run instead.
-- **Old results.** The results file and the kept reports do not expire, and a rerun of `find` does not read the pages it stored again. Delete the results file, its `.search.json` and any `.recovery.json` to search again from the first page, or `output/` to start again.
+- **Old results.** A search goes as a whole when the oldest record in it is past the retention period: its results file, its `.search.json` and any `.recovery.json`. The next `find` then searches again from the first page and pays for it. A saved report goes by its own date. Records saved by an earlier version have no date, so the first live `find` or `reports` deletes them. A `coverage` count file holds a total and no creators, and is not deleted by date. Until a search is deleted, a rerun of `find` does not read the pages it stored again. Delete its files to search again from the first page, or `output/` to start again.
 
 ## Files
 
@@ -604,8 +604,9 @@ The rest:
 | `src/staged.ts` | Checks a temporary save against its destination and the previous file before finishing an interrupted rename |
 | `src/count-file.ts` | The count file of a `coverage` run: the first total, kept until the count is done |
 | `src/search-file.ts` | The `.search.json` beside each results file: the search `find` ran, how far it read, and a page not yet in the results file. Also the `.recovery.json` that takes its place when it cannot be written |
-| `src/report-cache.ts` | The kept reports in the `reports/` folder beside the results, each with the id of its creator |
-| `src/config.ts` | The environment variables: token and credit budget |
+| `src/report-cache.ts` | The kept reports in the `reports/` folder beside the results, each with the id of its creator and the date it was bought |
+| `src/retention.ts` | Which files are past the retention period, and their deletion |
+| `src/config.ts` | The environment variables: token, credit budget and retention period |
 | `src/numbers.ts` | Rounding credits and shares, printing counts, and telling plain digits from other number forms |
 | `fixtures/demo-creators.json` | What `find-example` and `--mock` answer from: invented creators and locations |
 | `sample-output/` | What `find-example` prints, and the results file its search and reports write |
