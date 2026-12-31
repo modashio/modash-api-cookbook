@@ -1,9 +1,17 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 import { partition, uniqBy } from 'lodash-es';
 
 import { type EmailResult, isMatch } from './lookup.js';
+
+/** How long a result is kept, and the clock that dates it. */
+export interface Retention {
+  days: number;
+  now: () => Date;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 export interface ResultsFile {
   /** The emails with a result in the file; a run does not send them again. */
@@ -13,11 +21,12 @@ export interface ResultsFile {
   record(results: EmailResult[]): void;
 }
 
-/** `fresh` starts the file over (mock mode); `resume` keeps what is there and appends. */
-export function openResults(path: string, mode: 'fresh' | 'resume'): ResultsFile {
+/** `fresh` starts the file over (mock mode); `resume` deletes what is past the retention period, keeps the rest and appends. */
+export function openResults(path: string, mode: 'fresh' | 'resume', retention: Retention): ResultsFile {
   if (mode === 'fresh' && existsSync(path)) {
     unlinkSync(path);
   }
+  deleteExpired(path, retention);
   const kept = existsSync(path) ? oneLinePerEmail(path) : [];
   const checked = new Set(kept.map((result) => result.email));
   const matched = new Set(kept.filter(isMatch).map((result) => result.email));
@@ -35,6 +44,23 @@ export function openResults(path: string, mode: 'fresh' | 'resume'): ResultsFile
       }
     },
   };
+}
+
+/** Deletes the results past the retention period, and the file when nothing is left in it. Returns how many went. */
+export function deleteExpired(path: string, { days, now }: Retention): number {
+  if (!existsSync(path)) {
+    return 0;
+  }
+  const lines = readFileSync(path, 'utf8').split('\n').filter((line) => line.trim() !== '');
+  // A result with no date was saved by an earlier version of this tool. Its age is unknown, so it goes too.
+  const isPast = (result: EmailResult | undefined) => result !== undefined && !(Date.parse(result.checkedAt) + days * DAY_MS > now().getTime());
+  const kept = lines.filter((line) => !isPast(resultIn(line)));
+  if (kept.length === 0) {
+    rmSync(path);
+  } else if (kept.length < lines.length) {
+    writeAtomic(path, kept.map((line) => `${line}\n`).join(''));
+  }
+  return lines.length - kept.length;
 }
 
 /**
@@ -59,8 +85,8 @@ function oneLinePerEmail(path: string): EmailResult[] {
 /** The result on one line, or undefined when it is not one: a line cut off by a crash, or one a person edited. */
 function resultIn(line: string): EmailResult | undefined {
   try {
-    const { email, accounts, review } = JSON.parse(line) as Partial<EmailResult>;
-    return typeof email === 'string' && Array.isArray(accounts) ? { email, accounts, review: review ?? null } : undefined;
+    const { email, checkedAt, accounts, review } = JSON.parse(line) as Partial<EmailResult>;
+    return typeof email === 'string' && Array.isArray(accounts) ? { email, checkedAt: checkedAt ?? '', accounts, review: review ?? null } : undefined;
   } catch {
     return undefined;
   }

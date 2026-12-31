@@ -5,23 +5,25 @@ import { parseArgs } from 'node:util';
 import { compact, countBy } from 'lodash-es';
 import * as z from 'zod';
 
-import { type Config, creditBudgetSchema, loadConfig } from './config.js';
+import { type Config, creditBudgetSchema, DEFAULT_CREDIT_BUDGET, DEFAULT_RETENTION_DAYS, loadConfig } from './config.js';
 import { type Cell, readColumn } from './csv.js';
 import { type EmailList, emailList, sampleOf } from './emails.js';
 import { emailsWithin, estimate, projection } from './estimate.js';
-import { type EmailResult, isMatch, lookUp, type LookupOutcome } from './lookup.js';
+import { type EmailResult, isMatch, isUnclear, lookUp, type LookupOutcome } from './lookup.js';
 import { liveTransport, ModashClient, type ModashRequest, requestUrl } from './modash/client.js';
 import { ModashApiError } from './modash/errors.js';
 import { type Fixtures, loadFixtures, mockTransport } from './modash/mock.js';
 import { EMAIL_MATCH_COST, MAX_EMAILS_PER_CALL, modashReads } from './modash/reads.js';
 import { round2 } from './numbers.js';
-import { openResults, type ResultsFile } from './results.js';
+import { deleteExpired, openResults, type ResultsFile } from './results.js';
 
 export interface RunOptions {
   argv: string[];
   env?: NodeJS.ProcessEnv;
   cwd?: string;
   print?: (line: string) => void;
+  /** Dates each result and decides what is past the retention period. Tests set it. */
+  now?: () => Date;
 }
 
 const USAGE = `Usage:
@@ -29,12 +31,16 @@ const USAGE = `Usage:
   npm run estimate -- <file>    no token, no credits: counts the emails in a CSV and what checking them can cost
   npm run sample -- <file> <n>  checks n emails spread evenly across a CSV, and projects the rest of the file from them
   npm run lookup -- <file>      checks every email in a CSV; run it again to resume
+  npm run delete-expired        no token, no credits: deletes every result past OUTPUT_RETENTION_DAYS. sample and lookup do this too
+Send only contacts you may check: a defined and disclosed lawful purpose, and permission to share the emails and use the results.
 Options:
   --column <name>     the CSV column that holds the emails (default: email)
-  --max-credits <n>   stop before this run could spend more than n credits (default: MODASH_CREDIT_BUDGET, or 50);
+  --max-credits <n>   stop before this run could spend more than n credits (default: MODASH_CREDIT_BUDGET, or ${DEFAULT_CREDIT_BUDGET});
                       a budget under ${MAX_EMAILS_PER_CALL * EMAIL_MATCH_COST} credits also makes each call smaller, so it fits
   --mock              answer from the invented fixtures, with no network (default: on when no token is set)
   -h, --help          print this text
+Settings in .env:
+  OUTPUT_RETENTION_DAYS   days a result is kept after its email was checked, 1 to 365 (default: ${DEFAULT_RETENTION_DAYS})
 Exit codes: 0 every email checked, 1 some emails not checked (run the same command again), 2 the run did not start, 130 Ctrl-C.`;
 
 /** Each command, with the arguments it takes after its name. */
@@ -43,9 +49,13 @@ const ARGUMENTS = {
   estimate: { count: 1, takes: 'one file' },
   sample: { count: 2, takes: 'a file and a number' },
   lookup: { count: 1, takes: 'one file' },
+  'delete-expired': { count: 0, takes: 'nothing after it' },
 } as const;
 type Command = keyof typeof ARGUMENTS;
 const COMMANDS = Object.keys(ARGUMENTS) as Command[];
+
+/** lookup-example runs on a fixed date, so its results file is the same on every run. */
+const EXAMPLE_DATE = new Date('2026-01-10T09:00:00.000Z');
 
 const EXAMPLE_FILE = fileURLToPath(new URL('../emails.example.csv', import.meta.url));
 
@@ -69,13 +79,17 @@ interface Input {
   /** The n of `sample`, or undefined. */
   sampleSize: number | undefined;
   budget: number;
+  retentionDays: number;
 }
 
-export async function run({ argv, env = process.env, cwd = process.cwd(), print = console.log }: RunOptions): Promise<number> {
+export async function run({ argv, env = process.env, cwd = process.cwd(), print = console.log, now = () => new Date() }: RunOptions): Promise<number> {
   const input = parseInput(argv, env, cwd);
   if (input === 'help') {
     print(USAGE);
     return 0;
+  }
+  if ('deleteOlderThan' in input) {
+    return deleteResults(input.deleteOlderThan, cwd, print, now);
   }
   const { source, file, list, emails, sampleSize, budget } = input;
   if (source.kind === 'mock' && source.byDefault) {
@@ -86,18 +100,28 @@ export async function run({ argv, env = process.env, cwd = process.cwd(), print 
     print(estimateSummary(emails.length, callSizeWithin(budget)));
     return 0;
   }
-  return runLookup(input, source, cwd, print);
+  return runLookup(input, source, cwd, print, input.command === 'lookup-example' ? () => EXAMPLE_DATE : now);
 }
 
 type Print = (line: string) => void;
 
-async function runLookup(input: Input, source: Exclude<Source, { kind: 'none' }>, cwd: string, print: Print): Promise<number> {
-  const { command, list, emails, budget } = input;
+const resultsPath = (cwd: string, mock: boolean): string => join(cwd, 'output', mock ? 'mock-results.jsonl' : 'results.jsonl');
+
+function deleteResults(days: number, cwd: string, print: Print, now: () => Date): number {
+  for (const mock of [false, true]) {
+    const path = resultsPath(cwd, mock);
+    print(`${relative(cwd, path)}: deleted ${count(deleteExpired(path, { days, now }), 'result')} older than ${count(days, 'day')}.`);
+  }
+  return 0;
+}
+
+async function runLookup(input: Input, source: Exclude<Source, { kind: 'none' }>, cwd: string, print: Print, now: () => Date): Promise<number> {
+  const { command, list, emails, budget, retentionDays } = input;
   const mock = source.kind === 'mock';
-  const resultsFile = join(cwd, 'output', mock ? 'mock-results.jsonl' : 'results.jsonl');
+  const resultsFile = resultsPath(cwd, mock);
   const shown = relative(cwd, resultsFile);
   // Mock mode starts the file over. A live run resumes it.
-  const results = openResults(resultsFile, mock ? 'fresh' : 'resume');
+  const results = openResults(resultsFile, mock ? 'fresh' : 'resume', { days: retentionDays, now });
 
   // lookup-example shows the API call behind each batch; the other commands print the matches only.
   const onCall = command === 'lookup-example' ? (request: ModashRequest, credits: number) => print(callLine(request, credits)) : undefined;
@@ -118,6 +142,7 @@ async function runLookup(input: Input, source: Exclude<Source, { kind: 'none' }>
         callSize: () => callSizeWithin(budget - client.spent),
         results,
         shouldStop,
+        now,
         onBatch: (batch) => printMatches(batch, print),
       }),
     {
@@ -219,10 +244,16 @@ function creditsLine(client: ModashClient): string {
 
 // Read the arguments, check there is a source of answers, then check the values the command was given.
 // Nothing is written and no call is made before all three pass.
-function parseInput(argv: string[], env: NodeJS.ProcessEnv, cwd: string): Input | 'help' {
+function parseInput(argv: string[], env: NodeJS.ProcessEnv, cwd: string): Input | { deleteOlderThan: number } | 'help' {
   const args = readArgs(argv);
   if (args === 'help') return 'help';
   const { source, config } = checkSource(args, env);
+  if (args.command === 'delete-expired') {
+    if (args.values.length > 0) {
+      throw new UsageError('delete-expired takes no file.');
+    }
+    return { deleteOlderThan: config.retentionDays };
+  }
   return { source, command: args.command, ...checkCommand(args, config, cwd) };
 }
 
@@ -277,7 +308,7 @@ function checkSource({ command, mock }: Args, env: NodeJS.ProcessEnv): { source:
   } catch (error) {
     throw new UsageError((error as Error).message);
   }
-  if (command === 'estimate') {
+  if (command === 'estimate' || command === 'delete-expired') {
     return { source: { kind: 'none' }, config };
   }
   if (config.apiToken && !mock && command !== 'lookup-example') {
@@ -315,7 +346,7 @@ function checkCommand({ command, values: args, column, maxCredits }: Args, confi
     const message = problems.length === 1 ? problems[0]! : `The run did not start:\n${problems.map((p) => `  - ${p}`).join('\n')}`;
     throw new UsageError(showUsage ? `${message}\n\n${USAGE}` : message);
   }
-  return { file, list, emails, sampleSize, budget };
+  return { file, list, emails, sampleSize, budget, retentionDays: config.retentionDays };
 }
 
 const NO_EMAILS: EmailList = { emails: [], rowCount: 0, blankCount: 0, duplicateCount: 0, notEmails: [] };
@@ -383,14 +414,17 @@ function estimateSummary(emailCount: number, callSize: number): string {
   ].join('\n');
 }
 
-function outcomeSummary({ skipped, checked, matched, toReview, notChecked, notInCall, errors, stoppedBy, interrupted }: LookupOutcome): string {
+function outcomeSummary({ skipped, checked, matched, unclear, notChecked, notInCall, errors, stoppedBy, interrupted }: LookupOutcome): string {
   const lines: string[] = [];
   if (skipped > 0) {
     lines.push(`${count(skipped, 'email')} already checked, not sent again.`);
   }
   if (checked > 0) {
-    const review = toReview > 0 ? ` ${number(toReview)} ${toReview === 1 ? 'match' : 'matches'} to check by hand.` : '';
-    lines.push(`Checked ${count(checked, 'email')}: ${number(matched)} matched, ${number(checked - matched)} with no creator account.${review}`);
+    lines.push(`Checked ${count(checked, 'email')}: ${number(matched)} with candidate accounts, ${number(checked - matched)} with no match.`);
+    if (matched > 0) {
+      const shared = unclear > 0 ? ` ${number(unclear)} cannot be told apart by the email alone.` : '';
+      lines.push(`A match shows that the account lists the email, not who owns it. Verify each one before you store or act on it.${shared}`);
+    }
   } else if (notChecked === 0) {
     lines.push('Nothing new to check.');
   }
@@ -415,9 +449,10 @@ function sampleSummary(matched: number, checked: number, remaining: number): str
   return `${number(matched)} of the ${count(checked, 'sample email')} matched. At that rate the other ${count(remaining, 'email')} would match about ${number(matches)} and cost about ${number(credits)} credits (${most} at most).`;
 }
 
-function resultLines({ email, accounts, review }: EmailResult): string[] {
+function resultLines(result: EmailResult): string[] {
+  const { email, accounts, review } = result;
   return [
-    review === null ? email : `${email}  (check by hand: ${review})`,
+    isUnclear(result) ? `${email}  (${review})` : email,
     ...accounts.map(
       (a) => `  ${a.platform.padEnd(10)} ${`@${a.username ?? a.userId ?? '?'}`.padEnd(29)} ${String(a.followers ?? '').padStart(10)}`,
     ),

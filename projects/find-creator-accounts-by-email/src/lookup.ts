@@ -9,9 +9,11 @@ export type { Account };
 /** What the lookup knows about one email. */
 export interface EmailResult {
   email: string;
-  /** The accounts that list the email. Empty when no creator account lists it. */
+  /** The day and time the API answered. The result is deleted once it is older than the retention period. */
+  checkedAt: string;
+  /** Candidate accounts: they list the email, which does not prove who owns them. Empty when no creator account lists it. */
   accounts: Account[];
-  /** Why a person should look before the match is stored, or null when there is no reason. */
+  /** What a person must check before a match is stored. Null only when no account lists the email. */
   review: string | null;
 }
 
@@ -24,6 +26,8 @@ interface LookupOptions {
   onBatch?: (results: EmailResult[]) => void;
   /** Asked before each call. True ends the run there, with everything answered so far recorded. */
   shouldStop?: () => boolean;
+  /** Dates each result. */
+  now?: () => Date;
 }
 
 export interface LookupOutcome {
@@ -31,7 +35,8 @@ export interface LookupOutcome {
   skipped: number;
   checked: number;
   matched: number;
-  toReview: number;
+  /** Matches with several accounts on one platform, or with no account the tool can show. */
+  unclear: number;
   /** Emails that were not sent, or whose call failed. A rerun sends them. */
   notChecked: number;
   /** Matches the API returned that are not an email in the call, a match with no email included. They are charged, and no result can be written for them. */
@@ -51,9 +56,9 @@ const isOutage = (error: ModashApiError | NoAnswerError): boolean =>
   error instanceof NoAnswerError || error.status === 429 || error.status >= 500;
 
 /** Checks the emails in list order, one call per batch, and records each batch as its answer comes back. */
-export async function lookUp({ emails, reads, callSize, results, onBatch, shouldStop }: LookupOptions): Promise<LookupOutcome> {
+export async function lookUp({ emails, reads, callSize, results, onBatch, shouldStop, now = () => new Date() }: LookupOptions): Promise<LookupOutcome> {
   const todo = emails.filter((email) => !results.checked.has(email));
-  const outcome: LookupOutcome = { skipped: emails.length - todo.length, checked: 0, matched: 0, toReview: 0, notChecked: 0, notInCall: 0, errors: [] };
+  const outcome: LookupOutcome = { skipped: emails.length - todo.length, checked: 0, matched: 0, unclear: 0, notChecked: 0, notInCall: 0, errors: [] };
 
   const rest = () => todo.length - outcome.checked;
   let failedInARow = 0;
@@ -84,12 +89,12 @@ export async function lookUp({ emails, reads, callSize, results, onBatch, should
     }
     failedInARow = 0;
     const found = accountsByEmail(matches);
-    const batchResults = batch.map((email) => resultOf(email, found[email]));
+    const batchResults = batch.map((email) => resultOf(email, found[email], now().toISOString()));
     results.record(batchResults);
     onBatch?.(batchResults);
     outcome.checked += batchResults.length;
     outcome.matched += batchResults.filter(isMatch).length;
-    outcome.toReview += batchResults.filter((result) => result.review !== null).length;
+    outcome.unclear += batchResults.filter(isUnclear).length;
     outcome.notInCall += matches.filter(({ email }) => email === null || !batch.includes(email)).length;
   }
   return { ...outcome, notChecked: rest() };
@@ -97,6 +102,8 @@ export async function lookUp({ emails, reads, callSize, results, onBatch, should
 
 /** The API matched the email. Its accounts can still be empty: see `reviewOf`. */
 export const isMatch = (result: EmailResult): boolean => result.accounts.length > 0 || result.review !== null;
+
+export const isUnclear = (result: EmailResult): boolean => isMatch(result) && result.review !== VERIFY;
 
 /** The accounts email search returned, by email. The schema already put each email in lower case and dropped other platforms. */
 export const accountsByEmail = (matches: MatchedEmail[]): Record<string, Account[]> =>
@@ -112,20 +119,23 @@ export const accountsByEmail = (matches: MatchedEmail[]): Record<string, Account
 const identityOf = (account: Account): string | null => account.userId ?? account.username ?? account.url;
 
 /** `accounts` is undefined when the API did not match the email. */
-const resultOf = (email: string, accounts: Account[] | undefined): EmailResult => ({
+const resultOf = (email: string, accounts: Account[] | undefined, checkedAt: string): EmailResult => ({
   email,
+  checkedAt,
   accounts: accounts ?? [],
   review: accounts === undefined ? null : reviewOf(accounts),
 });
 
-/** Why a person should look at a matched email's accounts before they are stored, or null. */
-export function reviewOf(accounts: Account[]): string | null {
+const VERIFY = 'verify the association before storing: the accounts list this email, which does not prove who owns them';
+
+/** What a person must check before a matched email's accounts are stored. */
+export function reviewOf(accounts: Account[]): string {
   if (accounts.length === 0) {
     return 'the API matched this email, but returned no Instagram, TikTok or YouTube account for it';
   }
-  // When two accounts on one platform list the email, the email alone cannot say which account is the customer's.
+  // When two accounts on one platform list the email, the email alone cannot say which account is the contact's.
   const shared = Object.entries(countBy(accounts, 'platform'))
     .filter(([, count]) => count > 1)
     .map(([platform, count]) => `${count} ${platform} accounts`);
-  return shared.length > 0 ? `${shared.join(' and ')} list this email` : null;
+  return shared.length > 0 ? `${shared.join(' and ')} list this email` : VERIFY;
 }

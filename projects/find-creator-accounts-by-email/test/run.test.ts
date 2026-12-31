@@ -170,7 +170,7 @@ describe('command line', () => {
     assert.equal(await go('sample', '--mock', file('list.csv', text), '4'), 0);
     const out = lines.join('\n');
     assert.match(out, /Sample: 4 emails, spread evenly across the file\./);
-    assert.match(out, /Checked 4 emails: 1 matched, 3 with no creator account\./);
+    assert.match(out, /Checked 4 emails: 1 with candidate accounts, 3 with no match\.\nA match shows that the account lists the email, not who owns it\. Verify each one/);
     assert.match(out, /1 of the 4 sample emails matched\. At that rate the other 996 emails would match about 249 and cost about 4\.98 credits \(19\.92 at most\)\./);
   });
 
@@ -194,6 +194,23 @@ describe('command line', () => {
   it('prints the usage for -h and for an unknown command', async () => {
     assert.equal(await go('-h'), 0);
     assert.match(lines.join('\n'), /npm run lookup-example/);
-    await assert.rejects(go('find'), /Unknown command "find"\. Use lookup-example or estimate or sample or lookup\./);
+    await assert.rejects(go('find'), /Unknown command "find"\. Use lookup-example or estimate or sample or lookup or delete-expired\./);
+  });
+
+  it('delete-expired needs no token, and deletes only what is past OUTPUT_RETENTION_DAYS', async () => {
+    assert.equal(await run({ argv: ['lookup', file('list.csv', 'email\nbaker@example.com\n')], env: {}, cwd: dir, print, now: () => new Date('2026-01-01T00:00:00Z') }), 0);
+    const path = join(dir, 'output', 'mock-results.jsonl');
+    const deleteOn = (day: string) => run({ argv: ['delete-expired'], env: { OUTPUT_RETENTION_DAYS: '7' }, cwd: dir, print, now: () => new Date(day) });
+    assert.equal(await deleteOn('2026-01-07T00:00:00Z'), 0);
+    assert.equal(existsSync(path), true);
+    assert.equal(await deleteOn('2026-01-08T00:00:00Z'), 0);
+    assert.equal(existsSync(path), false);
+    assert.equal(lines.at(-1), 'output/mock-results.jsonl: deleted 1 result older than 7 days.');
+  });
+
+  it('refuses a retention period that is not 1 to 365 whole days', async () => {
+    for (const days of ['0', '1.5', '366', 'forever']) {
+      await assert.rejects(run({ argv: ['delete-expired'], env: { OUTPUT_RETENTION_DAYS: days }, cwd: dir, print }), /OUTPUT_RETENTION_DAYS/);
+    }
   });
 });
