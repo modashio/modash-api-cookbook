@@ -2,7 +2,7 @@
   "name": "modash-track-creator-posts",
   "version": "1.0.0",
   "private": true,
-  "description": "Track every post from a creator list: pull each creator's older posts once, check for new posts on a schedule, keep one record per post with its numbers updated, and pick out campaign posts, with the Modash RAW API.",
+  "description": "Track every post from a creator list: pull each creator's older posts once, check for new posts on a schedule, keep one record per post with its numbers updated, pick out campaign posts, and delete each post after a retention period, with the Modash RAW API.",
   "type": "module",
   "engines": {
     "node": ">=24"
@@ -14,6 +14,7 @@
     "pull-history": "tsx src/cli.ts pull-history",
     "check": "tsx src/cli.ts check",
     "find": "tsx src/cli.ts find",
+    "delete-expired": "tsx src/cli.ts delete-expired",
     "typecheck": "tsgo --noEmit",
     "test": "node --import tsx --test test/*.test.ts",
     "build": "npm run typecheck"

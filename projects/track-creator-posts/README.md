@@ -6,7 +6,11 @@ per post, with its likes, comments and views kept up to date, using the feed end
 
 A small command-line tool. It pulls each creator's older posts once, checks each creator for new
 posts at the rate you set, reads recent posts' numbers again for a week, and picks out the posts
-that carry your campaign's hashtag, mention or keyword. Every page of a feed is 1 request.
+that carry your campaign's hashtag, mention or keyword. It keeps links and metadata, never the images
+or videos, and deletes each post after a retention period. Every page of a feed is 1 request.
+
+Retain only necessary, permitted content metadata and metrics, with source, capture date, authorized
+purpose, retention deadline and deletion/refresh rules.
 
 ## Try it with no token
 
@@ -93,6 +97,7 @@ cp .env.example .env                                   # then uncomment MODASH_A
 npm run pull-history -- creators.csv --max-pages 5     # once: each creator's older posts
 npm run check -- creators.csv                          # on a schedule: new posts, and recent numbers again
 npm run find -- "#yourcampaign" @yourbrand             # any time: the campaign posts in what is stored
+npm run delete-expired                                 # daily: deletes stored posts past the retention period
 ```
 
 Setting `MODASH_API_TOKEN` in your shell works too. With no token set, `pull-history` and `check` run in
@@ -111,12 +116,14 @@ schedule and numbers read again show only in `track-example`, or with a token.
 | `--all` | `check` | Check every creator now, due or not. |
 | `--pages-per-check <n>` | `estimate` | Pages one check reads. 1 by default. |
 | `--max-requests <n>` | `pull-history`, `check` | Most requests this run may send. `MODASH_REQUEST_BUDGET` by default, or 100. For `check`, at least 4 times `--max-pages`. |
-| `--mock` | `pull-history`, `check`, `find` | Answer from the invented creators, with no token and no network. On by default for `pull-history` and `check` when no token is set. For `find`, search the mock run's posts file in place of `output/posts.jsonl`; a token does not change which file `find` reads. The only switch for mock mode: there is no environment variable for it. |
+| `--mock` | `pull-history`, `check`, `find`, `delete-expired` | Answer from the invented creators, with no token and no network. On by default for `pull-history` and `check` when no token is set. For `find`, search the mock run's posts file in place of `output/posts.jsonl`; a token does not change which file `find` reads. The only switch for mock mode: there is no environment variable for it. |
 
 - **Validation first.** Before anything is sent, the tool reads the whole file, every option and the environment variables. If one is wrong, the run does not start, and it lists the problems it found together. Spaces around `MODASH_API_TOKEN` are trimmed. A token with a space or a line break inside stops the run, and the message names the variable, never its value.
 - **What is sent.** Each handle is trimmed and put in lower case; a leading `@` in the file is optional. Blank rows are skipped. A creator listed twice is tracked once, at the first row's `check_every_hours`. A row the tool cannot use stops the whole run before anything is sent: up to 20 such rows are listed with their line number and what to fix. Fix or remove them, then run the command again.
 - **Budget.** Every request the tool sends counts against `--max-requests`, a retry included. Before it starts, the run prints the most requests it can send. It stops before the request that would go over. `check` starts a creator only when the budget left covers `--max-pages` pages sent four times each, so the budget never cuts a check off partway, which would mean paying for its pages again. For the default 3 pages, `--max-requests` must be 12 or more.
 - **Results** go to `output/posts.jsonl`, one record per post, and `output/creators.jsonl`, one record per creator with what the tool remembers about it. During a run the tool adds a line each time it reads a post or a creator; the next `pull-history` or `check` starts by rewriting both files to the latest line each. `find` only reads them.
+- **Retention.** A post is deleted when its numbers were last read `OUTPUT_RETENTION_DAYS` days ago or more, by its `updatedAt`: 30 days by default, 1 to 365. `pull-history` and `check` delete such posts before they send anything, and so does `npm run delete-expired`, which needs no token. `find` never lists one. The tool deletes only when one of these runs, so put `delete-expired` on a daily schedule. The last search's results go with the first deleted post: run `find` again. A creator with no stored post and no check in that time is forgotten too.
+- **Set the period** to what your purpose, your terms and the source allow. Keep historical measurements only while the applicable source-specific retention, purpose and access requirements allow. Some sources set a short limit: YouTube API data, for example, is subject to applicable 30-day refresh/deletion rules.
 - **Mock files.** Every mock run writes `output/mock-posts.jsonl` and `output/mock-creators.jsonl` and starts them over each time. Its last line says how many requests a run with a token sends for the same work, also when it stops early.
 - **Resume.** After a budget stop or Ctrl-C, handle failed rows separately and resume with the remaining unfinished rows. `pull-history` continues from its saved cursor. `check` skips creators it finished in this interval.
 - **Ctrl-C.** `pull-history` lets the request in progress finish, retries included, and stores its page. `check` finishes the creator in progress, so no page is read twice. Then the run stops and prints what it sent. Press Ctrl-C again, a second or more later, to stop at once.
@@ -145,6 +152,7 @@ so a post that two creators on your list share has a record under each.
   "likes": 1000,
   "comments": 10,
   "views": null,
+  "source": "Modash RAW API feed",
   "firstSeenAt": "2026-01-12T09:00:00.000Z",
   "updatedAt": "2026-01-12T09:00:00.000Z"
 }
@@ -155,11 +163,13 @@ so a post that two creators on your list share has a record under each.
 | `handle` | The creator's handle as your list has it, in lower case | Join posts back to your list on `platform` and `handle` |
 | `likes`, `comments`, `views` | The number the feed last returned. `null` when it has never returned one | Treat `null` as unknown, not as 0 |
 | `postedAt` | When the post went up. `null` on YouTube, where the tool reads no post time | For YouTube, use `firstSeenAt` as the earliest time you knew of the video |
-| `firstSeenAt`, `updatedAt` | When the tool first stored the post, and when it last read its numbers | A post with `updatedAt` far behind your last check has left the pages the check reads |
+| `firstSeenAt`, `updatedAt` | When the tool first stored the post, and when it last read its numbers | `updatedAt` is the capture date. Delete every copy of the post, in your own tables too, once it is past your retention period |
+| `source` | Where the record was read | Keep it with every copy |
 | `tagged` | Accounts tagged on an Instagram post | `find` matches an `@mention` against these as well as the caption |
 
 A text file keeps the example small. In your own product this is a table with a unique key on
-`platform`, `handle` and `postId`, written with an insert-or-update.
+`platform`, `handle` and `postId`, written with an insert-or-update. Add the purpose you keep each post
+for and its deletion date, and apply refresh and deletion the same way in every table that holds a copy.
 
 ## The endpoints
 
@@ -233,7 +243,7 @@ curl -G "https://api.modash.io/v1/raw/ig/user-feed" \
 ```
 
 History is the part of the job whose size you choose. Each page is 1 request, so 10 pages for each
-of 1,000 creators is 10,000 requests at most. `pullHistory()` saves the cursor after every page. A
+of 100 creators is 1,000 requests at most. `pullHistory()` saves the cursor after every page. A
 run stopped by the budget or by Ctrl-C carries on from that page, and a rerun with a higher
 `--max-pages` reads further back without reading the first pages again.
 
@@ -284,6 +294,9 @@ So a post's likes, comments and views are read again on every check for its firs
 that only while it is still on a page the check reads. Set `--update-days 0` to read numbers only
 on the pages that hold new posts.
 
+When a post becomes private or is removed, the feed stops listing it. If a check reads past the time of
+a stored post and the feed did not list it, `removeGone()` deletes the record.
+
 `sample-output/posts.jsonl` is the example's posts file after the rewrite a run starts with (see
 Results above): 13 posts, one line each.
 
@@ -324,9 +337,9 @@ check rate set it; how much the creators post only matters when one check needs 
 | Job | Requests |
 | --- | --- |
 | The example: history for 4 creators, then one check | 10 |
-| History for 1,000 creators, 10 pages each at most | 10,000 at most, once |
-| 1,000 creators checked every 24 hours, 1 page per check | 1,000 a day, about 30,000 a month |
-| 1,000 creators checked every 6 hours, 1 page per check | 4,000 a day, about 120,000 a month |
+| History for 100 creators, 10 pages each at most | 1,000 at most, once |
+| 100 creators checked every 24 hours, 1 page per check | 100 a day, about 3,000 a month |
+| 100 creators checked every 6 hours, 1 page per check | 400 a day, about 12,000 a month |
 
 Requests run one after another, and each starts at least 1.1 seconds after the one before, to stay
 under a limit of 1 request a second. `GET /v1/user/info` returns your rate limits. What a request
@@ -350,7 +363,8 @@ costs in money depends on your plan: see the
 - **The last line says `of which N got no answer`.** The run ends with this after a timeout or a dropped connection. A run with a token reads `billing.rawRequests` from `GET /v1/user/info` before its first request, and again at the end when a request got no answer, then prints both numbers. That call is free and does not count against `--max-requests`. Compare the change with the requests sent to see whether the API counted the ones with no answer. Anything else that uses the same token during the run changes the count too.
 - **The note `the feed came back with no posts`.** The API answered with an empty feed. `check` counts the creator as checked and asks again when next due. When the empty page is the whole feed, `pull-history` saves nothing for the creator and asks again on its next run.
 - **An entry the tool cannot read.** A feed entry that has no post id is skipped, and the creator's line says how many were. A number of an unexpected type, or a post time that is 0 or not in seconds, reads as missing: a stored post keeps its last value, and a new post gets `null`.
-- **A deleted post.** Its record stays in the file with its last numbers. The tool does not look for posts that have gone.
+- **A post that is deleted or made private.** A check deletes its record when the post is newer than the last post the check read and the feed did not list it. A post further back, or one with no time, such as a YouTube video, is not looked for: its record is not read again, and goes at the end of the retention period. If the feed leaves out a post by mistake, a later check stores it again as new. If the whole account is gone, the API refuses it: remove the row, and `delete-expired` deletes the posts in time. To delete them at once, take the creator's lines out of `output/posts.jsonl` and `output/creators.jsonl`.
+- **History that has expired.** While a creator is still checked, `pull-history` does not read old pages again. To pull that history again, delete the creator's line in `output/creators.jsonl`.
 - **A post from another account in a creator's feed.** Every post a feed returns is stored under the creator whose feed returned it. A post in two listed creators' feeds is stored twice, once under each.
 - **A campaign post `find` misses.** `find` reads captions, Instagram tags and YouTube titles. A post with no hashtag, mention or keyword in them is not found.
 - **A request with a cursor the API refuses.** Both `pull-history` and `check` start that creator from the newest page on the next run. Each page read again costs another request. Try once with just that row in a separate CSV. If it fails again, leave the row out of scheduled runs while you investigate. The tool does not pause it for you.
@@ -368,11 +382,12 @@ costs in money depends on your plan: see the
 | `src/estimate.ts` | The arithmetic: requests for the history pull and for a month of checks |
 | `src/creators.ts`, `src/csv.ts` | Reading the creator list from a CSV |
 | `src/store.ts` | The two output files: one line per key, safe to append to after a crash |
+| `src/retention.ts` | What is past the retention period, and its deletion |
 | `src/lock.ts` | The lock file that keeps a second run off the output files |
 | `src/modash/feeds.ts` | The three Modash calls the method makes, and their one post shape |
 | `src/modash/` | The HTTP layer: client with budget and retries, response schemas, errors, mock transport |
 | `src/run.ts`, `src/cli.ts` | The command line: arguments, checks, output |
-| `src/config.ts` | The environment variables: token and request budget |
+| `src/config.ts` | The environment variables: token, request budget and retention period |
 | `fixtures/demo-feeds.json` | What `track-example` and mock mode answer from: invented creators and posts |
 | `creators.example.csv` | The invented list `track-example` uses, and the CSV format |
 | `sample-output/` | What `track-example` prints, and the files it writes |

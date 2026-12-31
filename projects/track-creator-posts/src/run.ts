@@ -7,7 +7,7 @@ import { compact, countBy, groupBy, sumBy } from 'lodash-es';
 import * as z from 'zod';
 
 import { type CampaignPost, campaignPosts, type Term, termOf } from './campaign.js';
-import { type Config, loadConfig, requestBudgetSchema } from './config.js';
+import { type Config, DEFAULT_RETENTION_DAYS, loadConfig, requestBudgetSchema } from './config.js';
 import { type BadRow, type Creator, creatorKey, creatorLabel, type CreatorList, creatorList, RATE_COLUMN, REQUIRED_COLUMNS } from './creators.js';
 import { readRows } from './csv.js';
 import { estimate } from './estimate.js';
@@ -16,6 +16,7 @@ import { ModashApiError } from './modash/errors.js';
 import { modashFeeds, REQUESTS_PER_PAGE } from './modash/feeds.js';
 import { type Fixtures, loadFixtures, mockTransport } from './modash/mock.js';
 import { takeLock } from './lock.js';
+import { deleteExpired, isExpired } from './retention.js';
 import { openStore, readStore } from './store.js';
 import {
   checkCreators,
@@ -53,6 +54,7 @@ const MAX_PAGES_OF: Record<Command, number> = {
   'pull-history': HISTORY_MAX_PAGES,
   check: CHECK_MAX_PAGES,
   find: HISTORY_MAX_PAGES,
+  'delete-expired': HISTORY_MAX_PAGES,
 };
 const EVERY_HOURS = 24;
 const UPDATE_DAYS = 7;
@@ -63,6 +65,7 @@ const USAGE = `Usage:
   npm run pull-history -- <file>      stores each creator's older posts, once; run it again to carry on
   npm run check -- <file>             stores new posts and reads recent posts' numbers again, for each creator who is due
   npm run find -- <term> [<term>...]  lists the stored posts with a "#hashtag", an @mention or a keyword; sends nothing
+  npm run delete-expired              no token, nothing sent: deletes stored posts past OUTPUT_RETENTION_DAYS. pull-history and check do this too
 Options:
   --max-pages <n>        pull-history: the most pages per creator (default: ${HISTORY_MAX_PAGES}). check: the most pages per creator per check (default: ${CHECK_MAX_PAGES})
   --since <yyyy-mm-dd>   pull-history: stop once a page holds nothing newer than this date
@@ -72,9 +75,11 @@ Options:
   --pages-per-check <n>  estimate: pages one check reads (default: 1)
   --max-requests <n>     stop before this run sends more than n requests (default: MODASH_REQUEST_BUDGET, or 100)
   --mock                 answer from the invented fixtures, with no token and no network (default: on when no token is set)
-  -h, --help             print this text`;
+  -h, --help             print this text
+Settings in .env:
+  OUTPUT_RETENTION_DAYS  days a stored post is kept after its numbers were last read, 1 to 365 (default: ${DEFAULT_RETENTION_DAYS})`;
 
-const COMMANDS = ['track-example', 'estimate', 'pull-history', 'check', 'find'] as const;
+const COMMANDS = ['track-example', 'estimate', 'pull-history', 'check', 'find', 'delete-expired'] as const;
 type Command = (typeof COMMANDS)[number];
 
 /** The options each command reads. One given to another command is a mistake, and the run says so. */
@@ -84,6 +89,7 @@ const OPTIONS_OF: Record<Command, readonly string[]> = {
   'pull-history': ['max-pages', 'since', 'max-requests', 'mock'],
   check: ['max-pages', 'every', 'update-days', 'all', 'max-requests', 'mock'],
   find: ['mock'],
+  'delete-expired': ['mock'],
 };
 
 const EXAMPLE_FILE = fileURLToPath(new URL('../creators.example.csv', import.meta.url));
@@ -113,6 +119,7 @@ interface Settings {
   pagesPerCheck: number;
   all: boolean;
   budget: number;
+  retentionDays: number;
 }
 
 interface Input {
@@ -136,7 +143,15 @@ export async function run({ argv, env = process.env, cwd = process.cwd(), print 
   const { source, command, file, list, settings } = input;
   if (source.kind === 'none') {
     if (command === 'find') {
-      return runFind(input.terms, source, cwd, print);
+      return runFind(input.terms, source, settings.retentionDays, cwd, print, now);
+    }
+    if (command === 'delete-expired') {
+      const files = filesIn(cwd, source.mockFiles);
+      return whileLocked(files.lock, cwd, now, print, async () => {
+        const deleted = deleteOld(files, openStores(files, 'resume'), settings.retentionDays, now);
+        print(deletedLine(deleted, settings.retentionDays));
+        return 0;
+      });
     }
     print(listSummary(file, list));
     print(estimateSummary(list.creators, settings));
@@ -199,11 +214,26 @@ function openStores(files: Files, mode: 'fresh' | 'resume'): Pick<Tracker, 'post
   };
 }
 
+/** Deletes what is past the retention period. The last search's results are a copy, so they go when a post does. */
+function deleteOld(files: Files, stores: Pick<Tracker, 'posts' | 'states'>, retentionDays: number, now: Date): number {
+  const deleted = deleteExpired(stores, retentionDays, now);
+  if (deleted > 0) {
+    rmSync(files.campaign, { force: true });
+  }
+  return deleted;
+}
+
+const deletedLine = (deleted: number, days: number): string => `Deleted ${count(deleted, 'stored post')} last read ${count(days, 'day')} ago or more.`;
+
 async function runTracking(input: Input, source: Exclude<Source, { kind: 'none' }>, cwd: string, print: Print, now: Date): Promise<number> {
   const { command, list, settings } = input;
   const mock = source.kind === 'mock';
   const files = filesIn(cwd, mock);
   const stores = openStores(files, mock ? 'fresh' : 'resume');
+  const deleted = deleteOld(files, stores, settings.retentionDays, now);
+  if (deleted > 0) {
+    print(deletedLine(deleted, settings.retentionDays));
+  }
   const client = mock
     ? new ModashClient(mockTransport(source.fixtures, () => now), { spacingMs: 0, budget: settings.budget })
     : new ModashClient(liveTransport(source.apiToken), { budget: settings.budget });
@@ -234,6 +264,10 @@ async function runTracking(input: Input, source: Exclude<Source, { kind: 'none' 
     },
   );
 
+  if (outcome.reports.some(({ removed }) => removed > 0)) {
+    // The last search's results may still list a post that is gone.
+    rmSync(files.campaign, { force: true });
+  }
   if (outcome.interrupted) {
     print(`Stopped by Ctrl-C. ${ending()}`);
     await printCount();
@@ -331,10 +365,10 @@ async function runExample({ list, settings }: Input, fixtures: Fixtures, cwd: st
   return history.errors.length + check.errors.length > 0 ? 1 : 0;
 }
 
-function runFind(terms: Term[], { mockFiles }: Extract<Source, { kind: 'none' }>, cwd: string, print: Print): number {
+function runFind(terms: Term[], { mockFiles }: Extract<Source, { kind: 'none' }>, retentionDays: number, cwd: string, print: Print, now: Date): number {
   const files = filesIn(cwd, mockFiles);
   const shown = relative(cwd, files.posts);
-  const posts = readStore<Post>(files.posts, { keyOf: postKey, rowIn: postIn });
+  const posts = readStore<Post>(files.posts, { keyOf: postKey, rowIn: postIn }).filter((post) => !isExpired(post, retentionDays, now));
   if (posts.length === 0) {
     const mockHint = mockFiles ? ' with --mock' : ', or add --mock to search what a mock run stored';
     print(`${shown} holds no posts yet, so nothing matches. Run pull-history or check first${mockHint}.`);
@@ -429,7 +463,7 @@ function parseInput(argv: string[], env: NodeJS.ProcessEnv, cwd: string): Input 
   return { source, command: args.command, file: checked.file, list: checked.list, terms: checked.terms, settings: checked.settings };
 }
 
-const DEFAULT_CONFIG: Config = { apiToken: undefined, requestBudget: 100 };
+const DEFAULT_CONFIG: Config = { apiToken: undefined, requestBudget: 100, retentionDays: DEFAULT_RETENTION_DAYS };
 
 function readConfig(env: NodeJS.ProcessEnv, problems: string[]): Config {
   const read = loadConfig(env);
@@ -485,7 +519,7 @@ const isCommand = (value: string | undefined): value is Command => (COMMANDS as 
 /** An estimate and a search of stored posts need no answers. The other commands take them from the fixtures with --mock, track-example or no token, else from the API. */
 function sourceFor({ command, options }: Args, config: Config, problems: string[]): Source | undefined {
   const mock = options.mock === true;
-  if (command === 'estimate' || command === 'find') {
+  if (command === 'estimate' || command === 'find' || command === 'delete-expired') {
     return { kind: 'none', mockFiles: mock };
   }
   if (config.apiToken && !mock && command !== 'track-example') {
@@ -529,11 +563,18 @@ function checkCommand({ command, values: args, options }: Args, config: Config, 
     pagesPerCheck: option('pages-per-check', pagesSchema, 1, 'a whole number above 0'),
     all: options.all === true,
     budget: option('max-requests', requestBudgetSchema, config.requestBudget, 'a whole number above 0'),
+    retentionDays: config.retentionDays,
   };
 
   const needs = mostRequestsPerCheck(settings.maxPages);
   if (command === 'check' && settings.budget < needs) {
     problems.push(`check needs --max-requests of ${needs} or more: one creator can take ${settings.maxPages} pages (--max-pages), each sent up to ${ATTEMPTS} times. Got ${settings.budget}.`);
+  }
+  if (command === 'delete-expired') {
+    if (args.length > 0) {
+      problems.push('delete-expired takes no file.');
+    }
+    return { file: '', list: NO_CREATORS, terms: [], showUsage: false, settings };
   }
   return { ...(command === 'find' ? readTerms(args, problems) : readList(command, args, source, cwd, problems)), settings };
 }

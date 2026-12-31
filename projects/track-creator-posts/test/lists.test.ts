@@ -109,6 +109,7 @@ const post = (caption: string, more: Partial<Post> = {}): Post => ({
   likes: null,
   comments: null,
   views: null,
+  source: 'Modash RAW API feed',
   firstSeenAt: '2026-01-02T00:00:00.000Z',
   updatedAt: '2026-01-02T00:00:00.000Z',
   ...more,
