@@ -7,6 +7,9 @@ import { isDecimal } from './numbers.js';
 export const creditBudgetSchema = z.string().refine(isDecimal, 'must be a number in plain digits, such as 10 or 0.5').transform(Number).pipe(z.number().min(SEARCH_PAGE_HOLD));
 
 export const DEFAULT_CREDIT_BUDGET = 10;
+export const DEFAULT_RETENTION_DAYS = 30;
+
+const retentionSchema = z.string().trim().regex(/^\d+$/).transform(Number).pipe(z.number().min(1).max(365));
 
 // Trimmed, so a pasted line break at the end does no harm. A space or line break inside is refused, because fetch
 // would put the whole header, token included, in its error text.
@@ -25,6 +28,19 @@ export function loadToken(env: NodeJS.ProcessEnv = process.env): string | undefi
   const parsed = tokenSchema.safeParse(value);
   if (!parsed.success) {
     throw new Error('MODASH_API_TOKEN must be one line with no spaces: check for a line break or a space inside the value');
+  }
+  return parsed.data;
+}
+
+/** The days a saved creator or report is kept, from OUTPUT_RETENTION_DAYS. Throws when it is set but cannot be used. */
+export function loadRetentionDays(env: NodeJS.ProcessEnv = process.env): number {
+  const value = meaningful(env.OUTPUT_RETENTION_DAYS);
+  if (value === undefined) {
+    return DEFAULT_RETENTION_DAYS;
+  }
+  const parsed = retentionSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new Error(`OUTPUT_RETENTION_DAYS must be a whole number of days from 1 to 365, got "${value}"`);
   }
   return parsed.data;
 }

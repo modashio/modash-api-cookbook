@@ -2,7 +2,7 @@
   "name": "modash-find-creators-by-audience",
   "version": "1.0.0",
   "private": true,
-  "description": "Find creators by audience age, gender and country: search Instagram, TikTok or YouTube creators by a minimum audience share for each, rank them by one of those shares, and pull full reports for the top of the list, with the Modash Discovery API.",
+  "description": "Find creators by audience age, gender and country: search Instagram, TikTok or YouTube creators by a minimum audience share for each, rank them by one of those shares, and pull full reports for a shortlist, and delete what is saved after a retention period, with the Modash Discovery API.",
   "type": "module",
   "engines": {
     "node": ">=24"
@@ -16,6 +16,7 @@
     "coverage": "tsx src/cli.ts coverage",
     "find": "tsx src/cli.ts find",
     "reports": "tsx src/cli.ts reports",
+    "delete-expired": "tsx src/cli.ts delete-expired",
     "typecheck": "tsgo --noEmit",
     "test": "node --import tsx --test test/*.test.ts",
     "build": "npm run typecheck"

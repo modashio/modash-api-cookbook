@@ -26,6 +26,7 @@ import { describeBrief, type ResolvedBrief } from './audience.js';
 import { checkCountWritable, clearCount, countFileFor, countLockOf, countTmpOf, marketKey, readCount, type StoredCount, writeCount } from './count-file.js';
 import { countCoverage, describeMarket, type Market } from './coverage.js';
 import { isKnown, type KnownError } from './error-kind.js';
+import { loadRetentionDays } from './config.js';
 import { reason, systemCode } from './error-message.js';
 import { exitOf, type RunEnd } from './exit.js';
 import { untilInterrupted } from './interrupt.js';
@@ -56,6 +57,7 @@ import {
   stopReason,
 } from './print.js';
 import { reportCache, type ReportCache } from './report-cache.js';
+import { deleteExpired, expiredFiles } from './retention.js';
 import { rerunCommand } from './rerun.js';
 import {
   clearRecovery,
@@ -81,6 +83,7 @@ interface RunOptions {
   env?: NodeJS.ProcessEnv;
   cwd?: string;
   print?: Print;
+  now?: Date;
 }
 
 /** Where a run with a token writes. Mock runs write to `mock/` in it, and find-example to `example/`. */
@@ -101,6 +104,9 @@ const EXAMPLE_RUNS: ((cwd: string) => string[])[] = [
   () => ['find', 'instagram', '--location', 'United States=25', '--gender', 'female=60', '--age', '18-34=30', '--credibility', '75'],
   (cwd) => ['reports', exampleResultsFile(cwd), '2'],
 ];
+
+/** The example's fixed date, so its files are the same on every run. */
+const EXAMPLE_NOW = new Date('2026-01-10T09:00:00.000Z');
 
 const MOCK_NOTE = 'the answers come from the invented creators in fixtures/, and nothing is sent.';
 const MOCK_END = 'the answers came from the invented creators, and nothing was spent.';
@@ -128,20 +134,25 @@ interface Session {
   /** The account's `billing.credits` before the first paid call, so a call with no clear answer can be settled at the end. */
   balance: { before: number | undefined };
   cwd: string;
+  now: Date;
   print: Print;
 }
 
-export async function run({ argv, env = process.env, cwd = process.cwd(), print = console.log }: RunOptions): Promise<number> {
+export async function run({ argv, env = process.env, cwd = process.cwd(), print = console.log, now = new Date() }: RunOptions): Promise<number> {
   const args = readArgs(argv);
   if (args === 'help') {
     print(USAGE);
+    return 0;
+  }
+  await deletePastRetention(args, env, cwd, now, print);
+  if (args.command === 'delete-expired') {
     return 0;
   }
   if (args.command === 'reports' && await showSavedReports(args, cwd, print)) {
     return 0;
   }
   if (args.command !== 'find-example') {
-    return startCommand(args, env, false, cwd, print);
+    return startCommand(args, env, false, cwd, now, print);
   }
   // One lock for the whole example: another find-example, or a reports run on its results, must not see the folder
   // change under it. The commands the example runs hold this lock through it, so they take no lock of their own.
@@ -167,7 +178,7 @@ export async function run({ argv, env = process.env, cwd = process.cwd(), print 
       record(`$ npm run ${command} -- ${[...replay, ...options].join(' ')}`);
       const exampleArgs = readArgs([command, ...typed, ...options]);
       // The example runs on fixed settings: nothing in the environment or in .env changes what it prints.
-      const exitCode = exampleArgs === 'help' ? 0 : await startCommand(exampleArgs, {}, true, scratch, record);
+      const exitCode = exampleArgs === 'help' ? 0 : await startCommand(exampleArgs, {}, true, scratch, EXAMPLE_NOW, record);
       if (exitCode !== 0) {
         print(`find-example stopped during ${command}. Run find-example again.\n${MOCK_REFUSED}`);
         return exitCode;
@@ -189,6 +200,58 @@ export async function run({ argv, env = process.env, cwd = process.cwd(), print 
     if (scratch !== undefined) {
       rmSync(scratch, { recursive: true, force: true });
     }
+  }
+}
+
+/**
+ * Deletes the results and reports past the retention period before find or reports starts, and on delete-expired. The
+ * invented creators of a mock run are left alone.
+ */
+async function deletePastRetention({ command, values, options }: Args, env: NodeJS.ProcessEnv, cwd: string, now: Date, print: Print): Promise<void> {
+  if (options.mock === true || (command !== 'find' && command !== 'reports' && command !== 'delete-expired')) {
+    return;
+  }
+  let folder = join(cwd, OUTPUT);
+  if (command === 'reports') {
+    const resultsFile = resolve(cwd, values[0] ?? '');
+    if (!holdsRealCreators(resultsFile)) {
+      return;
+    }
+    folder = dirname(resultsFile);
+  }
+  let days: number;
+  try {
+    days = loadRetentionDays(env);
+  } catch (error) {
+    throw new UsageError(`${reason(error)}.`);
+  }
+  const retention = { days, now };
+  let deleted = 0;
+  try {
+    // The lock file is made only when there is something to delete.
+    if (expiredFiles(folder, retention).length > 0) {
+      await whileLocked({ input: { example: false }, cwd, print }, join(folder, 'run.lock'), async () => {
+        deleted = deleteExpired(folder, retention);
+        return 0;
+      });
+    }
+  } catch (error) {
+    if (systemCode(error) === undefined) {
+      throw error;
+    }
+    throw new UsageError(`Could not delete the files past the retention period: ${reason(error)}. Fix that, then run the command again.`);
+  }
+  if (deleted > 0 || command === 'delete-expired') {
+    print(`Deleted ${count(deleted, 'file')} in ${relative(cwd, folder)}/ with data read ${count(days, 'day')} ago or more.`);
+  }
+}
+
+function holdsRealCreators(resultsFile: string): boolean {
+  try {
+    return resultsFile.endsWith('.jsonl') && !readSearch(resultsFile).mock;
+  } catch {
+    // reports says what is wrong with the file.
+    return false;
   }
 }
 
@@ -253,7 +316,7 @@ function exampleLock(cwd: string): Lock {
 }
 
 /** Checks the arguments and the environment. Without a source of answers or a platform, nothing else can be checked. */
-async function startCommand(args: Args, env: NodeJS.ProcessEnv, example: boolean, cwd: string, print: Print): Promise<number> {
+async function startCommand(args: Args, env: NodeJS.ProcessEnv, example: boolean, cwd: string, now: Date, print: Print): Promise<number> {
   const { input, problems, showUsage, mock } = parseInput(args, env, example);
   // A mock run that does not start says once that it cost nothing, whether the arguments or a later check refused it.
   const footer = mock ? `\n${MOCK_REFUSED}` : '';
@@ -268,14 +331,14 @@ async function startCommand(args: Args, env: NodeJS.ProcessEnv, example: boolean
     throw new UsageError(`${message}${showUsage ? `\n\n${USAGE}` : ''}${footer}`);
   }
   try {
-    return await runCommand(input, args, problems, cwd, print);
+    return await runCommand(input, args, problems, cwd, now, print);
   } catch (error) {
     throw error instanceof UsageError ? new UsageError(`${error.message}${footer}`) : error;
   }
 }
 
 /** The client and the reads for the source of answers: the API with a token, else the invented creators. */
-function openSession(input: SendingInput, args: Args, cwd: string, print: Print): Session {
+function openSession(input: SendingInput, args: Args, cwd: string, now: Date, print: Print): Session {
   const { source, example } = input;
   // The locations lookup is free, so it needs no budget.
   const budget = input.command === 'locations' ? 0 : input.budget;
@@ -285,7 +348,7 @@ function openSession(input: SendingInput, args: Args, cwd: string, print: Print)
   // Mock mode changes only where the answers come from. Everything after the transport is the same code.
   const transport = source.kind === 'mock' ? mockTransport(source.fixtures) : liveTransport(source.apiToken);
   const client = new ModashClient(transport, { spacingMs: source.kind === 'mock' ? 0 : undefined, budget, onCall, stop: stop.signal });
-  return { input, retry: rerunCommand(input, args), client, reads: modashReads(client), stop, balance: { before: undefined }, cwd, print };
+  return { input, retry: rerunCommand(input, args), client, reads: modashReads(client), stop, balance: { before: undefined }, cwd, now, print };
 }
 
 /** Throws the problems found so far, before anything is paid for. */
@@ -295,7 +358,7 @@ const throwProblems = (problems: string[]): void => {
   }
 };
 
-async function runCommand(input: Input, args: Args, problems: string[], cwd: string, print: Print): Promise<number> {
+async function runCommand(input: Input, args: Args, problems: string[], cwd: string, now: Date, print: Print): Promise<number> {
   if (input.command !== 'reports') {
     throwProblems(problems);
   }
@@ -310,7 +373,7 @@ async function runCommand(input: Input, args: Args, problems: string[], cwd: str
   if (input.command === 'find' || input.command === 'coverage') {
     checkDestination(input, cwd);
   }
-  const session = openSession(input, args, cwd, print);
+  const session = openSession(input, args, cwd, now, print);
   const suggestions: string[] = [];
   const lookedUp = input.command === 'find' ? input.brief.locations.length > 0 : input.command === 'coverage' && input.market.location !== undefined;
   try {
@@ -640,7 +703,7 @@ const notWritable = (shown: string, error: unknown): UsageError =>
   new UsageError(`The run did not start: the tool cannot write its results to ${dirname(shown)}/. Nothing was spent. ${reason(error)}`);
 
 async function runFind(session: Session, { source, pages, budget }: FindInput, root: string, brief: ResolvedBrief): Promise<number> {
-  const { reads, stop, cwd, print } = session;
+  const { reads, stop, cwd, now, print } = session;
   print(`Search: ${describeBrief(brief)}.`);
   const resultsFile = resultsFileFor(root, brief);
   const shown = relative(cwd, resultsFile);
@@ -721,7 +784,7 @@ async function runFind(session: Session, { source, pages, budget }: FindInput, r
     stop,
     async (shouldStop) => {
       await readBalanceBefore(session);
-      return searchCreators({ mock: source.kind === 'mock', brief, pages, reads, store, progress, saveProgress, shouldStop, onPage: (page) => printIfAny(print, pageLines(page, brief)) });
+      return searchCreators({ now, mock: source.kind === 'mock', brief, pages, reads, store, progress, saveProgress, shouldStop, onPage: (page) => printIfAny(print, pageLines(page, brief)) });
     },
     {
       onFirst: () => print('\nStopping after the call in progress. Press Ctrl-C again to stop now.'),
@@ -1061,7 +1124,7 @@ async function showSavedReports(args: Args, cwd: string, print: Print): Promise<
 }
 
 async function runReports(session: Session, { count: asked, budget }: ReportsInput, { path, shown, search }: ResultsFile): Promise<number> {
-  const { reads, stop, print } = session;
+  const { reads, stop, now, print } = session;
   const { brief } = search;
   print(`Search: ${describeBrief(brief)}.`);
   const cache = reportCache(join(dirname(path), 'reports'), print);
@@ -1089,7 +1152,7 @@ async function runReports(session: Session, { count: asked, budget }: ReportsInp
       if (kept < available.length) {
         await readBalanceBefore(session);
       }
-      return buyReports({ brief, creators: top, reads, store, cache, shouldStop, onReport: (creator, from) => print(reportLines(creator, from, brief)) });
+      return buyReports({ now, brief, creators: top, reads, store, cache, shouldStop, onReport: (creator, from) => print(reportLines(creator, from, brief)) });
     },
     {
       onFirst: () => print('\nStopping after the call in progress. Press Ctrl-C again to stop now.'),

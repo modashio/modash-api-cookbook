@@ -10,18 +10,22 @@ import type { Platform } from './audience.js';
 import { reason } from './error-message.js';
 import { type ReportProfile, reportProfileSchema } from './modash/responses.js';
 
+/** A report and when it was read from the API. */
+export type KeptReport = ReportProfile & { capturedAt?: string | undefined };
+
 /** The reports a run has paid for, one file each, so a later run does not buy them again. */
 export interface ReportCache {
   /** Throws when the folder cannot be created or written to. Called before the first paid call. */
   ready(): void;
   readonly staged: boolean;
-  get(platform: Platform, userId: string): ReportProfile | undefined;
+  get(platform: Platform, userId: string): KeptReport | undefined;
   /** True when the report is kept. A report that cannot be kept gets a warning, and does not stop the run. */
-  set(platform: Platform, userId: string, report: ReportProfile): boolean;
+  set(platform: Platform, userId: string, report: KeptReport): boolean;
 }
 
 /** A kept report names the creator it is for, so a file under the wrong name is never read as another creator's. */
-const keptSchema = z.object({ userId: z.string(), report: reportProfileSchema });
+const keptSchema = z.object({ userId: z.string(), capturedAt: z.string().optional(), report: reportProfileSchema });
+const keptReport = ({ report, capturedAt }: z.infer<typeof keptSchema>): KeptReport => ({ ...report, capturedAt });
 
 export function reportCache(dir: string, warn: (line: string) => void, readOnly = false): ReportCache {
   // Named by a hash of the id: an id can hold a "/", and two YouTube ids can differ only in upper and lower case,
@@ -44,13 +48,13 @@ export function reportCache(dir: string, warn: (line: string) => void, readOnly 
           } else {
             recoverJson(path, (value) => keptSchema.safeParse(value).data?.userId === userId);
           }
-          return kept.data.report;
+          return keptReport(kept.data);
         }
       }
       const present = existsSync(path);
       const kept = keptSchema.safeParse(present ? readJson(path) : undefined);
       if (kept.success && kept.data.userId === userId) {
-        return kept.data.report;
+        return keptReport(kept.data);
       }
       if (readOnly) {
         return undefined;
@@ -71,11 +75,11 @@ export function reportCache(dir: string, warn: (line: string) => void, readOnly 
       }
       return undefined;
     },
-    set(platform, userId, report) {
+    set(platform, userId, { capturedAt, ...report }) {
       const path = file(platform, userId);
       try {
         mkdirSync(dir, { recursive: true });
-        saveJson(path, keptSchema.parse({ userId, report }));
+        saveJson(path, keptSchema.parse({ userId, capturedAt, report }));
         return true;
       } catch (error) {
         warn(`Could not keep the report for ${userId} in ${dir}, so another search that finds this creator would buy it again: ${reason(error)}`);
